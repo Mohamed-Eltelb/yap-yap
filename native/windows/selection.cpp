@@ -1436,7 +1436,8 @@ __declspec(dllexport) int ys_inspect_copy_metadata() {
   int result = 0;
   const UINT fmtPptSlides = RegisterClipboardFormatW(L"PowerPoint 12.0 Internal Slides");
   const UINT fmtPptShapes = RegisterClipboardFormatW(L"PowerPoint 12.0 Internal Shapes");
-  if ((fmtPptSlides && IsClipboardFormatAvailable(fmtPptSlides))
+  if (IsClipboardFormatAvailable(CF_HDROP)
+      || (fmtPptSlides && IsClipboardFormatAvailable(fmtPptSlides))
       || (fmtPptShapes && IsClipboardFormatAvailable(fmtPptShapes))) {
     result = 3;
   }

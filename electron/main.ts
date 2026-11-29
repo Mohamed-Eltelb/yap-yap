@@ -42,13 +42,14 @@ import {
 } from './hudBounds';
 import { HudRefresher } from './hudRefresh';
 import { pasteIntoWindowsField, prepareWindowsPaste } from './windowsPaste';
-import { classifyZedCopy, copyPlanFor, copySelection, isExcel, isPowerPoint, type CopiedSelection } from './selectionCopy';
+import { copyPlanFor, copySelection, isExcel, type CopiedSelection } from './selectionCopy';
 import { webUrl } from './webUrl';
 import { freshHighlights } from './primarySelection';
 import {
   nativeDiscardClipboard,
   nativeExcelCellEditor,
   nativeFocusedWindow,
+  nativeCopyMetadataAvailable,
   nativeInspectCopyMetadata,
   nativeRestoreClipboard,
   nativeSaveClipboard,
@@ -678,21 +679,6 @@ async function restoreClipboard(previous: ClipboardSnapshot): Promise<void> {
   if (process.platform === 'linux' && !isWayland) await syncLinuxPrimaryAfterClipboardWrite();
 }
 
-async function readZedCopyMetadata(): Promise<string | null | undefined> {
-  const format = 'electron application/osclipboard;format="GPUI internal metadata"';
-  try {
-    if (!await clipboard.has(format)) return null;
-    const items = await clipboard.read();
-    const item = items.find(({ types }) => types.includes(format));
-    const data = await item?.getType(format);
-    if (data instanceof Blob && data.size <= 32 * 1024) {
-      return new TextDecoder('utf-16le').decode(await data.arrayBuffer()).split('\0', 1)[0];
-    }
-  } catch {
-    // The clipboard can be busy while another app publishes its formats.
-  }
-}
-
 interface ClipboardBackup {
   nativeToken?: bigint;
   snapshot?: ClipboardSnapshot;
@@ -733,44 +719,33 @@ async function copyWindowsSelection(
   maxWaitMs?: number,
 ): Promise<CopiedSelection | undefined> {
   if (excelEditor && !isExcel(processName)) return;
-  // A PowerPoint Copy of a slide or shape is told apart from a text highlight only by the DLL.
-  if (isPowerPoint(processName) && !nativeSelectionAvailable()) return;
+  // Copy can supply objects or implicit line copies, so require the clipboard inspector.
+  if (!nativeCopyMetadataAvailable()) return;
   const plan = copyPlanFor(processName, excelEditor !== 0n, options.allowCtrlCFallback, options.inTerminal);
   if (!plan) return;
 
-  const zed = /^zed(?:\.exe)?$/i.test(processName);
-  let readOnly = false;
   let unusedBackup: ClipboardBackup | undefined;
-  const text = await copySelection(window, {
-    foregroundWindow,
-    modifiersDown,
-    clipboardSequence,
-    sendCopy: (keys, sequence) => sendNativeClipboardShortcut(window, sequence, keys, excelEditor, focus),
-    readCopied: () => clipboard.readText(),
-    readCopiedKind: async () => {
-      const nativeKind = nativeInspectCopyMetadata();
-      if (zed) {
-        const kind = nativeKind === 'selection' || nativeKind === 'implicit-line'
-          ? nativeKind
-          : classifyZedCopy(await readZedCopyMetadata());
-        // The terminal also uses Zed.exe. Its Copy supplies plain text without editor metadata.
-        readOnly = kind !== 'selection';
-        return kind;
-      }
-      return nativeKind ?? 'unknown';
-    },
-    async saveClipboard() {
-      const backup = await saveClipboardBackup();
-      unusedBackup = backup;
-      return async (copied, copiedSequence) => {
-        unusedBackup = undefined;
-        await restoreClipboardBackup(backup, copied, copiedSequence);
-      };
-    },
-    wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  }, plan, maxWaitMs);
-  if (text === undefined && unusedBackup) discardClipboardBackup(unusedBackup);
-  if (text !== undefined) return { text, readOnly };
+  try {
+    return await copySelection(window, {
+      foregroundWindow,
+      modifiersDown,
+      clipboardSequence,
+      sendCopy: (keys, sequence) => sendNativeClipboardShortcut(window, sequence, keys, excelEditor, focus),
+      readCopied: () => clipboard.readText(),
+      readCopiedKind: async () => nativeInspectCopyMetadata() ?? 'unknown',
+      async saveClipboard() {
+        const backup = await saveClipboardBackup();
+        unusedBackup = backup;
+        return async (copied, copiedSequence) => {
+          await restoreClipboardBackup(backup, copied, copiedSequence);
+          unusedBackup = undefined;
+        };
+      },
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    }, plan, maxWaitMs);
+  } finally {
+    if (unusedBackup) discardClipboardBackup(unusedBackup);
+  }
 }
 
 async function captureWindowsSelection(
@@ -843,11 +818,12 @@ async function pasteWindowsRewrite(
   const excelEditor = now.excelCellEditor ? BigInt(now.excelCellEditor) : 0n;
   const focus = now.focusedWindowId ? BigInt(now.focusedWindowId) : 0n;
 
+  const before = clipboardSequence();
   const [backup, field] = await Promise.all([
     saveClipboardBackup(),
     readNativeRewriteField(window, true, 180),
   ]);
-  if (!await waitForModifiersRelease(window, 250)) {
+  if (!await waitForModifiersRelease(window, 250) || clipboardSequence() !== before) {
     discardClipboardBackup(backup);
     return 'not-sent';
   }
@@ -876,10 +852,6 @@ async function pasteWindowsRewrite(
     }
     if (await clipboard.readText() !== text) return 'not-sent';
     sent = sendNativeClipboardShortcut(window, sequence, 'ctrl+v', excelEditor, focus);
-    if (!sent && foregroundWindow() === window && !modifiersDown() && await clipboard.readText() === text) {
-      sequence = clipboardSequence();
-      sent = sendNativeClipboardShortcut(window, sequence, 'ctrl+v', excelEditor, focus);
-    }
   } finally {
     if (sequence !== undefined && (!sent || !keepOnClipboard)) {
       restoreAfterPaste(backup, text, sent ? 600 : 0, sequence);

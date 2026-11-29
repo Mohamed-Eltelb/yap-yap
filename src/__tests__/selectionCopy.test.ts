@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   canReplaceCopiedSelection,
-  classifyZedCopy,
   copyPlanFor,
   copySelection,
+  hasCopyRewriteEvidence,
   mayCopySelection,
   type CopyDeps,
 } from '../../electron/selectionCopy';
@@ -59,19 +59,19 @@ describe('Copying the selection', () => {
   it('treats any UIA-detected embedded terminal as non-replaceable and avoids Ctrl+C', () => {
     expect(canReplaceCopiedSelection('AnyUnknownApp.exe', true, false, true)).toBe(false);
     expect(canReplaceCopiedSelection('AnyUnknownApp.exe', undefined, false, true)).toBe(false);
-    expect(copyPlanFor('AnyUnknownApp.exe', false, true, true)).toEqual({ keys: 'ctrl+insert', dropLineCopy: false });
-    expect(copyPlanFor('Code.exe', false, true, true)).toEqual({ keys: 'ctrl+insert', dropLineCopy: false });
+    expect(copyPlanFor('AnyUnknownApp.exe', false, true, true)).toEqual({ keys: 'ctrl+insert' });
+    expect(copyPlanFor('Code.exe', false, true, true)).toEqual({ keys: 'ctrl+insert' });
   });
 
   it('copies the selection and puts the user\'s clipboard back', async () => {
     const fake = desktop();
-    expect(await copySelection(1, fake.deps)).toBe('Picked text');
+    expect(await copySelection(1, fake.deps)).toEqual({ text: 'Picked text', kind: 'unknown' });
     expect(fake.clipboard()).toBe('user clipboard');
   });
 
   it('waits for the shortcut keys to be released before pressing Ctrl+C', async () => {
     const fake = desktop({ heldFor: 300 });
-    expect(await copySelection(1, fake.deps)).toBe('Picked text');
+    expect(await copySelection(1, fake.deps)).toEqual({ text: 'Picked text', kind: 'unknown' });
     expect(fake.deps.sendCopy).toHaveBeenCalledTimes(1);
   });
 
@@ -119,22 +119,20 @@ describe('Copying the selection', () => {
       expect(copyPlanFor(app)?.keys).toBe('ctrl+insert');
     }
     for (const app of ['wezterm-gui', 'alacritty', 'kitty', 'tabby', 'warp', 'hyper']) {
-      expect(copyPlanFor(app)).toEqual({ keys: 'ctrl+shift+c', dropLineCopy: false });
+      expect(copyPlanFor(app)).toEqual({ keys: 'ctrl+shift+c' });
     }
     for (const app of ['firefox', 'chrome', 'Discord', 'WINWORD', 'powerpnt', 'Notepad', 'obs64', 'totalcmd64']) {
-      expect(copyPlanFor(app)).toEqual({ keys: 'ctrl+c', dropLineCopy: false });
+      expect(copyPlanFor(app)).toEqual({ keys: 'ctrl+c' });
     }
     for (const app of ['mstsc', 'AnyDesk', 'pythonw', 'EXCEL', 'et', 'explorer', 'putty', '']) {
       expect(mayCopySelection(app)).toBe(false);
     }
-    expect(copyPlanFor('powershell')?.dropLineCopy).toBe(false);
-    expect(copyPlanFor('Zed')?.dropLineCopy).toBe(true);
   });
 
   it('falls back from Ctrl+Insert to Ctrl+C in code editors only when allowed outside terminals', async () => {
-    expect(copyPlanFor('Code', false, true)).toEqual({ keys: 'ctrl+insert', fallbackKeys: 'ctrl+c', dropLineCopy: true });
-    expect(copyPlanFor('Code', false, false)).toEqual({ keys: 'ctrl+insert', dropLineCopy: true });
-    expect(copyPlanFor('Zed', false, true)).toEqual({ keys: 'ctrl+insert', dropLineCopy: true });
+    expect(copyPlanFor('Code', false, true)).toEqual({ keys: 'ctrl+insert', fallbackKeys: 'ctrl+c' });
+    expect(copyPlanFor('Code', false, false)).toEqual({ keys: 'ctrl+insert' });
+    expect(copyPlanFor('Zed', false, false)).toEqual({ keys: 'ctrl+insert' });
 
     let seq = 1;
     let clip = 'old';
@@ -156,7 +154,7 @@ describe('Copying the selection', () => {
       wait: async () => undefined,
     }, copyPlanFor('Code', false, true));
 
-    expect(result).toBe('From webview chat');
+    expect(result).toEqual({ text: 'From webview chat', kind: 'unknown' });
     expect(sendCopy).toHaveBeenNthCalledWith(1, 'ctrl+insert', 1);
     expect(sendCopy).toHaveBeenNthCalledWith(2, 'ctrl+c', 1);
     expect(clip).toBe('old');
@@ -167,56 +165,52 @@ describe('Copying the selection', () => {
     expect(canReplaceCopiedSelection('EXCEL.EXE', undefined)).toBe(false);
     expect(canReplaceCopiedSelection('EXCEL.EXE', false, true)).toBe(false);
     expect(copyPlanFor('EXCEL.EXE')).toBeUndefined();
-    expect(copyPlanFor('EXCEL.EXE', true)).toEqual({ keys: 'ctrl+c', dropLineCopy: false });
+    expect(copyPlanFor('EXCEL.EXE', true)).toEqual({ keys: 'ctrl+c' });
   });
 
-  it('distinguishes Zed highlights with a newline from implicit line copies', async () => {
-    const plan = copyPlanFor('Zed');
+  it.each(['Code', 'Zed', 'SomeNewEditor'])('uses the clipboard evidence in %s', async (app) => {
+    const plan = copyPlanFor(app);
     const fake = desktop({ selection: 'sample text\r\n' });
-    fake.deps.readCopiedKind = async () => classifyZedCopy('[{"is_entire_line":false}]');
-    expect(await copySelection(1, fake.deps, plan)).toBe('sample text\r\n');
 
-    fake.deps.readCopiedKind = async () => classifyZedCopy('[{"is_entire_line":true}]');
+    fake.deps.readCopiedKind = async () => 'selection';
+    expect(await copySelection(1, fake.deps, plan)).toEqual({ text: 'sample text\r\n', kind: 'selection' });
+
+    fake.deps.readCopiedKind = async () => 'implicit-line';
     expect(await copySelection(1, fake.deps, plan)).toBeUndefined();
 
-    fake.deps.readCopiedKind = async () => classifyZedCopy(null);
-    expect(await copySelection(1, fake.deps, plan)).toBe('sample text\r\n');
+    fake.deps.readCopiedKind = async () => 'object';
+    expect(await copySelection(1, fake.deps, plan)).toBeUndefined();
+
+    fake.deps.readCopiedKind = async () => 'unknown';
+    expect(await copySelection(1, fake.deps, plan)).toEqual({ text: 'sample text\r\n', kind: 'unknown' });
   });
 
-  it('drops implicit line copies when metadata is unknown, and honors explicit metadata kinds', async () => {
-    const codePlan = copyPlanFor('Code');
-    const unknownLine = desktop({ selection: 'const a = 1;\r\n' });
-    unknownLine.deps.readCopiedKind = async () => 'unknown';
-    expect(await copySelection(1, unknownLine.deps, codePlan)).toBeUndefined();
+  it('requires selection metadata or a known writable field to rewrite a copied selection', () => {
+    expect(hasCopyRewriteEvidence('selection', undefined)).toBe(true);
+    expect(hasCopyRewriteEvidence('selection', false)).toBe(false);
+    expect(hasCopyRewriteEvidence('unknown', undefined)).toBe(false);
+    expect(hasCopyRewriteEvidence('unknown', true)).toBe(true);
+  });
 
-    const lineFake = desktop({ selection: 'const a = 1;\r\n' });
-    lineFake.deps.readCopiedKind = async () => 'implicit-line';
-    expect(await copySelection(1, lineFake.deps, codePlan)).toBeUndefined();
+  it('does not copy after the clipboard changes during backup', async () => {
+    const fake = desktop();
+    let sequence = 7;
+    fake.deps.clipboardSequence = () => sequence;
+    fake.deps.saveClipboard = async () => {
+      sequence += 1;
+      return async () => undefined;
+    };
 
-    const selFake = desktop({ selection: 'const a = 1;\r\n' });
-    selFake.deps.readCopiedKind = async () => 'selection';
-    expect(await copySelection(1, selFake.deps, codePlan)).toBe('const a = 1;\r\n');
-
-    const pptFake = desktop({ selection: 'Slide Title' });
-    pptFake.deps.readCopiedKind = async () => 'object';
-    expect(await copySelection(1, pptFake.deps, copyPlanFor('powerpnt'))).toBeUndefined();
+    expect(await copySelection(1, fake.deps)).toBeUndefined();
+    expect(fake.deps.sendCopy).not.toHaveBeenCalled();
   });
 
   it('passes the captured clipboard sequence to the restore callback', async () => {
     const fake = desktop({ selection: 'Picked text' });
     const restoreSpy = vi.fn(async () => undefined);
     fake.deps.saveClipboard = async () => restoreSpy;
-    expect(await copySelection(1, fake.deps)).toBe('Picked text');
+    expect(await copySelection(1, fake.deps)).toEqual({ text: 'Picked text', kind: 'unknown' });
     expect(restoreSpy).toHaveBeenCalledWith('Picked text', 8);
   });
 
-  it('ignores the whole line an editor copies when nothing is selected', async () => {
-    const plan = copyPlanFor('Zed');
-    expect(await copySelection(1, desktop({ selection: 'const x = 1;\n' }).deps, plan)).toBeUndefined();
-    expect(await copySelection(1, desktop({ selection: '[0] VITE v8.3.8 ready in 377 ms' }).deps, plan)).toBe('[0] VITE v8.3.8 ready in 377 ms');
-    expect(await copySelection(1, desktop({ selection: 'a\nb\n' }).deps, plan)).toBe('a\nb\n');
-    const fake = desktop();
-    await copySelection(1, fake.deps, plan);
-    expect(fake.deps.sendCopy).toHaveBeenCalledWith('ctrl+insert', 7);
-  });
 });

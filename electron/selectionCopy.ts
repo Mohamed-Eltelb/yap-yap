@@ -37,37 +37,17 @@ const CODE_EDITORS = [
 
 const COPY_WITH_INSERT = pattern([...INSERT_TERMINALS, ...CODE_EDITORS]);
 
-/** Code editors copy the whole line under the caret when nothing is selected. */
-const COPIES_LINE = pattern(CODE_EDITORS);
-
 export type CopyKeys = 'ctrl+c' | 'ctrl+insert' | 'ctrl+shift+c';
-export type CopiedTextKind = 'selection' | 'implicit-line' | 'object' | 'plain' | 'unknown';
-export interface CopiedSelection { text: string; readOnly?: boolean }
-
-export function classifyZedCopy(metadata: string | null | undefined): CopiedTextKind {
-  if (metadata === null) return 'plain';
-  if (!metadata) return 'unknown';
-  try {
-    const ranges: unknown = JSON.parse(metadata);
-    if (!Array.isArray(ranges) || !ranges.length || !ranges.every(
-      (range) => range && typeof range.is_entire_line === 'boolean',
-    )) return 'unknown';
-    return ranges.some((range) => range.is_entire_line) ? 'implicit-line' : 'selection';
-  } catch {
-    return 'unknown';
-  }
-}
+export type CopiedTextKind = 'selection' | 'implicit-line' | 'object' | 'unknown';
+export interface CopiedSelection { text: string; kind: 'selection' | 'unknown' }
 
 export interface CopyPlan {
   keys: CopyKeys;
   /** Optional second shortcut when UIA confirms focus is outside a terminal (e.g. IDE chat webview). */
   fallbackKeys?: CopyKeys;
-  /** A copy that is one whole line with its line break is the editor's line copy, not a selection. */
-  dropLineCopy: boolean;
 }
 
 export const isExcel = (processName: string) => /^excel(?:\.exe)?$/i.test(processName);
-export const isPowerPoint = (processName: string) => /^powerpnt(?:\.exe)?$/i.test(processName);
 
 /** How to copy the selection in this app, or undefined when it must not be copied from. */
 export function copyPlanFor(
@@ -77,22 +57,16 @@ export function copyPlanFor(
   inTerminal = false,
 ): CopyPlan | undefined {
   const name = processName.replace(/\.exe$/i, '');
-  if (excelInCellEdit && isExcel(name)) return { keys: 'ctrl+c', dropLineCopy: false };
+  if (excelInCellEdit && isExcel(name)) return { keys: 'ctrl+c' };
   if (!name || NEVER_COPY.test(name)) return undefined;
-  if (SHIFT_C_TERMINAL_COPY.test(name)) return { keys: 'ctrl+shift+c', dropLineCopy: false };
+  if (SHIFT_C_TERMINAL_COPY.test(name)) return { keys: 'ctrl+shift+c' };
   // Never send Ctrl+C into a terminal (dedicated or embedded in any app): it sends SIGINT.
-  if (inTerminal) return { keys: 'ctrl+insert', dropLineCopy: false };
+  if (inTerminal) return { keys: 'ctrl+insert' };
   if (COPY_WITH_INSERT.test(name)) {
-    const fallbackKeys = allowCtrlCFallback && COPIES_LINE.test(name) && !/^zed$/i.test(name)
-      ? 'ctrl+c'
-      : undefined;
-    return {
-      keys: 'ctrl+insert',
-      ...(fallbackKeys ? { fallbackKeys } : {}),
-      dropLineCopy: COPIES_LINE.test(name),
-    };
+    const fallbackKeys = allowCtrlCFallback && !TERMINAL_COPY.test(name) ? 'ctrl+c' : undefined;
+    return { keys: 'ctrl+insert', fallbackKeys };
   }
-  return { keys: 'ctrl+c', dropLineCopy: false };
+  return { keys: 'ctrl+c' };
 }
 
 export const mayCopySelection = (processName: string) => !!copyPlanFor(processName);
@@ -109,8 +83,10 @@ export function canReplaceCopiedSelection(
   return writableField !== false;
 }
 
-/** One line ending in its line break: what an editor copies when nothing is selected. */
-export const isLineCopy = (text: string) => /^[^\r\n]*\r?\n$/.test(text);
+/** Plain Copy output from an opaque control can be useful context, but doesn't identify an edit target. */
+export function hasCopyRewriteEvidence(kind: CopiedSelection['kind'], writableField: boolean | undefined): boolean {
+  return writableField === true || (writableField !== false && kind === 'selection');
+}
 
 export interface CopyDeps {
   foregroundWindow: () => unknown;
@@ -133,9 +109,9 @@ async function trySendAndWait(
   deps: CopyDeps,
   keys: CopyKeys,
   timeoutMs: number,
+  before: number,
 ): Promise<boolean> {
-  if (deps.foregroundWindow() !== window || deps.modifiersDown()) return false;
-  const before = deps.clipboardSequence();
+  if (deps.foregroundWindow() !== window || deps.modifiersDown() || deps.clipboardSequence() !== before) return false;
   if (deps.sendCopy(keys, before) === false) return false;
   for (let waited = 0; waited < timeoutMs; waited += 25) {
     await deps.wait(25);
@@ -152,21 +128,20 @@ async function trySendAndWait(
 export async function copySelection(
   window: unknown,
   deps: CopyDeps,
-  plan: CopyPlan = { keys: 'ctrl+c', dropLineCopy: false },
+  plan: CopyPlan = { keys: 'ctrl+c' },
   maxWaitMs = 30_000,
-): Promise<string | undefined> {
+): Promise<CopiedSelection | undefined> {
   for (let waited = 0; deps.modifiersDown(); waited += 30) {
     if (waited >= maxWaitMs || deps.foregroundWindow() !== window) return undefined;
     await deps.wait(30);
   }
   if (deps.foregroundWindow() !== window) return undefined;
 
+  const before = deps.clipboardSequence();
   const restore = await deps.saveClipboard();
-  if (deps.foregroundWindow() !== window || deps.modifiersDown()) return undefined;
-
-  let changed = await trySendAndWait(window, deps, plan.keys, plan.fallbackKeys ? 280 : 500);
+  let changed = await trySendAndWait(window, deps, plan.keys, plan.fallbackKeys ? 280 : 500, before);
   if (!changed && plan.fallbackKeys) {
-    changed = await trySendAndWait(window, deps, plan.fallbackKeys, 350);
+    changed = await trySendAndWait(window, deps, plan.fallbackKeys, 350, before);
   }
   if (!changed) return undefined;
 
@@ -174,17 +149,9 @@ export async function copySelection(
   await deps.wait(30);
   const copiedSequence = deps.clipboardSequence();
   const text = await deps.readCopied();
-  const kind = await deps.readCopiedKind?.();
+  const kind = await deps.readCopiedKind?.() ?? 'unknown';
   if (deps.clipboardSequence() !== copiedSequence) return undefined;
   await restore(text, copiedSequence);
-  if (
-    !text.trim()
-    || kind === 'implicit-line'
-    || kind === 'object'
-    // Without editor metadata, a single line with its line break is taken for the editor's line copy.
-    || (plan.dropLineCopy && (!kind || kind === 'unknown') && isLineCopy(text))
-  ) {
-    return undefined;
-  }
-  return text;
+  if (!text.trim() || kind === 'implicit-line' || kind === 'object') return undefined;
+  return { text, kind };
 }

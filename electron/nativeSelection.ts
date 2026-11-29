@@ -131,11 +131,9 @@ export function nativeFocusedWindow(window: string): bigint {
   return BigInt(focusedWindow(BigInt(window)));
 }
 
-/**
- * What the last Copy put on the clipboard, from the formats apps add beside the text. 'unknown'
- * when no marker was found (or the clipboard was busy), so callers keep their own heuristics;
- * undefined when the DLL isn't loaded.
- */
+export const nativeCopyMetadataAvailable = () => !!load() && !!inspectCopyMetadata;
+
+/** What the last Copy put on the clipboard, based on companion formats supplied with the text. */
 export function nativeInspectCopyMetadata(): CopiedTextKind | undefined {
   if (!load() || !inspectCopyMetadata) return undefined;
   const code = inspectCopyMetadata();

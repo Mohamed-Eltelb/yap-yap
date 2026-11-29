@@ -4,7 +4,7 @@ import { macProbe, parseMacContext, parseMacField } from './macContext';
 import { linuxContextProbe, linuxPrimaryStampProbe } from './linuxContext';
 import { SELECTION_LIMIT } from './selectionLimit';
 import { readNativeSelection } from './nativeSelection';
-import { canReplaceCopiedSelection, type CopiedSelection } from './selectionCopy';
+import { canReplaceCopiedSelection, hasCopyRewriteEvidence, type CopiedSelection } from './selectionCopy';
 
 export interface DictationContext {
   application: string;
@@ -527,15 +527,21 @@ export async function captureSelection(
     }
     if (!copy || typeof processName !== 'string') return undefined;
     const inTerminal = native?.inTerminal === true;
-    const editable = native
+    const canReplace = native
       ? canReplaceCopiedSelection(processName, native.writableField, excelInCellEdit, inTerminal)
-      : undefined;
-    if (forRewrite && !editable) return;
-    const allowCtrlCFallback = !!native && !inTerminal && !native.uiaOpaque;
+      : false;
+    if (forRewrite && !canReplace) return;
+    const allowCtrlCFallback = native?.writableField === true && !inTerminal && !native.uiaOpaque;
     const result = await copy(processName, { allowCtrlCFallback, inTerminal });
-    const copied = typeof result === 'object'
-      ? parseSelection({ text: result.text, editable: result.readOnly ? false : editable })
-      : parseSelection({ text: result, editable });
+    if (!result) return;
+
+    const evidence = hasCopyRewriteEvidence(
+      typeof result === 'string' ? 'unknown' : result.kind,
+      excelInCellEdit ? true : native?.writableField,
+    );
+    const editable = canReplace && evidence;
+    if (forRewrite && !editable) return;
+    const copied = parseSelection({ text: typeof result === 'string' ? result : result.text, editable });
     return copied && {
       ...copied,
       viaCopy: true,

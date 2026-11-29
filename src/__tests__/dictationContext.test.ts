@@ -202,7 +202,7 @@ describe('dictationContext Windows helper recovery and selection routing', () =>
 
   it('allows Ctrl+C fallback and editable rewrite when native UIA finds an empty writable field', async () => {
     const mod = await import('../../electron/dictationContext');
-    const copy = vi.fn().mockResolvedValueOnce({ text: 'copied snippet' });
+    const copy = vi.fn().mockResolvedValueOnce({ text: 'copied snippet', kind: 'unknown' });
 
     mocks.readNativeSelection.mockResolvedValueOnce({
       text: '',
@@ -226,7 +226,7 @@ describe('dictationContext Windows helper recovery and selection routing', () =>
 
   it('disables Ctrl+C fallback and forces read-only when UIA reports a terminal', async () => {
     const mod = await import('../../electron/dictationContext');
-    const copy = vi.fn().mockResolvedValueOnce({ text: 'ls -la' });
+    const copy = vi.fn().mockResolvedValueOnce({ text: 'ls -la', kind: 'unknown' });
 
     mocks.readNativeSelection.mockResolvedValueOnce({
       text: '',
@@ -260,27 +260,23 @@ describe('dictationContext Windows helper recovery and selection routing', () =>
     expect(copy).not.toHaveBeenCalled();
   });
 
-  it('disables Ctrl+C fallback for opaque UIA apps and respects readOnly from Copy', async () => {
+  it.each([
+    { kind: 'unknown', editable: false },
+    { kind: 'selection', editable: true },
+  ])('uses the same Copy-backed selection policy in an unfamiliar opaque editor ($kind)', async ({ kind, editable }) => {
     const mod = await import('../../electron/dictationContext');
-    const copy = vi.fn().mockResolvedValueOnce({ text: 'cell text', readOnly: true });
+    const copy = vi.fn().mockResolvedValue({ text: 'a whole line\r\n', kind });
+    const native = {
+      text: '', editable: false, password: false, inTerminal: false, uiaOpaque: true, process: 'custom-app',
+    };
+    mocks.readNativeSelection.mockResolvedValueOnce(native);
+    const selection = { text: 'a whole line\r\n', truncated: false, editable, viaCopy: true, process: 'custom-app' };
 
-    mocks.readNativeSelection.mockResolvedValueOnce({
-      text: '',
-      editable: false,
-      password: false,
-      writableField: true,
-      inTerminal: false,
-      uiaOpaque: true,
-      process: 'custom-app',
-    });
-    await expect(mod.captureSelection(copy, false)).resolves.toEqual({
-      text: 'cell text',
-      truncated: false,
-      editable: false,
-      viaCopy: true,
-      process: 'custom-app',
-    });
+    await expect(mod.captureSelection(copy)).resolves.toEqual(selection);
     expect(copy).toHaveBeenLastCalledWith('custom-app', { allowCtrlCFallback: false, inTerminal: false });
+
+    mocks.readNativeSelection.mockResolvedValueOnce(native);
+    await expect(mod.captureSelection(copy, true)).resolves.toEqual(editable ? selection : undefined);
   });
 
   it('falls back to PowerShell for Ask Anything when the DLL is unavailable, but skips rewrite', async () => {
