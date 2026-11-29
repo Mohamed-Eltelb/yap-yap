@@ -187,15 +187,6 @@ export interface SettingsState {
   contextAwareness: boolean;
   /** Ask anything reads the text selected in the app in front and answers about it. */
   askAboutSelection: boolean;
-  /**
-   * When an app doesn't share its selection: on Windows, copy it and put the clipboard back; on
-   * Linux, use the last highlighted text (the primary selection) if it changed since the last Ask.
-   */
-  askCopySelection: boolean;
-  /** When the user asks to rewrite text selected in a field they can edit, paste the rewrite over it. */
-  askReplaceSelection: boolean;
-  /** Ask anything opens a website the user asks for ("open Google") in the default browser. */
-  askOpenWebsites: boolean;
   /** Watch fixes made right after a paste to learn style and dictionary words. */
   learnFromEdits: boolean;
   /** A style preset id for places with no style picked or learned, or '' to learn only. */

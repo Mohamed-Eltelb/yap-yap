@@ -144,8 +144,9 @@ afterEach(() => {
 });
 
 describe('Ask anything rewrite', () => {
-  it('hands a Copy-backed Windows highlight to the desktop for verification and paste', async () => {
-    seed({ settings: { askCopySelection: true, askReplaceSelection: true } });
+  it('uses selection fallback and rewrite even when the old switches were off', async () => {
+    const savedSettings = { askAboutSelection: true, askCopySelection: false, askReplaceSelection: false, askOpenWebsites: false };
+    seed({ settings: savedSettings });
     const selection = { text: 'Original', truncated: false, editable: true, viaCopy: true, windowId: '42' };
     desktop.api.captureSelection.mockResolvedValue(selection);
     engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Rewritten', replaceSelection: true });
@@ -153,13 +154,13 @@ describe('Ask anything rewrite', () => {
     await dictate('ask');
 
     expect(desktop.api.captureSelection).toHaveBeenCalledExactlyOnceWith(true);
-    expect(cleanupOptions()).toMatchObject({ canReplaceSelection: true });
+    expect(cleanupOptions()).toMatchObject({ canOpenWebsites: true, canReplaceSelection: true });
     expect(desktop.api.replaceSelection).toHaveBeenCalledExactlyOnceWith(selection, 'Rewritten', false, true);
     expect(lastHud()?.status).toBe('idle');
   });
 
   it.each(['forever', 'never'] as const)('closes the HUD after an unverified paste with %s history', async (historyRetention) => {
-    seed({ settings: { askReplaceSelection: true, historyRetention } });
+    seed({ settings: { historyRetention } });
     desktop.api.captureSelection.mockResolvedValue({ text: 'Original', truncated: false, editable: true, windowId: '42' });
     engine.processTranscriptWithLlm.mockResolvedValue({ finalText: '**Rewritten**', replaceSelection: true });
     desktop.api.replaceSelection.mockResolvedValue('unverified');
@@ -173,7 +174,7 @@ describe('Ask anything rewrite', () => {
   });
 
   it('keeps the rewrite card when paste could not be sent', async () => {
-    seed({ settings: { askReplaceSelection: true } });
+    seed();
     desktop.api.captureSelection.mockResolvedValue({ text: 'Original', truncated: false, editable: true, windowId: '42' });
     engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Rewritten', replaceSelection: true });
     desktop.api.replaceSelection.mockResolvedValue('not-sent');
@@ -187,7 +188,7 @@ describe('Ask anything rewrite', () => {
 
   it('hands a Linux editable selection rewrite to desktop.replaceSelection', async () => {
     (window as unknown as { yapyap: Record<string, unknown> }).yapyap.platform = 'linux';
-    seed({ settings: { askReplaceSelection: true } });
+    seed();
     const selection = { text: 'Original', truncated: false, editable: true };
     desktop.api.captureSelection.mockResolvedValue(selection);
     engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Rewritten', replaceSelection: true });

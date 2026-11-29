@@ -792,26 +792,12 @@ export function SettingsModal({
                     <div className="py-2.5 flex items-center justify-between gap-4">
                       <div>
                         <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                          Open websites you ask for
-                        </div>
-                        <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                          Say "open Google" or "search YouTube for lo-fi" in Ask anything, and the page opens in your browser instead of an answer being pasted. A site your AI model doesn't know well opens as a Google search.
-                        </p>
-                      </div>
-                      <Toggle
-                        label="Open websites you ask for"
-                        checked={settings.askOpenWebsites}
-                        onChange={(val) => onUpdateSettings({ askOpenWebsites: val })}
-                      />
-                    </div>
-
-                    <div className="py-2.5 flex items-center justify-between gap-4">
-                      <div>
-                        <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
                           Ask about selected text
                         </div>
                         <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                          Select text in any app, then use Ask anything to summarize, translate, or ask about it. The selection goes to your AI provider with your question and is kept in History with it, so you can retry it.
+                          Ask about highlighted text or request a rewrite in an editable field. Your AI provider receives the selection with your question, and History saves it when enabled.
+                          {window.yapyap?.platform === 'win32' && ' Some apps require Copy, which can leave the text in Windows clipboard history.'}
+                          {window.yapyap?.platform === 'linux' && " On X11, Yap Yap may use your last highlight when an app doesn't share its selection."}
                         </p>
                       </div>
                       <Toggle
@@ -820,58 +806,6 @@ export function SettingsModal({
                         onChange={(val) => onUpdateSettings({ askAboutSelection: val })}
                       />
                     </div>
-
-                    {settings.askAboutSelection && (
-                      <div className="py-2.5 pl-4 flex items-center justify-between gap-4">
-                        <div>
-                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                            Replace the selection when you ask for a rewrite
-                          </div>
-                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                            Ask to fix, rewrite, shorten, or translate text you selected in a field you can edit, and the result takes its place. Questions about the text still get an answer card.
-                          </p>
-                        </div>
-                        <Toggle
-                          label="Replace the selection when you ask for a rewrite"
-                          checked={settings.askReplaceSelection}
-                          onChange={(val) => onUpdateSettings({ askReplaceSelection: val })}
-                        />
-                      </div>
-                    )}
-                    {settings.askAboutSelection && window.yapyap?.platform === 'linux' && (
-                      <div className="py-2.5 pl-4 flex items-center justify-between gap-4">
-                        <div>
-                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                            Use the last highlight in apps that don't share it
-                          </div>
-                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                            Chrome, Electron apps, and terminals often keep their selection to themselves. Yap Yap then uses the text you last highlighted (what middle-click pastes), if it changed since your last question. It may be text you highlighted a while ago; the selection shows above the answer. Wayland lets only the app in front read the highlight, so this works in X11 sessions only.
-                          </p>
-                        </div>
-                        <Toggle
-                          label="Use the last highlight in apps that don't share it"
-                          checked={settings.askCopySelection}
-                          onChange={(val) => onUpdateSettings({ askCopySelection: val })}
-                        />
-                      </div>
-                    )}
-                    {settings.askAboutSelection && window.yapyap?.platform === 'win32' && (
-                      <div className="py-2.5 pl-4 flex items-center justify-between gap-4">
-                        <div>
-                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                            Copy from apps that don't share it
-                          </div>
-                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                            Some apps, like Firefox, keep their selection to themselves. Yap Yap then copies it and puts your clipboard back, though the copy can still show in clipboard history (Win+V). Terminals and code editors get Ctrl+Insert, which never stops a running command. Never used in remote desktops.
-                          </p>
-                        </div>
-                        <Toggle
-                          label="Copy from apps that don't share it"
-                          checked={settings.askCopySelection}
-                          onChange={(val) => onUpdateSettings({ askCopySelection: val })}
-                        />
-                      </div>
-                    )}
                   </div>
                 </div>
               </div>

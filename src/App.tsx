@@ -110,11 +110,10 @@ async function replaceSelectedText(
   text: string,
   desktop: NonNullable<typeof window.yapyap>,
   keepOnClipboard: boolean,
-  allowCopy: boolean,
 ): Promise<boolean | RewritePasteResult> {
   try {
     if (desktop.platform === 'win32' || desktop.platform === 'linux') {
-      return await desktop.replaceSelection(selection, text, keepOnClipboard, allowCopy);
+      return await desktop.replaceSelection(selection, text, keepOnClipboard, true);
     }
     const now = await desktop.captureSelection?.(false);
     if (now?.text !== selection.text) return false;
@@ -627,8 +626,6 @@ export function App() {
         // A rewrite replaces the selection only where it can be typed over, and only right after
         // the question, while that selection is still there (never on a retry from History).
         const canReplaceSelection = selection?.editable === true && !selection.truncated
-          && (!selection.viaCopy || appState.settings.askCopySelection)
-          && appState.settings.askReplaceSelection
           && !existingItemId && allowAutoPaste && !!window.yapyap;
         const location = destination && { application: destination.application, domain: destination.domain };
         // Style learning covers dictation only.
@@ -747,7 +744,7 @@ export function App() {
                 selection,
                 canReplaceSelection,
                 selectionUnreadable: mode === 'ask' && selectionProbe !== undefined && !selection,
-                canOpenWebsites: mode === 'ask' && appState.settings.askOpenWebsites,
+                canOpenWebsites: mode === 'ask',
                 // The Thinking pill says "Searching the web" from the moment the provider starts searching.
                 onWebSearch: () => {
                   if (!dropped()) setHud((current) => current.status === 'processing' ? { ...current, searchingWeb: true } : current);
@@ -938,7 +935,7 @@ export function App() {
         if (dropped()) return;
         ownDeliveriesRef.current = [delivered, ...ownDeliveriesRef.current].slice(0, 30);
         const delivery = replaceSelection && selection && desktop
-          ? await replaceSelectedText(selection, delivered, desktop, keepOnClipboard, appState.settings.askCopySelection)
+          ? await replaceSelectedText(selection, delivered, desktop, keepOnClipboard)
           : await deliverDictationResult(
           mode,
           delivered,
@@ -1248,7 +1245,7 @@ export function App() {
       openedTargetsDuringRecording.current = false;
       // Read now, while the other app still has the selection, and resolved while the user speaks.
       selectionProbeRef.current = mode === 'ask' && appState.settings.askAboutSelection
-        ? window.yapyap?.captureSelection?.(appState.settings.askCopySelection).catch(() => undefined) : undefined;
+        ? window.yapyap?.captureSelection?.(true).catch(() => undefined) : undefined;
       try {
         playInteractionSound('start', appState.settings.interactionSounds);
         const desktop = window.yapyap;
@@ -1314,7 +1311,6 @@ export function App() {
       appState.providers,
       appState.settings.activeSttProvider,
       appState.settings.askAboutSelection,
-      appState.settings.askCopySelection,
       appState.settings.interactionSounds,
       appState.settings.microphoneId,
       appState.settings.muteWhenDictating,
