@@ -173,17 +173,18 @@ describe('Ask anything rewrite', () => {
     }
   });
 
-  it('keeps the rewrite card when paste could not be sent', async () => {
-    seed();
+  it.each([true, false])('keeps the rewrite card when paste was unsent and clipboard retention is %s', async (keepOnClipboard) => {
+    seed({ settings: { keepOnClipboard } });
     desktop.api.captureSelection.mockResolvedValue({ text: 'Original', truncated: false, editable: true, windowId: '42' });
-    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Rewritten', replaceSelection: true });
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: '**Rewritten**', replaceSelection: true });
     desktop.api.replaceSelection.mockResolvedValue('not-sent');
 
     await dictate('ask');
 
-    expect(lastHud()).toMatchObject({ status: 'result', rewritePaste: 'not-sent', resultText: 'Rewritten' });
+    expect(lastHud()).toMatchObject({ status: 'result', rewritePaste: 'not-sent', resultText: '**Rewritten**' });
     expect(desktop.api.replaceSelection).toHaveBeenCalledTimes(1);
     expect(desktop.api.pasteText).not.toHaveBeenCalled();
+    expect(desktop.api.copyText.mock.calls).toEqual(keepOnClipboard ? [['**Rewritten**']] : []);
   });
 
   it('hands a Linux editable selection rewrite to desktop.replaceSelection', async () => {

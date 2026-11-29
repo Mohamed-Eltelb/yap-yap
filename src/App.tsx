@@ -934,8 +934,9 @@ export function App() {
           : mode === 'ask' && !replaceSelection ? answerAsPlainText(finalText) : finalText;
         if (dropped()) return;
         ownDeliveriesRef.current = [delivered, ...ownDeliveriesRef.current].slice(0, 30);
-        const delivery = replaceSelection && selection && desktop
-          ? await replaceSelectedText(selection, delivered, desktop, keepOnClipboard)
+        const rewriteTarget = replaceSelection ? selection : undefined;
+        const delivery = rewriteTarget && desktop
+          ? await replaceSelectedText(rewriteTarget, delivered, desktop, keepOnClipboard)
           : await deliverDictationResult(
           mode,
           delivered,
@@ -950,6 +951,11 @@ export function App() {
 
         const pasted = delivery === true || delivery === 'confirmed' || delivery === 'unverified';
         if (dropped()) return;
+        if (!pasted && rewriteTarget && desktop && keepOnClipboard) {
+          // Keep the result card available even if the clipboard is busy.
+          await desktop.copyText(delivered).catch(() => undefined);
+          if (dropped()) return;
+        }
 
         // Words the user respells in the destination right after the paste join the dictionary.
         if (pasted && mode === 'dictate' && appState.settings.personalizationEnabled && appState.settings.learnFromEdits) {
