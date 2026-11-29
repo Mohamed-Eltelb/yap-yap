@@ -699,8 +699,11 @@ async function restoreClipboardBackup(
   const untouched = await clipboard.readText() === expectedText
     && (expectedSequence === undefined || clipboardSequence() === expectedSequence);
   if (backup.nativeToken !== undefined) {
-    if (untouched) nativeRestoreClipboard(backup.nativeToken, expectedSequence ?? 0);
-    else nativeDiscardClipboard(backup.nativeToken);
+    if (!untouched) {
+      nativeDiscardClipboard(backup.nativeToken);
+    } else if (!nativeRestoreClipboard(backup.nativeToken, expectedSequence ?? 0)) {
+      selectionLog().warn('Could not restore the Windows clipboard backup');
+    }
     return;
   }
   if (backup.snapshot && untouched) await restoreClipboard(backup.snapshot);

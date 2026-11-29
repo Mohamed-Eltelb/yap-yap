@@ -650,13 +650,45 @@ bool ReadClassicEditSelection(
 }
 
 // Clipboard backup/restore helpers
-bool OpenClipboardWithRetry(int attempts, int delayMs) {
+bool OpenClipboardWithRetry(int attempts, int delayMs, HWND owner = nullptr) {
   for (int i = 0; i < attempts; i++) {
-    if (OpenClipboard(nullptr)) return true;
+    if (OpenClipboard(owner)) return true;
     if (i + 1 < attempts) Sleep(delayMs);
   }
   return false;
 }
+
+// EmptyClipboard assigns ownership to the window passed to OpenClipboard.
+// A message-only window keeps ownership in Yap Yap without taking focus.
+class ClipboardWriteSession {
+ public:
+  ClipboardWriteSession(int attempts, int delayMs)
+      : owner_(CreateWindowExW(0, L"STATIC", nullptr, 0, 0, 0, 0, 0,
+                               HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr)),
+        open_(owner_ && OpenClipboardWithRetry(attempts, delayMs, owner_)) {}
+  ~ClipboardWriteSession() {
+    Close();
+    if (owner_) DestroyWindow(owner_);
+  }
+  ClipboardWriteSession(const ClipboardWriteSession&) = delete;
+  ClipboardWriteSession& operator=(const ClipboardWriteSession&) = delete;
+
+  bool IsOpen() const { return open_; }
+  void Close() {
+    if (open_) CloseClipboard();
+    open_ = false;
+  }
+
+ private:
+  HWND owner_;
+  bool open_;
+};
+
+struct FreeClipboardMemory {
+  using pointer = HGLOBAL;
+  void operator()(HGLOBAL memory) const { GlobalFree(memory); }
+};
+using ClipboardMemory = std::unique_ptr<void, FreeClipboardMemory>;
 
 void SetDwordClipboardFormat(const wchar_t* formatName, DWORD value) {
   UINT fmt = RegisterClipboardFormatW(formatName);
@@ -1322,32 +1354,19 @@ __declspec(dllexport) uint64_t ys_clipboard_save() {
 uint32_t WriteClipboardPayload(
     const wchar_t* text, int length, const char* cfHtml, int cfHtmlBytes, int excludeFromHistory) {
   if (!text || length < 0) return 0;
-  if (!OpenClipboardWithRetry(6, 15)) return 0;
-  if (!EmptyClipboard()) {
-    CloseClipboard();
-    return 0;
-  }
   const SIZE_T bytes = (static_cast<SIZE_T>(length) + 1) * sizeof(wchar_t);
-  HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-  if (!hMem) {
-    CloseClipboard();
-    return 0;
-  }
-  wchar_t* dst = static_cast<wchar_t*>(GlobalLock(hMem));
-  if (!dst) {
-    GlobalFree(hMem);
-    CloseClipboard();
-    return 0;
-  }
+  ClipboardMemory memory(GlobalAlloc(GMEM_MOVEABLE, bytes));
+  if (!memory) return 0;
+  wchar_t* dst = static_cast<wchar_t*>(GlobalLock(memory.get()));
+  if (!dst) return 0;
   if (length > 0) wmemcpy(dst, text, static_cast<size_t>(length));
   dst[length] = L'\0';
-  GlobalUnlock(hMem);
+  GlobalUnlock(memory.get());
 
-  if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
-    GlobalFree(hMem);
-    CloseClipboard();
-    return 0;
-  }
+  ClipboardWriteSession clipboard(6, 15);
+  if (!clipboard.IsOpen() || !EmptyClipboard()) return 0;
+  if (!SetClipboardData(CF_UNICODETEXT, memory.get())) return 0;
+  memory.release();
 
   if (cfHtml && cfHtmlBytes > 0) {
     const UINT fmtHtml = RegisterClipboardFormatW(L"HTML Format");
@@ -1370,7 +1389,7 @@ uint32_t WriteClipboardPayload(
   if (excludeFromHistory) {
     SuppressClipboardHistory();
   }
-  CloseClipboard();
+  clipboard.Close();
   return GetClipboardSequenceNumber();
 }
 
@@ -1394,31 +1413,34 @@ __declspec(dllexport) int ys_clipboard_restore(uint64_t token, uint32_t expected
     clipboardStore.erase(it);
   }
   if (expectedSequence != 0 && GetClipboardSequenceNumber() != expectedSequence) return 0;
-  if (!OpenClipboardWithRetry(6, 50)) return 0;
-  if (expectedSequence != 0 && GetClipboardSequenceNumber() != expectedSequence) {
-    CloseClipboard();
-    return 0;
-  }
-  if (!EmptyClipboard()) {
-    CloseClipboard();
-    return 0;
-  }
+
+  // Prepare every format before emptying the clipboard so a failed allocation leaves it intact.
+  std::vector<ClipboardMemory> prepared;
+  prepared.reserve(snapshot.formats.size());
   for (const auto& item : snapshot.formats) {
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, item.second.size());
-    if (!hMem) continue;
-    void* dst = GlobalLock(hMem);
-    if (!dst) {
-      GlobalFree(hMem);
-      continue;
-    }
+    ClipboardMemory memory(GlobalAlloc(GMEM_MOVEABLE, item.second.size()));
+    if (!memory) return 0;
+    void* dst = GlobalLock(memory.get());
+    if (!dst) return 0;
     std::memcpy(dst, item.second.data(), item.second.size());
-    GlobalUnlock(hMem);
-    if (!SetClipboardData(item.first, hMem)) {
-      GlobalFree(hMem);
+    GlobalUnlock(memory.get());
+    prepared.push_back(std::move(memory));
+  }
+
+  ClipboardWriteSession clipboard(6, 50);
+  if (!clipboard.IsOpen()) return 0;
+  if (expectedSequence != 0 && GetClipboardSequenceNumber() != expectedSequence) return 0;
+  if (!EmptyClipboard()) return 0;
+
+  bool complete = true;
+  for (size_t i = 0; i < prepared.size(); ++i) {
+    if (SetClipboardData(snapshot.formats[i].first, prepared[i].get())) {
+      prepared[i].release();
+    } else {
+      complete = false;
     }
   }
-  CloseClipboard();
-  return 1;
+  return complete ? 1 : 0;
 }
 
 __declspec(dllexport) void ys_clipboard_discard(uint64_t token) {
