@@ -22,6 +22,7 @@ constexpr int kFlagFieldWritable = 4;
 constexpr int kFlagFieldReadOnly = 8;
 constexpr int kFlagInTerminal = 16;
 constexpr int kFlagUiaOpaque = 32;
+constexpr int kFlagRequiresFieldId = 64;
 constexpr ULONG_PTR kYapYapExtraInfo = 0x59415059;  // "YAPY"
 
 constexpr size_t kMaxFormatBytes = 8 * 1024 * 1024;
@@ -903,6 +904,23 @@ struct UiaJob {
   UiaJob& operator=(const UiaJob&) = delete;
 };
 
+bool ReadRuntimeId(IUIAutomationElement* element, UiaJob& job) {
+  SAFEARRAY* id = nullptr;
+  LONG low = 0;
+  LONG high = -1;
+  LONG* values = nullptr;
+  const bool identified = job.idCapacity > 0 &&
+      SUCCEEDED(element->GetRuntimeId(&id)) && id && SafeArrayGetDim(id) == 1 &&
+      SUCCEEDED(SafeArrayGetLBound(id, 1, &low)) && SUCCEEDED(SafeArrayGetUBound(id, 1, &high)) &&
+      high >= low && high - low < job.idCapacity && SUCCEEDED(SafeArrayAccessData(id, reinterpret_cast<void**>(&values)));
+  if (identified) {
+    job.runtimeId.assign(values, values + (high - low + 1));
+    SafeArrayUnaccessData(id);
+  }
+  if (id) SafeArrayDestroy(id);
+  return identified;
+}
+
 int ReadSelectionOnWorker(IUIAutomation* uia, UiaJob& job) {
   job.flags = 0;
   job.text.clear();
@@ -924,6 +942,7 @@ int ReadSelectionOnWorker(IUIAutomation* uia, UiaJob& job) {
   std::wstring found;
   bool editable = true;
   bool inTerminal = false;
+  bool requiresFieldId = IsWebHostWindow(fg) || IsWebHostWindow(FocusedWindow(fg));
   int length = 0;
   const int maxAttempts = job.fast ? 1 : 8;
 
@@ -996,6 +1015,7 @@ int ReadSelectionOnWorker(IUIAutomation* uia, UiaJob& job) {
     if (done) {
       inTerminal = LooksLikeTerminalElement(uia, element);
       if (inTerminal) editable = false;
+      requiresFieldId = web;
     }
     if (done && found.empty()) {
       bool classicPassword = false;
@@ -1014,6 +1034,9 @@ int ReadSelectionOnWorker(IUIAutomation* uia, UiaJob& job) {
         job.flags = f;
       }
     }
+    if (done && job.idCapacity > 0 && !IsElementUiaOpaque(element)) {
+      ReadRuntimeId(element, job);
+    }
     Release(element);
     if (done) break;
   }
@@ -1023,6 +1046,7 @@ int ReadSelectionOnWorker(IUIAutomation* uia, UiaJob& job) {
     job.text.assign(found.c_str(), static_cast<size_t>(length));
     job.flags = (editable ? kFlagEditable : 0) | (inTerminal ? kFlagInTerminal : 0);
   }
+  if (requiresFieldId) job.flags |= kFlagRequiresFieldId;
   return length;
 }
 
@@ -1032,21 +1056,7 @@ int ReadRewriteFieldOnWorker(IUIAutomation* uia, UiaJob& job) {
   if (FAILED(uia->GetFocusedElement(&element)) || !element) return -1;
 
   BOOL password = TRUE;
-  SAFEARRAY* id = nullptr;
-  LONG low = 0;
-  LONG high = -1;
-  LONG* values = nullptr;
-  bool identified = SUCCEEDED(element->get_CurrentIsPassword(&password)) && !password &&
-      SUCCEEDED(element->GetRuntimeId(&id)) && id && SafeArrayGetDim(id) == 1 &&
-      SUCCEEDED(SafeArrayGetLBound(id, 1, &low)) && SUCCEEDED(SafeArrayGetUBound(id, 1, &high)) &&
-      high >= low && high - low < job.idCapacity && SUCCEEDED(SafeArrayAccessData(id, reinterpret_cast<void**>(&values)));
-  if (identified) {
-    const int idLen = static_cast<int>(high - low + 1);
-    job.runtimeId.assign(values, values + idLen);
-    SafeArrayUnaccessData(id);
-  }
-  if (id) SafeArrayDestroy(id);
-  if (!identified) {
+  if (FAILED(element->get_CurrentIsPassword(&password)) || password || !ReadRuntimeId(element, job)) {
     Release(element);
     return -1;
   }
@@ -1223,21 +1233,29 @@ __declspec(dllexport) HWND ys_excel_cell_editor(HWND window) {
 //   8  = focused field is explicitly read-only (when no selection was read)
 //   16 = focused element looks like an integrated terminal
 //   32 = focused element is UIA-opaque (bare Window/Pane)
+//   64 = host can have multiple fields behind one HWND and requires a UIA ID
 // `process` gets the focused app's process name, without ".exe". Returns -1 on failure or timeout.
-__declspec(dllexport) int ys_read_selection(
-    wchar_t* text, int capacity, int* flags, wchar_t* process, int processCapacity, int fast, int timeoutMs) {
+static int ReadSelection(
+    wchar_t* text, int capacity, int* flags, wchar_t* process, int processCapacity, int fast, int timeoutMs,
+    int* identity, int idCapacity) {
   if (flags) *flags = 0;
   if (process && processCapacity > 0) process[0] = 0;
+  if (identity) identity[0] = 0;
   if (!text || capacity <= 0 || !flags) return -1;
 
   auto job = std::make_shared<UiaJob>();
   job->kind = UiaJob::Kind::ReadSelection;
   job->capacity = capacity;
   job->fast = fast;
+  job->idCapacity = identity ? idCapacity : 0;
 
   if (!DispatchUiaJob(job, timeoutMs > 0 ? timeoutMs : 3500)) return -1;
 
   *flags = job->flags;
+  if (identity && !job->runtimeId.empty()) {
+    identity[0] = static_cast<int>(job->runtimeId.size());
+    std::copy(job->runtimeId.begin(), job->runtimeId.end(), identity + 1);
+  }
   if (process && processCapacity > 0 && !job->process.empty()) {
     wcsncpy_s(process, processCapacity, job->process.c_str(), _TRUNCATE);
   }
@@ -1247,6 +1265,18 @@ __declspec(dllexport) int ys_read_selection(
     return n;
   }
   return job->result;
+}
+
+__declspec(dllexport) int ys_read_selection(
+    wchar_t* text, int capacity, int* flags, wchar_t* process, int processCapacity, int fast, int timeoutMs) {
+  return ReadSelection(text, capacity, flags, process, processCapacity, fast, timeoutMs, nullptr, 0);
+}
+
+// identity has room for idCapacity Runtime ID entries and one entry for the length.
+__declspec(dllexport) int ys_read_selection_with_identity(
+    wchar_t* text, int capacity, int* flags, wchar_t* process, int processCapacity, int fast, int timeoutMs,
+    int* identity, int idCapacity) {
+  return ReadSelection(text, capacity, flags, process, processCapacity, fast, timeoutMs, identity, idCapacity);
 }
 
 // Reads the focused control and its UIA identity. The selection offset is optional because

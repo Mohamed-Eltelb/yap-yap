@@ -186,6 +186,19 @@ describe('dictationContext Windows helper recovery and selection routing', () =>
     expect(copy).not.toHaveBeenCalled();
   });
 
+  it('captures the Windows field identity and rejects the same text from a different field', async () => {
+    const { captureSelection } = await import('../../electron/dictationContext');
+    const field = { text: 'same text', editable: true, password: false, process: 'chrome', fieldId: '00000001' };
+    mocks.readNativeSelection.mockResolvedValueOnce(field);
+    await expect(captureSelection()).resolves.toMatchObject({ text: field.text, windowsFieldId: field.fieldId });
+    mocks.readNativeSelection.mockResolvedValueOnce({ ...field, fieldId: '00000002' });
+    const copy = vi.fn();
+    await expect(captureSelection(copy, true, false, field.fieldId)).resolves.toBeUndefined();
+    expect(copy).not.toHaveBeenCalled();
+    mocks.readNativeSelection.mockResolvedValueOnce({ ...field, requiresFieldId: true, fieldId: undefined });
+    await expect(captureSelection()).resolves.toMatchObject({ text: field.text, editable: false });
+  });
+
   it('never falls back to Copy when the native selection reports a password field', async () => {
     const mod = await import('../../electron/dictationContext');
     const copy = vi.fn();

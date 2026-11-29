@@ -54,9 +54,11 @@ import {
   nativeRestoreClipboard,
   nativeSaveClipboard,
   nativeSelectionAvailable,
+  nativeSelectionIdentityAvailable,
   nativeWriteClipboardRichText,
   nativeWriteClipboardText,
   readNativeRewriteField,
+  readNativeSelection,
   sendNativeClipboardShortcut,
 } from './nativeSelection';
 import { markdownToClipboardHtml } from './richClipboard';
@@ -767,7 +769,7 @@ async function captureWindowsSelection(
     ? (name: string, options?: { allowCtrlCFallback?: boolean; inTerminal?: boolean }) =>
         copyWindowsSelection(window, name, excelEditor, focus, options, original ? 500 : undefined)
     : undefined;
-  const selection = await captureSelection(copy, !!original, excelEditor !== 0n);
+  const selection = await captureSelection(copy, !!original, excelEditor !== 0n, original?.windowsFieldId);
   if (!selection) {
     selectionLog().info(`capture missed (native=${nativeSelectionAvailable()}, allowCopy=${allowCopy}, rewrite=${!!original}, focus=${focus !== 0n})`);
     return;
@@ -779,8 +781,8 @@ async function captureWindowsSelection(
   }
   return {
     ...selection,
-    // Without a focused control to check before pasting, a copied selection is never typed over.
-    ...(selection.viaCopy && !focus ? { editable: false } : {}),
+    // Keep read access if the DLL or the copied selection cannot support the rewrite guard.
+    ...(!nativeSelectionIdentityAvailable() || (selection.viaCopy && !focus) ? { editable: false } : {}),
     windowId: window,
     focusedWindowId,
     excelCellEditor,
@@ -799,7 +801,8 @@ async function pasteWindowsRewrite(
   selection: SelectedText, text: string, keepOnClipboard: boolean, allowCopy: boolean,
 ): Promise<RewritePasteResult> {
   const window = selection.windowId;
-  if (!window || window === '0' || !win32Available() || foregroundWindow() !== window || selection.truncated) {
+  if (!window || window === '0' || !win32Available() || foregroundWindow() !== window
+    || selection.truncated || selection.editable !== true || !nativeSelectionIdentityAvailable()) {
     selectionLog().info(`rewrite not-sent: precheck failed (truncated=${!!selection.truncated}, fgMatch=${foregroundWindow() === window})`);
     return 'not-sent';
   }
@@ -830,7 +833,8 @@ async function pasteWindowsRewrite(
     discardClipboardBackup(backup);
     return 'not-sent';
   }
-  const expected = field && expectedRewrite(field, now.text, text);
+  const expected = field && (!selection.windowsFieldId || field.id === selection.windowsFieldId)
+    ? expectedRewrite(field, now.text, text) : undefined;
   let sequence: number | undefined;
   let sent = false;
   const rich = markdownToClipboardHtml(text);
@@ -854,6 +858,13 @@ async function pasteWindowsRewrite(
       sequence = clipboardSequence();
     }
     if (await clipboard.readText() !== text) return 'not-sent';
+    if (selection.windowsFieldId) {
+      const focused = await readNativeSelection(250, true);
+      if (focused?.fieldId !== selection.windowsFieldId || focused.password
+        || (!now.viaCopy && (!focused.editable || normalizeSelectionText(focused.text) !== normalizeSelectionText(now.text)))) {
+        return 'not-sent';
+      }
+    }
     sent = sendNativeClipboardShortcut(window, sequence, 'ctrl+v', excelEditor, focus);
   } finally {
     if (sequence !== undefined && (!sent || !keepOnClipboard)) {

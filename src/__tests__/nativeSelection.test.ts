@@ -110,6 +110,33 @@ describe('nativeSelection loader and wrappers', () => {
     expect(loadSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('decodes the UI Automation identity returned with a selection', async () => {
+    const readWithIdentity = vi.fn((
+      text: Buffer, _cap: number, flags: Buffer, proc: Buffer, _procCap: number,
+      _fast: number, _timeoutMs: number, identity: Buffer, idCapacity: number, done: (err: unknown, len: number) => void,
+    ) => {
+      text.write('same', 0, 'utf16le');
+      proc.write('chrome', 0, 'utf16le');
+      flags.writeInt32LE(65);
+      identity.writeInt32LE(2);
+      identity.writeInt32LE(1, 4);
+      identity.writeInt32LE(-1, 8);
+      expect(idCapacity).toBe(64);
+      done(null, 4);
+    });
+    const legacy = vi.fn();
+    vi.spyOn(koffi, 'load').mockReturnValue(makeFakeLib({
+      ys_read_selection: { async: legacy },
+      ys_read_selection_with_identity: { async: readWithIdentity },
+    }) as never);
+    const mod = await import('../../electron/nativeSelection');
+    expect(mod.nativeSelectionIdentityAvailable()).toBe(true);
+    await expect(mod.readNativeSelection()).resolves.toMatchObject({
+      text: 'same', fieldId: '01000000ffffffff', requiresFieldId: true,
+    });
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
   it('maps ys_inspect_copy_metadata codes including 0 as unknown', async () => {
     let code = 0;
     const lib = makeFakeLib({

@@ -31,6 +31,8 @@ export interface SelectedText {
   windowId?: string;
   /** Windows control that had focus when the selection was captured. */
   focusedWindowId?: string;
+  /** UI Automation identity for fields that may share a native window handle. */
+  windowsFieldId?: string;
   /** The native in-cell editor must still have focus before an Excel rewrite can paste. */
   excelCellEditor?: string;
   /** Windows foreground process name (without .exe). */
@@ -513,19 +515,23 @@ export async function captureSelection(
   ) => Promise<string | CopiedSelection | undefined>,
   forRewrite = false,
   excelInCellEdit = false,
+  expectedWindowsFieldId?: string,
 ): Promise<SelectedText | undefined> {
   if (process.platform === 'win32') {
     // yapyap-text.dll reads it inside Yap Yap; the PowerShell helper stands in when it can't load.
     const native = await readNativeSelection(forRewrite ? 1200 : 4000, forRewrite);
     if (forRewrite && !native) return;
     if (native?.password) return undefined;
+    if (expectedWindowsFieldId && native?.fieldId !== expectedWindowsFieldId) return;
+    const canIdentifyField = !native?.requiresFieldId || !!native.fieldId;
+    const fieldIdentity = native?.fieldId ? { windowsFieldId: native.fieldId } : {};
     const data = native
-      ? (native.text ? { text: native.text, editable: native.editable } : { process: native.process })
+      ? (native.text ? { text: native.text, editable: native.editable && canIdentifyField } : { process: native.process })
       : parseJson(await askWindowsHelper('selection', 3000));
     const found = parseSelection(data);
     const processName = native?.process || (data as { process?: unknown } | undefined)?.process;
     if (found) {
-      return typeof processName === 'string' && processName ? { ...found, process: processName } : found;
+      return { ...found, ...fieldIdentity, ...(typeof processName === 'string' && processName ? { process: processName } : {}) };
     }
     if (!copy || typeof processName !== 'string') return undefined;
     const inTerminal = native?.inTerminal === true;
@@ -541,11 +547,12 @@ export async function captureSelection(
       typeof result === 'string' ? 'unknown' : result.kind,
       excelInCellEdit ? true : native?.writableField,
     );
-    const editable = canReplace && evidence;
+    const editable = canReplace && evidence && canIdentifyField;
     if (forRewrite && !editable) return;
     const copied = parseSelection({ text: typeof result === 'string' ? result : result.text, editable });
     return copied && {
       ...copied,
+      ...fieldIdentity,
       viaCopy: true,
       ...(processName ? { process: processName } : {}),
     };

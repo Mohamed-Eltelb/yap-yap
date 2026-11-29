@@ -15,6 +15,8 @@ export interface NativeSelection {
   writableField?: boolean;
   inTerminal?: boolean;
   uiaOpaque?: boolean;
+  fieldId?: string;
+  requiresFieldId?: boolean;
   process: string;
 }
 
@@ -22,6 +24,12 @@ type ReadSelection = {
   async: (
     text: Buffer, capacity: number, flags: Buffer, process: Buffer, processCapacity: number,
     fast: number, timeoutMs: number, done: (error: unknown, length: number) => void,
+  ) => void;
+};
+type ReadSelectionWithIdentity = {
+  async: (
+    text: Buffer, capacity: number, flags: Buffer, process: Buffer, processCapacity: number,
+    fast: number, timeoutMs: number, id: Buffer, idCapacity: number, done: (error: unknown, length: number) => void,
   ) => void;
 };
 
@@ -46,6 +54,7 @@ type ReadRewriteField = {
 };
 
 let read: ReadSelection | null | undefined;
+let readWithIdentity: ReadSelectionWithIdentity | undefined;
 let lastLoadAttempt = 0;
 const LOAD_RETRY_COOLDOWN_MS = 30_000;
 let sendShortcut: SendShortcut | undefined;
@@ -92,6 +101,9 @@ function load(): ReadSelection | null {
     read = lib.func(
       'int ys_read_selection(void *text, int capacity, void *flags, void *process, int processCapacity, int fast, int timeoutMs)',
     ) as unknown as ReadSelection;
+    readWithIdentity = bindOptional<ReadSelectionWithIdentity>(
+      lib, 'int ys_read_selection_with_identity(void *text, int capacity, void *flags, void *process, int processCapacity, int fast, int timeoutMs, void *id, int idCapacity)',
+    );
     sendShortcut = bindOptional<SendShortcut>(
       lib,
       'int ys_send_clipboard_shortcut(intptr_t window, uint32_t sequence, uint16_t key, int withShift, intptr_t excelEditor, intptr_t focusedWindow)',
@@ -120,6 +132,7 @@ function load(): ReadSelection | null {
 }
 
 export const nativeSelectionAvailable = () => !!load();
+export const nativeSelectionIdentityAvailable = () => !!load() && !!readWithIdentity;
 
 export function nativeExcelCellEditor(window: string): bigint {
   if (!load() || !excelCellEditor || !/^[0-9]+$/.test(window)) return 0n;
@@ -199,13 +212,16 @@ export function readNativeSelection(timeoutMs = 4000, fast = false): Promise<Nat
   const text = Buffer.alloc(capacity * 2);
   const flags = Buffer.alloc(4);
   const name = Buffer.alloc(260 * 2);
+  const idCapacity = 64;
+  const identity = Buffer.alloc((idCapacity + 1) * 4);
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(undefined), timeoutMs + 500);
     try {
-      fn.async(text, capacity, flags, name, 260, fast ? 1 : 0, timeoutMs, (error, length) => {
+      const completed = (error: unknown, length: number) => {
         clearTimeout(timer);
         if (error || length < 0) return resolve(undefined);
         const flagBits = flags.readInt32LE(0);
+        const idLength = identity.readInt32LE(0);
         const processName = name.toString('utf16le').split('\0')[0];
         resolve({
           text: text.toString('utf16le', 0, length * 2),
@@ -214,9 +230,16 @@ export function readNativeSelection(timeoutMs = 4000, fast = false): Promise<Nat
           writableField: flagBits & 4 ? true : flagBits & 8 ? false : undefined,
           inTerminal: (flagBits & 16) !== 0,
           uiaOpaque: (flagBits & 32) !== 0,
+          ...(idLength > 0 && idLength <= idCapacity ? { fieldId: identity.toString('hex', 4, (idLength + 1) * 4) } : {}),
+          ...(flagBits & 64 ? { requiresFieldId: true } : {}),
           process: processName,
         });
-      });
+      };
+      if (readWithIdentity) {
+        readWithIdentity.async(text, capacity, flags, name, 260, Number(fast), timeoutMs, identity, idCapacity, completed);
+      } else {
+        fn.async(text, capacity, flags, name, 260, Number(fast), timeoutMs, completed);
+      }
     } catch {
       clearTimeout(timer);
       resolve(undefined);
