@@ -1097,8 +1097,21 @@ app.whenReady().then(() => {
       if (selection.truncated || selection.editable !== true || !selection.text || !selection.linuxTarget) return 'not-sent';
       // The same focused field must still contain the selection when the probe edits it.
       const inserted = await withWaylandTarget(() => insertWaylandText(text, selection), (ok) => ok);
-      if (keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
+      if (inserted && keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
       return inserted ? 'confirmed' : 'not-sent';
+    }
+    if (process.platform === 'darwin') {
+      const target = selection.macTarget;
+      if (!target || selection.truncated || selection.editable !== true) return 'not-sent';
+      const verifyTarget = async () => {
+        if (isMainWindowFocused()) return false;
+        const now = await captureSelection();
+        return !isMainWindowFocused() && now?.macTarget === target && now.text === selection.text
+          && now.editable === true && !now.truncated;
+      };
+      if (!await verifyTarget()) return 'not-sent';
+      const sent = await pasteViaClipboard(text, keepOnClipboard === true, undefined, verifyTarget);
+      return sent ? 'unverified' : 'not-sent';
     }
     if (process.platform === 'linux') {
       const target = selection.linuxTarget;

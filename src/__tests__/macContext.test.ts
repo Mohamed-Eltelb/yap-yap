@@ -6,9 +6,9 @@ type Attributes = Record<string, unknown>;
 
 /** Runs the probe script against a fake System Events and fake browsers. */
 function runProbe(command: 'context' | 'field' | 'selection', {
-  app, address, field, launched = [] as string[], switches = {} as Attributes, writes = [] as string[], hiddenUntilSwitched,
+  app, address, field, pid = 4242, window, writable = true, launched = [] as string[], switches = {} as Attributes, writes = [] as string[], hiddenUntilSwitched,
 }: {
-  app?: string; address?: string; field?: Attributes; launched?: string[];
+  app?: string; address?: string; field?: Attributes; pid?: number; window?: Attributes; writable?: boolean; launched?: string[];
   /** The app's accessibility switches (AXManualAccessibility, AXEnhancedUserInterface). */
   switches?: Attributes;
   /** Every switch the probe sets, as "name=value". */
@@ -16,9 +16,16 @@ function runProbe(command: 'context' | 'field' | 'selection', {
   /** The focused element shows up only once this switch is on, and a few reads later. */
   hiddenUntilSwitched?: string;
 }) {
-  const element = field && {
-    attributes: { byName: (name: string) => ({ value: () => { if (!(name in field)) throw new Error('no attribute'); return field[name]; } }) },
-  };
+  const withAttributes = (values: Attributes) => ({
+    attributes: { byName: (name: string) => ({
+      value: () => { if (!(name in values)) throw new Error('no attribute'); return values[name]; },
+      settable: () => writable && name === 'AXSelectedText',
+    }) },
+  });
+  const element = field && withAttributes({
+    ...field,
+    ...(window ? { AXWindow: withAttributes(window) } : {}),
+  });
   let readsSinceSwitch = 0;
   const focused = () => {
     if (!hiddenUntilSwitched) return element;
@@ -42,7 +49,7 @@ function runProbe(command: 'context' | 'field' | 'selection', {
   });
   const process = {
     name: () => { if (!app) throw new Error('no access'); return app; },
-    unixId: () => 4242,
+    unixId: () => pid,
     attributes: { byName: attribute },
   };
   const tab = { url: () => { if (address === undefined) throw new Error('no window'); return address; } };
@@ -132,6 +139,28 @@ describe('text beside the caret', () => {
 
 describe('Selected text probe', () => {
   const selection = (field: Record<string, unknown>) => parseSelection(JSON.parse(runProbe('selection', { app: 'Safari', field })));
+
+  it('distinguishes identical selections in different processes, windows, fields, and ranges', () => {
+    const field = { AXRole: 'AXTextArea', AXSelectedText: 'same', AXPosition: [20, 40], AXSize: [200, 40], AXSelectedTextRange: [7, 4] };
+    const window = { AXTitle: 'Document', AXPosition: [10, 20], AXSize: [800, 600] };
+    const read = (changes: Partial<Parameters<typeof runProbe>[1]> = {}) =>
+      JSON.parse(runProbe('selection', { app: 'TextEdit', field, window, ...changes }));
+    const original = read();
+    expect(original).toMatchObject({ text: 'same', editable: true, macTarget: expect.any(String) });
+    expect(read().macTarget).toBe(original.macTarget);
+    for (const changes of [
+      { pid: 4250 },
+      { window: { ...window, AXTitle: 'Other document' } },
+      { field: { ...field, AXPosition: [20, 80] } },
+      { field: { ...field, AXSelectedTextRange: [22, 4] } },
+    ]) {
+      expect(read(changes).macTarget).not.toBe(original.macTarget);
+    }
+    expect(read({ field: { ...field, AXEnabled: false } })).toMatchObject({ editable: false });
+    expect(read({ writable: false })).toEqual({ text: 'same', editable: false });
+    expect(read({ window: undefined }).macTarget).toBeUndefined();
+    expect(read({ field: { ...field, AXSelectedTextRange: undefined } }).macTarget).toBeUndefined();
+  });
 
   it('reads the selection in read-only and editable text', () => {
     expect(selection({ AXRole: 'AXWebArea', AXSelectedText: 'Quarterly sales rose.' }))

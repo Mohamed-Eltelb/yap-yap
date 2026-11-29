@@ -23,6 +23,49 @@ export const MAC_FIELD_LIMIT = 12_000;
  */
 export function macProbe(command: 'context' | 'field' | 'selection'): string {
   return `
+function readAttribute(element, name) {
+  try { return element.attributes.byName(name).value(); } catch (error) { return undefined; }
+}
+
+function pair(value) {
+  return Array.isArray(value) && value.length === 2 && value.every(Number.isFinite) ? value : null;
+}
+
+function readString(element, name) {
+  var value = readAttribute(element, name);
+  return typeof value === 'string' ? value : null;
+}
+
+function settable(element, name) {
+  try { return element.attributes.byName(name).settable() === true; } catch (error) { return false; }
+}
+
+// System Events exposes AX attributes, so use the process, window and control together.
+// Without enough identifying information the selection can still be used in an answer.
+function selectionTarget(process, element, role) {
+  var pid;
+  try { pid = process.unixId(); } catch (error) { return undefined; }
+  var window = readAttribute(element, 'AXWindow') || readAttribute(process, 'AXFocusedWindow');
+  if (!(pid > 0) || !window) return undefined;
+  var windowId = readString(window, 'AXIdentifier');
+  var title = readString(window, 'AXTitle');
+  var document = readString(window, 'AXDocument');
+  var windowPosition = pair(readAttribute(window, 'AXPosition'));
+  var windowSize = pair(readAttribute(window, 'AXSize'));
+  if (!windowId && !((title || document) && windowPosition && windowSize)) return undefined;
+  var fieldId = readString(element, 'AXIdentifier');
+  var fieldPosition = pair(readAttribute(element, 'AXPosition'));
+  var fieldSize = pair(readAttribute(element, 'AXSize'));
+  if (!fieldId && !(fieldPosition && fieldSize)) return undefined;
+  var selectedRange = readAttribute(element, 'AXSelectedTextRange');
+  var range = pair(selectedRange) || (selectedRange && pair([selectedRange.location, selectedRange.length]));
+  if (!range || !range.every(Number.isSafeInteger) || range[0] < 0 || range[1] <= 0) return undefined;
+  return JSON.stringify([
+    pid, windowId, title, document, windowPosition, windowSize,
+    role, fieldId, readString(element, 'AXDescription'), fieldPosition, fieldSize, range
+  ]);
+}
+
 // The focused element's selection as JSON, '{}' when there is none, or 'password'.
 function readSelection(process) {
   try {
@@ -34,8 +77,14 @@ function readSelection(process) {
     if (role === 'AXSecureTextField' || read('AXSubrole') === 'AXSecureTextField') return 'password';
     var selected = read('AXSelectedText');
     if (typeof selected !== 'string' || !selected) return '{}';
-    var editable = role === 'AXTextField' || role === 'AXTextArea' || role === 'AXComboBox';
-    return JSON.stringify({ text: selected.slice(0, ${SELECTION_LIMIT} + 1), editable: editable });
+    var editable = (role === 'AXTextField' || role === 'AXTextArea' || role === 'AXComboBox')
+      && read('AXEnabled') !== false && read('AXEditable') !== false
+      && (settable(element, 'AXSelectedText') || settable(element, 'AXValue'));
+    return JSON.stringify({
+      text: selected.slice(0, ${SELECTION_LIMIT} + 1),
+      editable: editable,
+      macTarget: editable ? selectionTarget(process, element, role) : undefined
+    });
   } catch (error) {
     return '{}';
   }

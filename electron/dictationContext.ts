@@ -25,6 +25,8 @@ export interface SelectedText {
   editable?: boolean;
   /** AT-SPI field and selection range captured for a Linux rewrite. */
   linuxTarget?: LinuxTarget;
+  /** macOS process, window, and field identity captured for a live rewrite. */
+  macTarget?: string;
   /** Windows foreground window at capture, used to verify a live rewrite. */
   windowId?: string;
   /** Windows control that had focus when the selection was captured. */
@@ -549,7 +551,14 @@ export async function captureSelection(
     };
   }
   if (process.platform === 'darwin') {
-    return parseSelection(parseJson(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('selection')], 1 << 20, 3000)));
+    const data = parseJson(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('selection')], 1 << 20, 3000));
+    const found = parseSelection(data);
+    if (found?.editable) {
+      const target = (data as { macTarget?: unknown }).macTarget;
+      if (typeof target === 'string' && target) found.macTarget = target;
+      else found.editable = false;
+    }
+    return found;
   }
   if (process.platform !== 'linux') return;
   const pid = isWayland ? '0' : await linuxForegroundPid() ?? '0';

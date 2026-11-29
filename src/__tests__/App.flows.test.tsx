@@ -200,6 +200,21 @@ describe('Ask anything rewrite', () => {
     expect(desktop.api.pasteText).not.toHaveBeenCalled();
     expect(lastHud()?.status).toBe('idle');
   });
+
+  it('delegates macOS rewrites to the guarded desktop replacement', async () => {
+    (window as unknown as { yapyap: Record<string, unknown> }).yapyap.platform = 'darwin';
+    seed();
+    const selection = { text: 'Original', truncated: false, editable: true, macTarget: 'field identity' };
+    desktop.api.captureSelection.mockResolvedValue(selection);
+    desktop.api.replaceSelection.mockResolvedValue('not-sent');
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Rewritten', replaceSelection: true });
+
+    await dictate('ask');
+
+    expect(desktop.api.replaceSelection).toHaveBeenCalledExactlyOnceWith(selection, 'Rewritten', false, true);
+    expect(desktop.api.pasteText).not.toHaveBeenCalled();
+    expect(lastHud()).toMatchObject({ status: 'result', rewritePaste: 'not-sent' });
+  });
 });
 
 describe('Dictation flow', () => {

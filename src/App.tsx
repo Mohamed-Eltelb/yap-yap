@@ -103,23 +103,18 @@ function askSelection(mode: DictationMode, selection?: SelectedText): Pick<Histo
 /**
  * Pastes an Ask rewrite over the selection it was made from. The selection is read again first: if
  * the user clicked elsewhere while speaking, a paste would land at the caret instead of replacing.
- * False leaves the rewrite on the answer card.
+ * An unsent paste leaves the rewrite on the answer card.
  */
 async function replaceSelectedText(
   selection: SelectedText,
   text: string,
   desktop: NonNullable<typeof window.yapyap>,
   keepOnClipboard: boolean,
-): Promise<boolean | RewritePasteResult> {
+): Promise<RewritePasteResult> {
   try {
-    if (desktop.platform === 'win32' || desktop.platform === 'linux') {
-      return await desktop.replaceSelection(selection, text, keepOnClipboard, true);
-    }
-    const now = await desktop.captureSelection?.(false);
-    if (now?.text !== selection.text) return false;
-    return await desktop.pasteText(text, keepOnClipboard);
+    return await desktop.replaceSelection(selection, text, keepOnClipboard, true);
   } catch {
-    return false;
+    return 'not-sent';
   }
 }
 
