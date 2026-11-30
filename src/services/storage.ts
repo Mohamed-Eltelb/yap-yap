@@ -254,6 +254,9 @@ export function sanitizeLoadedState(
       sourceCategories: parseSourceCategories(raw.settings?.sourceCategories),
       defaultStyle: STYLE_PRESETS.some((preset) => preset.id === raw.settings?.defaultStyle) ? String(raw.settings?.defaultStyle) : '',
       cleanupLevel: raw.settings?.cleanupLevel === 'medium' ? 'medium' : 'light',
+      lastSeenVersion: typeof raw.settings?.lastSeenVersion === 'string' && /^\d+\.\d+\.\d+$/.test(raw.settings.lastSeenVersion.trim())
+        ? raw.settings.lastSeenVersion.trim()
+        : undefined,
       shortcuts: removeDuplicateShortcuts({
         ...DEFAULT_SETTINGS.shortcuts,
         ...(raw.settings?.shortcuts ?? {}),

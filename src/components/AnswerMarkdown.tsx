@@ -11,7 +11,7 @@ interface MdastNode {
  * (e.g. `<html lang="ar">`, `Array<string>`) stay visible instead of being stripped,
  * while never injecting raw HTML into the DOM.
  */
-function rawHtmlAsText() {
+export function rawHtmlAsText() {
   return (tree: MdastNode) => {
     const visit = (node: MdastNode, isBlockContainer: boolean) => {
       if (!node.children) return;

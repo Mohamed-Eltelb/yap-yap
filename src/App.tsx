@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { version as appVersion } from '../package.json';
 import { pauseHoldCombo } from '../electron/shortcutBindings';
 import type { DictationContext, SelectedText } from '../electron/dictationContext';
 import type { RewritePasteResult } from '../electron/rewriteVerification';
@@ -6,6 +7,8 @@ import { DictionaryView, type ImportedWord } from './components/DictionaryView';
 import { SnippetsView } from './components/SnippetsView';
 import { Onboarding } from './components/Onboarding';
 import { shouldShowOnboarding } from './services/onboarding';
+import { whatsNewAction } from './services/releaseNotes';
+import { WhatsNewDialog } from './components/WhatsNewDialog';
 import { DictationHud, HudState, PAUSE_TIP_MS } from './components/DictationHud';
 import { HistoryView } from './components/HistoryView';
 import { HomeView } from './components/HomeView';
@@ -140,6 +143,8 @@ export function App() {
   const [importOpen, setImportOpen] = useState(false);
   /** First-run setup, shown over the app. */
   const [setupOpen, setSetupOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [pendingWhatsNew, setPendingWhatsNew] = useState(false);
   // Setup's Try step draws the pill and the result itself, so the floating ones stay hidden meanwhile.
   const [setupTrying, setSetupTrying] = useState(false);
   const setupTryingRef = useRef(false);
@@ -195,14 +200,26 @@ export function App() {
     if (isHudRoute) return;
     loadPersistedState().then((loaded) => {
       const history = filterByRetention(loaded.history, loaded.settings.historyRetention);
+      const onboardingNeeded = shouldShowOnboarding(loaded);
+      const releaseAction = whatsNewAction({
+        currentVersion: appVersion,
+        lastSeenVersion: loaded.settings.lastSeenVersion,
+        onboardingNeeded,
+        isDesktop: Boolean(window.yapyap?.updates),
+      });
       setAppState({
         ...loaded,
         history,
         // Dictations that expired while the app was closed keep their learned style.
-        settings: { ...loaded.settings, retainedStyleSamples: retainRemovedStyles(loaded.history, history, loaded.settings.retainedStyleSamples) },
+        settings: {
+          ...loaded.settings,
+          retainedStyleSamples: retainRemovedStyles(loaded.history, history, loaded.settings.retainedStyleSamples),
+          ...(releaseAction === 'stamp' ? { lastSeenVersion: appVersion } : {}),
+        },
       });
       // Once shown, setup stays until finished or skipped, even after a key is added in it.
-      if (shouldShowOnboarding(loaded)) setSetupOpen(true);
+      if (onboardingNeeded) setSetupOpen(true);
+      if (releaseAction === 'show') setPendingWhatsNew(true);
       setHydrated(true);
     });
   }, [isHudRoute]);
@@ -212,6 +229,42 @@ export function App() {
     if (!hydrated || isHudRoute) return;
     void savePersistedState(appState);
   }, [appState, hydrated, isHudRoute]);
+
+  const updateSettings = useCallback((patch: Partial<SettingsState>) => {
+    setAppState((prev) => {
+      const nextSettings = { ...prev.settings, ...patch };
+      const nextHistory =
+        patch.historyRetention !== undefined
+          ? filterByRetention(prev.history, patch.historyRetention)
+          : prev.history;
+      return {
+        ...prev,
+        settings: nextSettings,
+        history: nextHistory,
+      };
+    });
+  }, []);
+
+  // Show post-update release notes only once the main window is actually visible.
+  useEffect(() => {
+    if (!pendingWhatsNew || isHudRoute) return;
+    let active = true;
+    const reveal = () => {
+      if (!active) return;
+      active = false;
+      setPendingWhatsNew(false);
+      setWhatsNewOpen(true);
+      updateSettings({ lastSeenVersion: appVersion });
+    };
+    const unsub = window.yapyap?.onMainWindowShown?.(reveal);
+    void (window.yapyap?.isMainWindowVisible?.() ?? Promise.resolve(true)).then((visible) => {
+      if (visible) reveal();
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [pendingWhatsNew, isHudRoute, updateSettings]);
 
   // Apply light/dark theme class and listen for live OS system theme changes
   useEffect(() => {
@@ -365,21 +418,6 @@ export function App() {
       appearance: appState.settings.appearance,
     });
   }, [hud, isHudRoute, useFloatingHud, setupOpen, setupTrying, appState.settings.translationTargets, appState.settings.appearance]);
-
-  const updateSettings = useCallback((patch: Partial<SettingsState>) => {
-    setAppState((prev) => {
-      const nextSettings = { ...prev.settings, ...patch };
-      const nextHistory =
-        patch.historyRetention !== undefined
-          ? filterByRetention(prev.history, patch.historyRetention)
-          : prev.history;
-      return {
-        ...prev,
-        settings: nextSettings,
-        history: nextHistory,
-      };
-    });
-  }, []);
 
   /** Forgets the learned style for some categories, or all, and returns what it removed. */
   const forgetLearnedStyle = useCallback((categories?: string[]): ForgottenStyles => {
@@ -2041,6 +2079,10 @@ export function App() {
         history={completedHistory}
         onShowToast={showToast}
       />
+
+      {whatsNewOpen && (
+        <WhatsNewDialog version={appVersion} onClose={() => setWhatsNewOpen(false)} />
+      )}
 
       {!useFloatingHud && (
         <DictationHud

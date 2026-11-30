@@ -3211,3 +3211,32 @@ html.dark .yy-personalization-options > div {
 .yy-import-apps > span { padding: 5px 14px 5px 10px; color: var(--text-primary); font-size: 12.5px; font-weight: 500; }
 .yy-import-apps button:has(img) { padding-left: 10px; }
 .yy-import-apps img { border-radius: 4px; flex: none; }
+
+/* Post-update What's new dialog */
+.yy-whats-new-body {
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  padding: 2px 2px 4px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+
+.yy-whats-new-body :is(h1, h2, h3, h4) {
+  padding-right: 0;
+  margin-top: 1em;
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.yy-whats-new-body > :is(h1, h2, h3, h4):first-child {
+  margin-top: 0;
+}
+
+.yy-whats-new-body code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: 0.9em;
+}

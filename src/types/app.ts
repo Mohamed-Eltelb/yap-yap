@@ -201,6 +201,8 @@ export interface SettingsState {
   dismissedQuickCard: boolean;
   /** The sidebar offer to import from Wispr Flow or Typeless was dismissed or used. */
   dismissedImportCard: boolean;
+  /** Last app version whose release notes were seen (or installed fresh). */
+  lastSeenVersion?: string;
 }
 
 export type ActiveNav = 'home' | 'history' | 'dictionary' | 'snippets';

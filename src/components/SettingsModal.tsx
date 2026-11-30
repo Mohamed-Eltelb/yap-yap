@@ -32,6 +32,7 @@ import { isMicrophoneMissing, MicrophoneDialog, useMicrophones } from './Microph
 import { ProviderSettings } from './ProviderSettings';
 import { feedbackUrl, siteLinks } from '../data/links';
 import { UpdateDialog } from './UpdateDialog';
+import { WhatsNewDialog } from './WhatsNewDialog';
 import { PersonalizationEditor } from './PersonalizationEditor';
 import { SettingsSubdialog } from './SettingsSubdialog';
 import { SourceCategoriesDialog } from './SourceCategoriesDialog';
@@ -260,6 +261,7 @@ export function SettingsModal({
   }, [open, openTranslationTargets, onTranslationTargetsOpened]);
 
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
 
   useEffect(() => {
     if (!open) setMicrophoneDialogOpen(false);
@@ -1084,6 +1086,22 @@ export function SettingsModal({
                     )}
                   </div>
                   {updateDialogOpen && <UpdateDialog onClose={() => setUpdateDialogOpen(false)} />}
+
+                  {window.yapyap?.updates && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setWhatsNewOpen(true)}
+                        className="w-full -mx-3 px-3 py-2 flex items-center justify-between gap-4 rounded-lg hover:bg-[var(--bg-hover)] transition-colors text-left"
+                      >
+                        <span className="text-[14px] font-medium text-[var(--text-primary)]">
+                          What’s new
+                        </span>
+                        <ChevronRight size={16} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                      </button>
+                      {whatsNewOpen && <WhatsNewDialog version={version} onClose={() => setWhatsNewOpen(false)} />}
+                    </>
+                  )}
 
                   <a
                     href={siteLinks.privacy}
