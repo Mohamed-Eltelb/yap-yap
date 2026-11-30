@@ -1,4 +1,5 @@
 import type { UpdateState } from '../../../electron/updateController';
+import type { ReleaseNotes } from '../../../electron/releaseNotes';
 import { speechLanguages } from '../../data/spokenLanguages';
 import type { HudAction } from '../../../electron/hudActions';
 import type { DictationContext, SelectedText } from '../../../electron/dictationContext';
@@ -28,11 +29,14 @@ declare global {
         download: () => Promise<void>;
         install: () => Promise<void>;
         dismiss: () => Promise<void>;
+        getReleaseNotes?: (version: string) => Promise<ReleaseNotes | null>;
         onState: (cb: (state: UpdateState) => void) => () => void;
       };
       minimizeWindow: () => void;
       maximizeWindow: () => void;
       closeWindow: () => void;
+      isMainWindowVisible?: () => Promise<boolean>;
+      onMainWindowShown?: (cb: () => void) => () => void;
       setAppearance?: (appearance: 'light' | 'dark' | 'system') => void;
       setLaunchAtLogin: (enabled: boolean) => Promise<void>;
       setSystemMute: (muted: boolean) => Promise<void>;

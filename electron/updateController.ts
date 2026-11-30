@@ -7,7 +7,7 @@ export type UpdateState =
   | { status: 'no-release' }
   | { status: 'up-to-date'; version: string }
   /** `install`: updates in place. `download`: saves the installer (macOS). `page`: only the releases page has it. */
-  | { status: 'available'; version: string; method: 'install' | 'download' | 'page' }
+  | { status: 'available'; version: string; method: 'install' | 'download' | 'page'; fromStartup?: true }
   | { status: 'downloading'; version: string; percent: number }
   | { status: 'ready'; version: string; method: 'install' | 'download' }
   /** `version` is set when a download failed, so the card can offer to try again. */
@@ -82,7 +82,12 @@ export class UpdateController {
       next = { status: 'error', message: 'Couldn’t check for updates. Try again later.' };
     }
     // Settings can join the startup check during either the network or preference read.
-    this.set(this.current.status === 'checking' || showAtStartup ? next : { status: 'idle' });
+    const shown: UpdateState = this.current.status === 'checking'
+      ? next
+      : showAtStartup && next.status === 'available'
+        ? { ...next, fromStartup: true }
+        : { status: 'idle' };
+    this.set(shown);
     return this.current;
   }
 

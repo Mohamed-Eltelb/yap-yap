@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('yapyap', {
     download: () => ipcRenderer.invoke('update:download'),
     install: () => ipcRenderer.invoke('update:install'),
     dismiss: () => ipcRenderer.invoke('update:dismiss'),
+    getReleaseNotes: (version: string) => ipcRenderer.invoke('update:release-notes', version),
     onState: (cb: (state: unknown) => void) => {
       const handler = (_e: Electron.IpcRendererEvent, state: unknown) => cb(state);
       ipcRenderer.on('update:state', handler);
@@ -20,6 +21,12 @@ contextBridge.exposeInMainWorld('yapyap', {
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
   maximizeWindow: () => ipcRenderer.send('window:maximize'),
   closeWindow: () => ipcRenderer.send('window:close'),
+  isMainWindowVisible: () => ipcRenderer.invoke('window:is-visible') as Promise<boolean>,
+  onMainWindowShown: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on('window:shown', handler);
+    return () => ipcRenderer.removeListener('window:shown', handler);
+  },
   setAppearance: (appearance: 'light' | 'dark' | 'system') =>
     ipcRenderer.send('app:set-appearance', appearance),
   setLaunchAtLogin: (enabled: boolean) => ipcRenderer.invoke('app:set-login-item', enabled),

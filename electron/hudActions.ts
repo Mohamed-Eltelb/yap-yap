@@ -1,5 +1,19 @@
 export type HudAction =
-  | { type: 'stop' | 'cancel' | 'pause' | 'resume' | 'undo' | 'dismiss' | 'edit-targets' | 'retry' }
+  | {
+    type:
+      | 'stop'
+      | 'cancel'
+      | 'pause'
+      | 'resume'
+      | 'undo'
+      | 'dismiss'
+      | 'edit-targets'
+      | 'retry'
+      | 'update-download'
+      | 'update-install'
+      | 'update-later'
+      | 'update-hide';
+  }
   | { type: 'copy'; text: string }
   | { type: 'select-target'; target: string };
 

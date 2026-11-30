@@ -47,6 +47,34 @@ describe('UpdateController', () => {
     expect(updates.state).toEqual({ status: 'idle' });
   });
 
+  it('tags startup-discovered updates with fromStartup, while keeping manual checks untagged', async () => {
+    const { updates } = controller();
+    expect(await updates.check(true)).toEqual({
+      status: 'available',
+      version: '1.0.2',
+      method: 'install',
+      fromStartup: true,
+    });
+    expect(await updates.check()).toEqual({
+      status: 'available',
+      version: '1.0.2',
+      method: 'install',
+    });
+  });
+
+  it('omits fromStartup when Settings joins an in-flight startup check', async () => {
+    let finishCheck!: (version: string | undefined) => void;
+    const { updates } = controller({
+      checkInPlace: vi.fn(() => new Promise<string | undefined>((resolve) => { finishCheck = resolve; })),
+    });
+    const startup = updates.check(true);
+    const manual = updates.check();
+    finishCheck('1.0.2');
+    const [startupResult, manualResult] = await Promise.all([startup, manual]);
+    expect(startupResult).toEqual({ status: 'available', version: '1.0.2', method: 'install' });
+    expect(manualResult).toEqual({ status: 'available', version: '1.0.2', method: 'install' });
+  });
+
   it('keeps startup silent when offline, and reports a failed manual check', async () => {
     const { updates } = controller({ checkInPlace: vi.fn(async () => { throw new Error('offline'); }) });
     expect(await updates.check(true)).toEqual({ status: 'idle' });

@@ -27,6 +27,7 @@ import {
 import { setRecordingMute } from './systemAudio';
 import { autoUpdater, type ProgressInfo } from 'electron-updater';
 import { createUpdateLogger, type UpdateLogger } from './updateLog';
+import { getReleaseNotes, writeCachedReleaseNotes } from './releaseNotes';
 import { checkForUpdate, downloadInstaller, installsUpdatesInPlace } from './updates';
 import { UpdateController, type UpdateState } from './updateController';
 import type { HudAction } from './hudActions';
@@ -222,6 +223,7 @@ function createMainWindow(options: { startHidden?: boolean } = {}): void {
     shortcutEditorOpen = false;
     syncShortcutSuspension();
   });
+  mainWindow.on('show', () => mainWindow?.webContents.send('window:shown'));
   mainWindow.on('focus', syncShortcutSuspension);
   mainWindow.on('blur', syncShortcutSuspension);
   mainWindow.on('hide', syncShortcutSuspension);
@@ -920,6 +922,18 @@ async function installedAppIcon(id: OtherAppData['app']): Promise<string | undef
 }
 
 const skippedUpdatePath = () => path.join(app.getPath('userData'), 'skipped-update.txt');
+const releaseNotesCachePath = () => path.join(app.getPath('userData'), 'release-notes-cache.json');
+const prefetchedReleaseNotes = new Set<string>();
+
+function prefetchReleaseNotes(version: string) {
+  if (prefetchedReleaseNotes.has(version)) return;
+  prefetchedReleaseNotes.add(version);
+  void getReleaseNotes(version, releaseNotesCachePath()).then((notes) => {
+    if (!notes) prefetchedReleaseNotes.delete(version);
+  }).catch(() => {
+    prefetchedReleaseNotes.delete(version);
+  });
+}
 
 // Settings → About can't show why an update failed or repeated, so updates keep their own log,
 // updates.log in Electron's logs folder (under the app data folder; ~/Library/Logs on a Mac).
@@ -977,7 +991,14 @@ const updates = new UpdateController({
     isQuitting = true;
     setImmediate(() => inPlaceUpdater().quitAndInstall(true, true));
   },
-  checkRelease: () => checkForUpdate(app.getVersion()),
+  checkRelease: async () => {
+    const result = await checkForUpdate(app.getVersion());
+    if (result.status === 'available' && result.releaseNotes) {
+      prefetchedReleaseNotes.add(result.version);
+      void writeCachedReleaseNotes(releaseNotesCachePath(), result.releaseNotes).catch(() => undefined);
+    }
+    return result;
+  },
   downloadInstaller: (installer, onFraction) => downloadInstaller(installer, app.getPath('downloads'), onFraction),
   revealFile: file => shell.showItemInFolder(file),
   openUrl: url => void shell.openExternal(url),
@@ -989,6 +1010,9 @@ const updates = new UpdateController({
       lastLoggedUpdateStatus = state.status;
       const { status, ...details } = state;
       updateLog().info(`Update state: ${status} ${JSON.stringify(details)}`);
+    }
+    if (state.status === 'downloading' || state.status === 'ready') {
+      prefetchReleaseNotes(state.version);
     }
     setTaskbarProgress(state);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:state', state);
@@ -1054,6 +1078,9 @@ app.whenReady().then(() => {
   ipcMain.handle('update:download', (event) => fromMainFrame(event) ? updates.download() : undefined);
   ipcMain.handle('update:install', (event) => fromMainFrame(event) ? updates.install() : undefined);
   ipcMain.handle('update:dismiss', (event) => fromMainFrame(event) ? updates.dismiss() : undefined);
+  ipcMain.handle('update:release-notes', (event, version: unknown) =>
+    fromMainFrame(event) && typeof version === 'string' ? getReleaseNotes(version, releaseNotesCachePath()) : null);
+  ipcMain.handle('window:is-visible', (event) => fromMainFrame(event) ? Boolean(mainWindow?.isVisible()) : false);
 
   ipcMain.handle('shortcuts:update', (_e, shortcuts) => {
     return registerAppShortcuts(shortcuts);
