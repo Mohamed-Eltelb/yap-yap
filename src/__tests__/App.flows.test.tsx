@@ -54,7 +54,10 @@ function installDesktop() {
     onShortcutPhase: vi.fn((callback) => { desktop.phase = callback; return () => undefined; }),
     toggleHud: vi.fn(),
     captureDictationContext: vi.fn(async () => desktop.context),
+    captureSelection: vi.fn(),
+    preparePaste: vi.fn(),
     pasteText: vi.fn(async () => true),
+    replaceSelection: vi.fn(async () => 'confirmed'),
     copyText: vi.fn(async () => undefined),
     watchPasteCorrections: vi.fn(async () => desktop.edits),
     setSystemMute: vi.fn(async () => undefined),
@@ -99,7 +102,7 @@ async function dictate(mode = 'dictate') {
   await act(async () => { desktop.trigger!(mode); });
   await waitFor(() => expect(desktop.api.onHudAction).toHaveBeenCalled());
   await act(async () => { desktop.action!({ type: 'stop' }); });
-  await waitFor(() => expect(desktop.api.pasteText).toHaveBeenCalled());
+  await waitFor(() => expect(mode === 'ask' ? desktop.api.replaceSelection : desktop.api.pasteText).toHaveBeenCalled());
   // Learning and the paste watch run after delivery.
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
 }
@@ -138,6 +141,80 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   delete (window as unknown as { yapyap?: unknown }).yapyap;
+});
+
+describe('Ask anything rewrite', () => {
+  it('uses selection fallback and rewrite even when the old switches were off', async () => {
+    const savedSettings = { askAboutSelection: true, askCopySelection: false, askReplaceSelection: false, askOpenWebsites: false };
+    seed({ settings: savedSettings });
+    const selection = { text: 'Original', truncated: false, editable: true, viaCopy: true, windowId: '42' };
+    desktop.api.captureSelection.mockResolvedValue(selection);
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Rewritten', replaceSelection: true });
+
+    await dictate('ask');
+
+    expect(desktop.api.captureSelection).toHaveBeenCalledExactlyOnceWith(true);
+    expect(cleanupOptions()).toMatchObject({ canOpenWebsites: true, canReplaceSelection: true });
+    expect(desktop.api.replaceSelection).toHaveBeenCalledExactlyOnceWith(selection, 'Rewritten', false, true);
+    expect(lastHud()?.status).toBe('idle');
+  });
+
+  it.each(['forever', 'never'] as const)('closes the HUD after an unverified paste with %s history', async (historyRetention) => {
+    seed({ settings: { historyRetention } });
+    desktop.api.captureSelection.mockResolvedValue({ text: 'Original', truncated: false, editable: true, windowId: '42' });
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: '**Rewritten**', replaceSelection: true });
+    desktop.api.replaceSelection.mockResolvedValue('unverified');
+
+    await dictate('ask');
+
+    expect(lastHud()?.status).toBe('idle');
+    if (historyRetention === 'forever') {
+      expect(lastSaved().history[0]).toMatchObject({ text: '**Rewritten**', rewroteSelection: true });
+    }
+  });
+
+  it.each([true, false])('keeps the rewrite card when paste was unsent and clipboard retention is %s', async (keepOnClipboard) => {
+    seed({ settings: { keepOnClipboard } });
+    desktop.api.captureSelection.mockResolvedValue({ text: 'Original', truncated: false, editable: true, windowId: '42' });
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: '**Rewritten**', replaceSelection: true });
+    desktop.api.replaceSelection.mockResolvedValue('not-sent');
+
+    await dictate('ask');
+
+    expect(lastHud()).toMatchObject({ status: 'result', rewritePaste: 'not-sent', resultText: '**Rewritten**' });
+    expect(desktop.api.replaceSelection).toHaveBeenCalledTimes(1);
+    expect(desktop.api.pasteText).not.toHaveBeenCalled();
+    expect(desktop.api.copyText.mock.calls).toEqual(keepOnClipboard ? [['**Rewritten**']] : []);
+  });
+
+  it('hands a Linux editable selection rewrite to desktop.replaceSelection', async () => {
+    (window as unknown as { yapyap: Record<string, unknown> }).yapyap.platform = 'linux';
+    seed();
+    const selection = { text: 'Original', truncated: false, editable: true };
+    desktop.api.captureSelection.mockResolvedValue(selection);
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Rewritten', replaceSelection: true });
+
+    await dictate('ask');
+
+    expect(desktop.api.replaceSelection).toHaveBeenCalledExactlyOnceWith(selection, 'Rewritten', false, true);
+    expect(desktop.api.pasteText).not.toHaveBeenCalled();
+    expect(lastHud()?.status).toBe('idle');
+  });
+
+  it('delegates macOS rewrites to the guarded desktop replacement', async () => {
+    (window as unknown as { yapyap: Record<string, unknown> }).yapyap.platform = 'darwin';
+    seed();
+    const selection = { text: 'Original', truncated: false, editable: true, macTarget: 'field identity' };
+    desktop.api.captureSelection.mockResolvedValue(selection);
+    desktop.api.replaceSelection.mockResolvedValue('not-sent');
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Rewritten', replaceSelection: true });
+
+    await dictate('ask');
+
+    expect(desktop.api.replaceSelection).toHaveBeenCalledExactlyOnceWith(selection, 'Rewritten', false, true);
+    expect(desktop.api.pasteText).not.toHaveBeenCalled();
+    expect(lastHud()).toMatchObject({ status: 'result', rewritePaste: 'not-sent' });
+  });
 });
 
 describe('Dictation flow', () => {
@@ -541,7 +618,7 @@ describe('Snippets', () => {
     const loadAudio = vi.fn(async () => 'data:audio/webm;base64,AAAA');
     (window as unknown as { yapyap: Record<string, unknown> }).yapyap.loadAudio = loadAudio;
     // The recording comes back as a data URL, which the app turns into audio with fetch.
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['audio']))));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('audio')));
     render(<App />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: /^History$/ }));

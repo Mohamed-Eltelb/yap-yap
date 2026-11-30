@@ -4,13 +4,18 @@ import type { AppearanceMode, DictationMode } from '../types/app';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { answerAsPlainText } from '../utils/answerText';
 import { YapLogo } from './YapLogo';
+import { SelectionQuote } from './SelectionQuote';
 
 export interface HudState {
   status: 'idle' | 'armed' | 'recording' | 'processing' | 'cancelled' | 'notice' | 'result' | 'error';
   mode: DictationMode;
   levels: number[];
   resultText?: string;
+  /** Windows rewrite whose paste could not be sent. */
+  rewritePaste?: 'not-sent';
   questionText?: string;
+  /** Ask anything: the selected text the question was about. */
+  selectionText?: string;
   /** The Ask anything answer used a web search. */
   searchedWeb?: boolean;
   /** While processing: the provider is searching the web for the Ask anything answer. */
@@ -380,19 +385,26 @@ export function DictationHud({
             <span><YapLogo className="size-5" />Yap Yap</span>
             <button type="button" className="yy-hud-icon" aria-label="Close answer" onClick={onDismissResult}><X size={17} /></button>
           </header>
-          {questionText && (
-            <div className="yy-hud-question">
-              <Mic size={15} aria-hidden="true" />
-              <p dir="auto">{questionText}</p>
-              <CopyButton label="Copy question" onCopy={() => onCopyResult(questionText)} />
+          <div className="yy-hud-answer-body">
+            {questionText && (
+              <div className="yy-hud-question">
+                <Mic size={15} aria-hidden="true" />
+                <p dir="auto">{questionText}</p>
+                <CopyButton label="Copy question" onCopy={() => onCopyResult(questionText)} />
+              </div>
+            )}
+            {hud.selectionText && <SelectionQuote text={hud.selectionText} className="yy-hud-selection" />}
+            <div className="yy-hud-answer-card">
+              <header><Sparkles size={16} aria-hidden="true" /><h2>{hud.rewritePaste ? 'Rewrite' : 'Answer'}</h2>
+                {hud.searchedWeb && <span className="yy-hud-answer-source"><Globe size={13} aria-hidden="true" />Searched the web</span>}
+                {resultText && <CopyButton label={hud.rewritePaste ? 'Copy rewrite' : 'Copy answer'}
+                  onCopy={() => onCopyResult(hud.rewritePaste ? resultText : answerAsPlainText(resultText))} />}
+              </header>
+              {hud.rewritePaste && <p className="yy-hud-rewrite-status" role="status">
+                The rewrite could not be pasted.
+              </p>}
+              <AnswerMarkdown text={resultText} className="yy-hud-answer-content" />
             </div>
-          )}
-          <div className="yy-hud-answer-card">
-            <header><Sparkles size={16} aria-hidden="true" /><h2>Answer</h2>
-              {hud.searchedWeb && <span className="yy-hud-answer-source"><Globe size={13} aria-hidden="true" />Searched the web</span>}
-              {resultText && <CopyButton label="Copy answer" onCopy={() => onCopyResult(answerAsPlainText(resultText))} />}
-            </header>
-            <AnswerMarkdown text={resultText} className="yy-hud-answer-content" />
           </div>
         </section>
       )}

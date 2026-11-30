@@ -142,3 +142,72 @@ it('leaves out holding when no shortcut can be held', () => {
   expect(html).not.toContain('Hold');
   expect(html).toMatch(/Hover <span class="yy-hud-tip-finish"[^]*<\/span> and click <svg[^>]*class="yy-hud-tip-pause"[^]*?<\/svg> to pause the recording/);
 });
+
+it('quotes the selected text an Ask question was about', () => {
+  const about = renderHud({ status: 'result', mode: 'ask', levels: [], questionText: 'What does this mean?', selectionText: 'Microsoft Windows [Version 10.0]', resultText: 'Answer.' });
+  const plain = renderHud({ status: 'result', mode: 'ask', levels: [], questionText: 'What time is it?', resultText: 'Answer.' });
+  expect(about).toContain('aria-label="Selected text">Microsoft Windows [Version 10.0]</p>');
+  expect(plain).not.toContain('Selected text');
+});
+
+it('shows raw HTML answers as literal escaped text instead of an empty card', () => {
+  const html = renderHud({
+    status: 'result',
+    mode: 'ask',
+    levels: [],
+    selectionText: '<html lang="en">',
+    resultText: '<html lang="ar">',
+  });
+
+  expect(html).toContain('<p>&lt;html lang=&quot;ar&quot;&gt;</p>');
+  expect(html).not.toContain('<html lang="ar">');
+});
+
+it('keeps inline HTML tags and type generics visible alongside Markdown formatting', () => {
+  const html = renderHud({
+    status: 'result',
+    mode: 'ask',
+    levels: [],
+    resultText: 'Use **UTF-8** via <meta charset="UTF-8" /> or Array<string>.',
+  });
+
+  expect(html).toContain('<strong>UTF-8</strong>');
+  expect(html).toContain('&lt;meta charset=&quot;UTF-8&quot; /&gt;');
+  expect(html).toContain('Array&lt;string&gt;');
+});
+
+it('renders multi-line raw HTML and script tags safely as literal text, while unwrapping Markdown links', () => {
+  const html = renderHud({
+    status: 'result',
+    mode: 'ask',
+    levels: [],
+    resultText: '<html lang="ar">\n<head>\n<title>Articles</title>\n</head>\n\n<script>alert(1)</script>\n<img src="x" onerror="alert(1)">\n\nSee [Docs](https://example.com) ![pic](https://example.com/a.png).',
+  });
+
+  expect(html).not.toContain('<script>');
+  expect(html).not.toContain('<img');
+  expect(html).not.toContain('<a ');
+  expect(html).toContain('<p>&lt;html lang=&quot;ar&quot;&gt;\n&lt;head&gt;\n&lt;title&gt;Articles&lt;/title&gt;\n&lt;/head&gt;</p>');
+  expect(html).toContain('<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
+  expect(html).toContain('<p>&lt;img src=&quot;x&quot; onerror=&quot;alert(1)&quot;&gt;</p>');
+  expect(html).toContain('<p>See Docs .</p>');
+});
+
+it('keeps the brand header pinned above a single scrollable answer body containing quote and answer card', () => {
+  const html = renderHud({
+    status: 'result',
+    mode: 'ask',
+    levels: [],
+    questionText: 'What is the total?',
+    selectionText: 'Subtotal $300\nShipping $33\nTotal $333',
+    resultText: 'The total is $333.00.',
+  });
+
+  const brandEnd = html.indexOf('</header>');
+  const bodyStart = html.indexOf('<div class="yy-hud-answer-body">');
+  const quoteStart = html.indexOf('yy-hud-selection');
+  const cardStart = html.indexOf('yy-hud-answer-card');
+  expect(bodyStart).toBeGreaterThan(brandEnd);
+  expect(quoteStart).toBeGreaterThan(bodyStart);
+  expect(cardStart).toBeGreaterThan(quoteStart);
+});

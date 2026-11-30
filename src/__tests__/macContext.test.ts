@@ -1,20 +1,56 @@
 import { describe, expect, it } from 'vitest';
 import { MAC_FIELD_LIMIT, macProbe, parseMacContext, parseMacField } from '../../electron/macContext';
-import { browserDomain, nearbyText } from '../../electron/dictationContext';
+import { SELECTION_LIMIT, browserDomain, nearbyText, parseSelection } from '../../electron/dictationContext';
 
 type Attributes = Record<string, unknown>;
 
 /** Runs the probe script against a fake System Events and fake browsers. */
-function runProbe(command: 'context' | 'field', { app, address, field, launched = [] as string[] }: {
-  app?: string; address?: string; field?: Attributes; launched?: string[];
+function runProbe(command: 'context' | 'field' | 'selection', {
+  app, address, field, pid = 4242, window, writable = true, launched = [] as string[], switches = {} as Attributes, writes = [] as string[], hiddenUntilSwitched,
+}: {
+  app?: string; address?: string; field?: Attributes; pid?: number; window?: Attributes; writable?: boolean; launched?: string[];
+  /** The app's accessibility switches (AXManualAccessibility, AXEnhancedUserInterface). */
+  switches?: Attributes;
+  /** Every switch the probe sets, as "name=value". */
+  writes?: string[];
+  /** The focused element shows up only once this switch is on, and a few reads later. */
+  hiddenUntilSwitched?: string;
 }) {
-  const element = field && {
-    attributes: { byName: (name: string) => ({ value: () => { if (!(name in field)) throw new Error('no attribute'); return field[name]; } }) },
+  const withAttributes = (values: Attributes) => ({
+    attributes: { byName: (name: string) => ({
+      value: () => { if (!(name in values)) throw new Error('no attribute'); return values[name]; },
+      settable: () => writable && name === 'AXSelectedText',
+    }) },
+  });
+  const element = field && withAttributes({
+    ...field,
+    ...(window ? { AXWindow: withAttributes(window) } : {}),
+  });
+  let readsSinceSwitch = 0;
+  const focused = () => {
+    if (!hiddenUntilSwitched) return element;
+    if (switches[hiddenUntilSwitched] !== true) return undefined;
+    return ++readsSinceSwitch >= 3 ? element : undefined;
   };
+  const attribute = (name: string) => ({
+    get value() {
+      return () => {
+        if (name === 'AXFocusedUIElement') { const found = focused(); if (!found) throw new Error('none'); return found; }
+        if (!(name in switches)) throw new Error('no attribute');
+        return switches[name];
+      };
+    },
+    set value(to: unknown) {
+      // System Events refuses an attribute the app does not have.
+      if (!(name in switches)) throw new Error('no attribute');
+      writes.push(`${name}=${String(to)}`);
+      switches[name] = to;
+    },
+  });
   const process = {
     name: () => { if (!app) throw new Error('no access'); return app; },
-    unixId: () => 4242,
-    attributes: { byName: (name: string) => ({ value: () => { if (name !== 'AXFocusedUIElement' || !element) throw new Error('none'); return element; } }) },
+    unixId: () => pid,
+    attributes: { byName: attribute },
   };
   const tab = { url: () => { if (address === undefined) throw new Error('no window'); return address; } };
   const Application = (name: string) => {
@@ -22,7 +58,8 @@ function runProbe(command: 'context' | 'field', { app, address, field, launched 
     launched.push(name);
     return { windows: [{ currentTab: tab, activeTab: tab }] };
   };
-  return new Function('Application', `${macProbe(command)}\nreturn run();`)(Application) as string;
+  const delay = () => undefined;
+  return new Function('Application', 'delay', `${macProbe(command)}\nreturn run();`)(Application, delay) as string;
 }
 
 describe('Mac context probe', () => {
@@ -97,5 +134,91 @@ describe('text beside the caret', () => {
     expect(nearbyText('x'.repeat(300), 'before')).toHaveLength(240);
     expect(nearbyText('y'.repeat(300), 'after')).toHaveLength(120);
     expect(nearbyText(mark, 'after')).toBeUndefined();
+  });
+});
+
+describe('Selected text probe', () => {
+  const selection = (field: Record<string, unknown>) => parseSelection(JSON.parse(runProbe('selection', { app: 'Safari', field })));
+
+  it('distinguishes identical selections in different processes, windows, fields, and ranges', () => {
+    const field = { AXRole: 'AXTextArea', AXSelectedText: 'same', AXPosition: [20, 40], AXSize: [200, 40], AXSelectedTextRange: [7, 4] };
+    const window = { AXTitle: 'Document', AXPosition: [10, 20], AXSize: [800, 600] };
+    const read = (changes: Partial<Parameters<typeof runProbe>[1]> = {}) =>
+      JSON.parse(runProbe('selection', { app: 'TextEdit', field, window, ...changes }));
+    const original = read();
+    expect(original).toMatchObject({ text: 'same', editable: true, macTarget: expect.any(String) });
+    expect(read().macTarget).toBe(original.macTarget);
+    for (const changes of [
+      { pid: 4250 },
+      { window: { ...window, AXTitle: 'Other document' } },
+      { field: { ...field, AXPosition: [20, 80] } },
+      { field: { ...field, AXSelectedTextRange: [22, 4] } },
+    ]) {
+      expect(read(changes).macTarget).not.toBe(original.macTarget);
+    }
+    expect(read({ field: { ...field, AXEnabled: false } })).toMatchObject({ editable: false });
+    expect(read({ writable: false })).toEqual({ text: 'same', editable: false });
+    expect(read({ window: undefined }).macTarget).toBeUndefined();
+    expect(read({ field: { ...field, AXSelectedTextRange: undefined } }).macTarget).toBeUndefined();
+  });
+
+  it('reads the selection in read-only and editable text', () => {
+    expect(selection({ AXRole: 'AXWebArea', AXSelectedText: 'Quarterly sales rose.' }))
+      .toEqual({ text: 'Quarterly sales rose.', truncated: false, editable: false });
+    expect(selection({ AXRole: 'AXTextArea', AXSelectedText: ' keep spacing ' }))
+      .toEqual({ text: ' keep spacing ', truncated: false, editable: true });
+  });
+
+  it('finds nothing without a selection or in a password field', () => {
+    expect(selection({ AXRole: 'AXTextArea', AXSelectedText: '' })).toBeUndefined();
+    expect(selection({ AXRole: 'AXTextArea' })).toBeUndefined();
+    expect(selection({ AXRole: 'AXSecureTextField', AXSelectedText: 'hunter2' })).toBeUndefined();
+  });
+
+  it('cuts a long selection and says so', () => {
+    const long = selection({ AXRole: 'AXTextArea', AXSelectedText: 'a'.repeat(SELECTION_LIMIT + 500) });
+    expect(long?.text).toHaveLength(SELECTION_LIMIT);
+    expect(long?.truncated).toBe(true);
+    expect(parseSelection({ text: 'a'.repeat(SELECTION_LIMIT) })?.truncated).toBe(false);
+    // An emoji across the limit is left out whole, never cut in half.
+    const fox = parseSelection({ text: 'x'.repeat(SELECTION_LIMIT - 1) + '🦊' });
+    expect(fox?.text).toBe('x'.repeat(SELECTION_LIMIT - 1));
+    expect(fox?.truncated).toBe(true);
+    expect(parseSelection({ text: 'x'.repeat(SELECTION_LIMIT - 2) + '🦊' })?.text.endsWith('🦊')).toBe(true);
+  });
+
+  it('switches on accessibility in Electron apps and leaves it on', () => {
+    const writes: string[] = [];
+    const field = { AXRole: 'AXWebArea', AXSelectedText: 'from Slack' };
+    const read = runProbe('selection', { app: 'Slack', field, writes, switches: { AXManualAccessibility: false }, hiddenUntilSwitched: 'AXManualAccessibility' });
+    expect(parseSelection(JSON.parse(read))?.text).toBe('from Slack');
+    expect(writes).toEqual(['AXManualAccessibility=true']);
+
+    const again: string[] = [];
+    runProbe('selection', { app: 'Slack', field, writes: again, switches: { AXManualAccessibility: true } });
+    expect(again).toEqual([]);
+  });
+
+  it('switches on a Chromium browser\'s accessibility only for the read', () => {
+    const writes: string[] = [];
+    const read = runProbe('selection', {
+      app: 'Google Chrome', field: { AXRole: 'AXTextArea', AXSelectedText: 'from Chrome' }, writes,
+      switches: { AXEnhancedUserInterface: false }, hiddenUntilSwitched: 'AXEnhancedUserInterface',
+    });
+    expect(parseSelection(JSON.parse(read))).toEqual({ text: 'from Chrome', truncated: false, editable: true });
+    expect(writes).toEqual(['AXEnhancedUserInterface=true', 'AXEnhancedUserInterface=false']);
+  });
+
+  it('reads native apps that have no switch', () => {
+    const writes: string[] = [];
+    expect(JSON.parse(runProbe('selection', { app: 'TextEdit', field: { AXRole: 'AXTextArea', AXSelectedText: 'plain' }, writes })))
+      .toEqual({ text: 'plain', editable: true });
+    expect(writes).toEqual([]);
+  });
+
+  it('treats whitespace and malformed output as no selection', () => {
+    expect(parseSelection({ text: ' \n\t' })).toBeUndefined();
+    expect(parseSelection(undefined)).toBeUndefined();
+    expect(parseSelection({ text: 5 })).toBeUndefined();
   });
 });

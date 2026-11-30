@@ -788,6 +788,24 @@ export function SettingsModal({
                         onChange={(val) => onUpdateSettings({ keepOnClipboard: val })}
                       />
                     </div>
+
+                    <div className="py-2.5 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                          Ask about selected text
+                        </div>
+                        <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                          Ask about highlighted text or request a rewrite in an editable field. Your AI provider receives the selection with your question, and History saves it when enabled.
+                          {window.yapyap?.platform === 'win32' && ' Some apps require Copy, which can leave the text in Windows clipboard history.'}
+                          {window.yapyap?.platform === 'linux' && " On X11, Yap Yap may use your last highlight when an app doesn't share its selection."}
+                        </p>
+                      </div>
+                      <Toggle
+                        label="Ask about selected text"
+                        checked={settings.askAboutSelection}
+                        onChange={(val) => onUpdateSettings({ askAboutSelection: val })}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>

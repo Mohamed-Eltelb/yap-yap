@@ -1,3 +1,4 @@
+import type { SelectedText } from './dictationContext';
 import type { HudAction, ShortcutPhase } from './hudActions';
 import { contextBridge, ipcRenderer } from 'electron';
 
@@ -31,14 +32,20 @@ contextBridge.exposeInMainWorld('yapyap', {
   setShortcutEditorOpen: (open: boolean) => ipcRenderer.send('shortcuts:editor', open),
   preparePaste: () => ipcRenderer.send('clipboard:prepare-paste'),
   captureDictationContext: () => ipcRenderer.invoke('dictation:capture-context'),
+  captureSelection: (allowCopy?: boolean) => ipcRenderer.invoke('selection:capture', allowCopy === true),
+  openAskUrl: (url: string) => ipcRenderer.invoke('ask:open-url', url),
   watchPasteCorrections: (text: string) => ipcRenderer.invoke('dictation:watch-corrections', text),
   readOtherApps: () => ipcRenderer.invoke('import:other-apps'),
   pasteText: (text: string, keepOnClipboard?: boolean) => ipcRenderer.invoke('clipboard:paste', text, keepOnClipboard === true),
+  replaceSelection: (selection: SelectedText, text: string, keepOnClipboard: boolean, allowCopy: boolean) =>
+    ipcRenderer.invoke('selection:replace', selection, text, keepOnClipboard, allowCopy),
   copyText: (text: string) => ipcRenderer.invoke('clipboard:copy', text),
   toggleHud: (show: boolean, state?: unknown) =>
     ipcRenderer.send('hud:toggle', { show, state }),
   hudReady: () => ipcRenderer.send('hud:ready'),
   setHudIgnoreMouse: (ignore: boolean) => ipcRenderer.send('hud:ignore-mouse', ignore),
+  setHudHitRects: (rects: { left: number; top: number; right: number; bottom: number }[]) =>
+    ipcRenderer.send('hud:hit-rects', rects),
   sendHudAction: (action: HudAction) =>
     ipcRenderer.send('hud:action', action),
   onTriggerMode: (cb: (mode: 'dictate' | 'translate' | 'ask') => void) => {

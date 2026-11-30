@@ -15,19 +15,64 @@ import {
 import { exec } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
+import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
 import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
+import {
+  launchedHiddenAtLogin,
+  linuxAutostartCommand,
+  loginItemSettings,
+  shouldShowMainWindowOnSecondInstance,
+} from './loginLaunch';
 import { setRecordingMute } from './systemAudio';
 import { autoUpdater, type ProgressInfo } from 'electron-updater';
 import { createUpdateLogger, type UpdateLogger } from './updateLog';
 import { checkForUpdate, downloadInstaller, installsUpdatesInPlace } from './updates';
 import { UpdateController, type UpdateState } from './updateController';
 import type { HudAction } from './hudActions';
-import { hudHideDelay, HUD_SHRINK_DELAY_MS, HUD_WINDOW_SIZE, HudPlacer, hudWindowSize } from './hudBounds';
+import {
+  cursorOverHud,
+  hudHideDelay,
+  HUD_SHRINK_DELAY_MS,
+  HUD_WINDOW_SIZE,
+  HudPlacer,
+  hudWindowSize,
+  isAskAnswerHud,
+  type HudHitRect,
+} from './hudBounds';
 import { HudRefresher } from './hudRefresh';
 import { pasteIntoWindowsField, prepareWindowsPaste } from './windowsPaste';
-import { captureDictationContext, linuxPasteTarget, readFocusedField, stopDictationContext, warmDictationContext } from './dictationContext';
+import { copyPlanFor, copySelection, isExcel, type CopiedSelection } from './selectionCopy';
+import { webUrl } from './webUrl';
+import { freshHighlights } from './primarySelection';
+import {
+  nativeDiscardClipboard,
+  nativeExcelCellEditor,
+  nativeFocusedWindow,
+  nativeCopyMetadataAvailable,
+  nativeInspectCopyMetadata,
+  nativeRestoreClipboard,
+  nativeSaveClipboard,
+  nativeSelectionAvailable,
+  nativeSelectionIdentityAvailable,
+  nativeWriteClipboardRichText,
+  nativeWriteClipboardText,
+  readNativeRewriteField,
+  readNativeSelection,
+  sendNativeClipboardShortcut,
+} from './nativeSelection';
+import { markdownToClipboardHtml } from './richClipboard';
+import { confirmRewrite, expectedRewrite, normalizeSelectionText, type RewritePasteResult } from './rewriteVerification';
+import { clipboardSequence, foregroundWindow, modifiersDown, win32Available } from './win32';
+import {
+  isOwnProcessWindow,
+  isWindowActuallyFocused,
+  reconcileWindowsMinimizeFocus,
+  reconcileWindowsShowFocus,
+} from './windowFocus';
+import { captureDictationContext, captureSelection, insertWaylandText, isWayland, linuxPasteTarget, linuxPrimaryStamp, readFocusedField, stopDictationContext, warmDictationContext, type SelectedText } from './dictationContext';
+import { plainTextFromClipboardSnapshot, writeLinuxClipboardText } from './linuxClipboard';
+import { writeX11RichClipboard } from './linuxRichClipboard';
 import { watchPasteCorrections } from './pasteCorrections';
 import { appExecutables, readOtherApps, type OtherAppData } from './otherApps';
 import { isAudioId, markSavedAudio } from './audioStore';
@@ -80,8 +125,20 @@ function applyAppearance(appearance: Appearance) {
   mainWindow?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? DARK_BG : LIGHT_BG);
 }
 
+function isMainWindowFocused(): boolean {
+  return isWindowActuallyFocused(mainWindow);
+}
+
+function showMainWindow(focus = false): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  if (focus) mainWindow.focus();
+  if (reconcileWindowsShowFocus(mainWindow)) syncShortcutSuspension();
+}
+
 function syncShortcutSuspension() {
-  const suspended = shortcutEditorOpen && mainWindow?.isFocused() === true;
+  const suspended = shortcutEditorOpen && isMainWindowFocused();
   globalShortcut.setSuspended(suspended);
   setMenuMasking(!suspended);
 }
@@ -111,7 +168,7 @@ function resetHud() {
   syncEscapeCancel();
 }
 
-function createMainWindow(): void {
+function createMainWindow(options: { startHidden?: boolean } = {}): void {
   nativeTheme.themeSource = readSavedAppearance();
   mainWindow = new BrowserWindow({
     width: 1140,
@@ -141,7 +198,11 @@ function createMainWindow(): void {
   });
 
   // The page paints its themed splash first, so the window never shows blank.
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  // On OS login launches, keep it tucked in the tray (falling back to showing if tray failed).
+  mainWindow.once('ready-to-show', () => {
+    if (options.startHidden && tray) return;
+    showMainWindow();
+  });
 
   if (isDev) {
     void mainWindow.loadURL('http://localhost:5173');
@@ -163,6 +224,11 @@ function createMainWindow(): void {
   });
   mainWindow.on('focus', syncShortcutSuspension);
   mainWindow.on('blur', syncShortcutSuspension);
+  mainWindow.on('hide', syncShortcutSuspension);
+  mainWindow.on('minimize', () => {
+    reconcileWindowsMinimizeFocus(mainWindow);
+    syncShortcutSuspension();
+  });
   mainWindow.webContents.on('render-process-gone', () => {
     shortcutEditorOpen = false;
     syncShortcutSuspension();
@@ -213,8 +279,8 @@ function newHudWindow(): BrowserWindow {
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // The window is larger than the HUD it draws; clicks on the transparent part
-  // go to the app underneath. The HUD page turns this off while hovered.
-  if (process.platform !== 'linux') window.setIgnoreMouseEvents(true, { forward: true });
+  // go to the app underneath. Main-process cursor hit-testing switches this off over the HUD.
+  if (process.platform !== 'linux') window.setIgnoreMouseEvents(true);
 
   // Only a navigation that went through replaces the page, so only then wait for it to say it
   // is ready again. Blocked ones (see will-frame-navigate) still start loading but keep the page,
@@ -222,8 +288,10 @@ function newHudWindow(): BrowserWindow {
   window.webContents.on('did-navigate', () => {
     if (window !== hudWindow) return;
     hudReady = false;
-    if (process.platform !== 'linux') window.setIgnoreMouseEvents(true, { forward: true });
-    window.hide();
+    stopHudMouseTracking();
+    hudHitRects = [];
+    if (process.platform !== 'linux') applyHudIgnoreMouse(window, true, true);
+    if (window.isVisible()) window.hide();
     hudEmpty = true;
     hudLog().info(`HUD window ${id} page loading`);
   });
@@ -253,6 +321,8 @@ function newHudWindow(): BrowserWindow {
     hudReady = false;
     hudWindow = null;
     hudEmpty = true;
+    hudHitRects = [];
+    stopHudMouseTracking();
     clearHudTimer();
     hudPlacer.forget();
   });
@@ -263,6 +333,9 @@ function newHudWindow(): BrowserWindow {
 // leaves a trail of the window replacements and the power and display events around it.
 let hudLogger: UpdateLogger | undefined;
 const hudLog = () => (hudLogger ??= createUpdateLogger(path.join(app.getPath('logs'), 'hud.log')));
+// Logs selection/rewrite metadata only (never user text) to diagnose missed captures or pastes.
+let selectionLogger: UpdateLogger | undefined;
+const selectionLog = () => (selectionLogger ??= createUpdateLogger(path.join(app.getPath('logs'), 'selection.log')));
 
 /** A new HUD window loading in the background, to replace the current one once ready. */
 let hudReplacement: BrowserWindow | null = null;
@@ -295,6 +368,9 @@ function swapInHudReplacement(): void {
   hudWindow = next;
   hudReady = true;
   hudEmpty = true;
+  hudHitRects = [];
+  hudMouseIgnored = true;
+  stopHudMouseTracking();
   hudDisplayId = undefined;
   hudShownStatus = undefined;
   hudPlacer.forget();
@@ -303,32 +379,113 @@ function swapInHudReplacement(): void {
 }
 
 let hudHideTimer: ReturnType<typeof setTimeout> | undefined;
+let hudShrinkTimer: ReturnType<typeof setTimeout> | undefined;
 /** The HUD window shows nothing (it stays on screen, letting clicks through). */
 let hudEmpty = true;
 /** The status the HUD window last showed, to know if a pill has to shrink out. */
 let hudShownStatus: string | undefined;
+let hudHitRects: HudHitRect[] = [];
+let hudMouseIgnored = true;
+let hudMouseTimer: ReturnType<typeof setInterval> | undefined;
+
+function applyHudIgnoreMouse(window: BrowserWindow, ignore: boolean, force = false): void {
+  if (process.platform === 'linux' || window.isDestroyed()) return;
+  if (!force && ignore === hudMouseIgnored) return;
+  hudMouseIgnored = ignore;
+  window.setIgnoreMouseEvents(ignore);
+}
+
+function stopHudMouseTracking(): void {
+  if (hudMouseTimer !== undefined) {
+    clearInterval(hudMouseTimer);
+    hudMouseTimer = undefined;
+  }
+}
+
+function syncHudMouse(): void {
+  if (!hudWindow || hudWindow.isDestroyed() || process.platform === 'linux') {
+    stopHudMouseTracking();
+    return;
+  }
+  if (hudEmpty || hudHitRects.length === 0 || !hudWindow.isVisible()) {
+    applyHudIgnoreMouse(hudWindow, true);
+    if (hudEmpty || hudHitRects.length === 0) stopHudMouseTracking();
+    return;
+  }
+  const inside = cursorOverHud(screen.getCursorScreenPoint(), hudWindow.getBounds(), hudHitRects);
+  applyHudIgnoreMouse(hudWindow, !inside);
+}
+
+function startHudMouseTracking(): void {
+  if (process.platform === 'linux') return;
+  syncHudMouse();
+  if (hudMouseTimer === undefined && !hudEmpty && hudHitRects.length > 0) {
+    hudMouseTimer = setInterval(syncHudMouse, 32);
+  }
+}
 
 function clearHudTimer() {
   clearTimeout(hudHideTimer);
   hudHideTimer = undefined;
+  clearTimeout(hudShrinkTimer);
+  hudShrinkTimer = undefined;
 }
 
 const hudPlacer = new HudPlacer();
 
+// Mapping the HUD can take keyboard focus on Wayland, even with showInactive().
+let readingWaylandTarget = 0;
+async function withWaylandTarget<T>(read: () => Promise<T>, keepHidden?: (result: T) => boolean): Promise<T> {
+  if (!isWayland) return read();
+  readingWaylandTarget++;
+  const payloadBefore = hudPayload;
+  let shouldKeepHidden = false;
+  try {
+    if (hudWindow?.isVisible()) {
+      hudWindow.hide();
+      // Give the compositor a moment to return window and text-input focus to the editor.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    const result = await read();
+    shouldKeepHidden = keepHidden?.(result) === true;
+    return result;
+  } finally {
+    readingWaylandTarget--;
+    if (shouldKeepHidden && hudPayload === payloadBefore) {
+      hudPayload = { show: false };
+    }
+    updateHudWindow();
+  }
+}
+
 function updateHudWindow(): void {
-  if (!hudWindow || !hudReady) return;
+  if (!hudWindow || !hudReady || readingWaylandTarget) return;
   if (!hudPayload.show) {
     if (hudHideTimer) return;
     // Linux has no forwarded mouse events. Unmap its idle overlay so the editor gets clicks.
     // On Windows, hiding and re-showing the window breaks HUD button input.
     const hide = (window: BrowserWindow) => {
       window.webContents.send('hud:state', { status: 'idle', mode: 'dictate', levels: [] });
+      stopHudMouseTracking();
+      hudHitRects = [];
       if (process.platform === 'linux') window.hide();
-      else window.setIgnoreMouseEvents(true, { forward: true });
+      else applyHudIgnoreMouse(window, true, true);
+      const previousDisplayId = hudDisplayId;
       hudEmpty = true;
       hudDisplayId = undefined;
       hudShownStatus = undefined;
-      if (window === hudWindow) hudRefresher.idle();
+      if (window === hudWindow) {
+        // After the blank idle frame paints, return an expanded Answer window to the compact size.
+        hudShrinkTimer = setTimeout(() => {
+          hudShrinkTimer = undefined;
+          if (!hudEmpty || window !== hudWindow || window.isDestroyed()) return;
+          const display = screen.getAllDisplays().find((item) => item.id === previousDisplayId)
+            ?? screen.getPrimaryDisplay();
+          const compact = hudPlacer.place(display.workArea, hudWindowSize(display.workArea, false));
+          if (compact) window.setBounds(compact);
+        }, 60);
+        hudRefresher.idle();
+      }
     };
     if (hudEmpty) return;
     if (!hudWindow.isVisible() || hudHideDelay(hudShownStatus) === 0) {
@@ -351,19 +508,20 @@ function updateHudWindow(): void {
     screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   hudDisplayId = display.id;
   const { workArea } = display;
-  // One size for every screen: the window only moves when the display changes.
-  const bounds = hudPlacer.place(workArea, hudWindowSize(workArea));
+  // Compact size for pills/notices; expand only when showing an Ask anything answer card.
+  const bounds = hudPlacer.place(workArea, hudWindowSize(workArea, isAskAnswerHud(state)));
   if (bounds) hudWindow.setBounds(bounds);
   hudShownStatus = state?.status;
   hudWindow.webContents.send('hud:state', state);
   if (hudEmpty) {
-    // Start letting clicks through and have the page ask again when hovered.
+    // Start letting clicks through until the renderer reports its visible HUD hit rects.
     hudEmpty = false;
     hudRefresher.busy();
-    if (process.platform !== 'linux') hudWindow.setIgnoreMouseEvents(true, { forward: true });
+    applyHudIgnoreMouse(hudWindow, true, true);
     hudWindow.webContents.send('hud:shown');
   }
   if (!hudWindow.isVisible()) hudWindow.showInactive();
+  if (hudHitRects.length > 0) startHudMouseTracking();
 }
 
 function createTray(): void {
@@ -375,10 +533,7 @@ function createTray(): void {
     const contextMenu = Menu.buildFromTemplate([
       {
         label: 'Open Yap Yap',
-        click: () => {
-          mainWindow?.show();
-          mainWindow?.focus();
-        },
+        click: () => showMainWindow(true),
       },
       { type: 'separator' },
       {
@@ -403,10 +558,7 @@ function createTray(): void {
       },
     ]);
     tray.setContextMenu(contextMenu);
-    tray.on('double-click', () => {
-      mainWindow?.show();
-      mainWindow?.focus();
-    });
+    tray.on('double-click', () => showMainWindow(true));
   } catch (error) {
     console.warn('Yap Yap could not create the system tray', error);
   }
@@ -476,6 +628,31 @@ function registerAppShortcuts(shortcuts: ShortcutGroup): boolean {
 }
 
 type ClipboardSnapshot = Array<Record<string, Blob | Electron.ClipboardBookmark>>;
+const freshHighlight = freshHighlights();
+
+async function syncLinuxPrimaryAfterClipboardWrite(): Promise<void> {
+  if (process.platform !== 'linux' || isWayland) return;
+  const [text, stamp] = await Promise.all([
+    clipboard.selection?.readText().catch(() => undefined),
+    linuxPrimaryStamp().catch(() => undefined),
+  ]);
+  freshHighlight({ text, stamp });
+}
+
+async function writeClipboardText(text: string): Promise<void> {
+  if (isWayland) {
+    if (!isMainWindowFocused() && await writeLinuxClipboardText(text, true)) return;
+    await clipboard.writeText(text);
+    return;
+  }
+  if (process.platform === 'linux') {
+    if (await writeLinuxClipboardText(text, false)) return;
+    await clipboard.writeText(text);
+    await syncLinuxPrimaryAfterClipboardWrite();
+    return;
+  }
+  await clipboard.writeText(text);
+}
 
 // Payloads are read out now, since the items returned by read() follow the live clipboard.
 async function snapshotClipboard(): Promise<ClipboardSnapshot> {
@@ -492,8 +669,220 @@ async function snapshotClipboard(): Promise<ClipboardSnapshot> {
 
 async function restoreClipboard(previous: ClipboardSnapshot): Promise<void> {
   const items = previous.filter((item) => Object.keys(item).length).map((item) => new ClipboardItem(item));
-  if (items.length) await clipboard.write(items);
-  else clipboard.clear();
+  if (!items.length) {
+    clipboard.clear();
+    return;
+  }
+  if (process.platform === 'linux' && !isWayland) {
+    const plain = await plainTextFromClipboardSnapshot(previous);
+    if (plain !== undefined && await writeLinuxClipboardText(plain, false)) return;
+  }
+  await clipboard.write(items);
+  if (process.platform === 'linux' && !isWayland) await syncLinuxPrimaryAfterClipboardWrite();
+}
+
+interface ClipboardBackup {
+  nativeToken?: bigint;
+  snapshot?: ClipboardSnapshot;
+}
+
+async function saveClipboardBackup(): Promise<ClipboardBackup> {
+  if (nativeSelectionAvailable()) {
+    const token = nativeSaveClipboard();
+    if (token !== 0n) return { nativeToken: token };
+  }
+  return { snapshot: await snapshotClipboard() };
+}
+
+async function restoreClipboardBackup(
+  backup: ClipboardBackup, expectedText: string, expectedSequence?: number,
+): Promise<void> {
+  // Only put the user's clipboard back while it still holds what Yap Yap put there.
+  const untouched = await clipboard.readText() === expectedText
+    && (expectedSequence === undefined || clipboardSequence() === expectedSequence);
+  if (backup.nativeToken !== undefined) {
+    if (!untouched) {
+      nativeDiscardClipboard(backup.nativeToken);
+    } else if (!nativeRestoreClipboard(backup.nativeToken, expectedSequence ?? 0)) {
+      selectionLog().warn('Could not restore the Windows clipboard backup');
+    }
+    return;
+  }
+  if (backup.snapshot && untouched) await restoreClipboard(backup.snapshot);
+}
+
+function discardClipboardBackup(backup: ClipboardBackup): void {
+  if (backup.nativeToken !== undefined) nativeDiscardClipboard(backup.nativeToken);
+}
+
+async function copyWindowsSelection(
+  window: string,
+  processName: string,
+  excelEditor: bigint,
+  focus: bigint,
+  options: { allowCtrlCFallback?: boolean; inTerminal?: boolean } = {},
+  maxWaitMs?: number,
+): Promise<CopiedSelection | undefined> {
+  if (excelEditor && !isExcel(processName)) return;
+  // Copy can supply objects or implicit line copies, so require the clipboard inspector.
+  if (!nativeCopyMetadataAvailable()) return;
+  const plan = copyPlanFor(processName, excelEditor !== 0n, options.allowCtrlCFallback, options.inTerminal);
+  if (!plan) return;
+
+  let unusedBackup: ClipboardBackup | undefined;
+  try {
+    return await copySelection(window, {
+      foregroundWindow,
+      modifiersDown,
+      clipboardSequence,
+      sendCopy: (keys, sequence) => sendNativeClipboardShortcut(window, sequence, keys, excelEditor, focus),
+      readCopied: () => clipboard.readText(),
+      readCopiedKind: async () => nativeInspectCopyMetadata() ?? 'unknown',
+      async saveClipboard() {
+        const backup = await saveClipboardBackup();
+        unusedBackup = backup;
+        return async (copied, copiedSequence) => {
+          await restoreClipboardBackup(backup, copied, copiedSequence);
+          unusedBackup = undefined;
+        };
+      },
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    }, plan, maxWaitMs);
+  } finally {
+    if (unusedBackup) discardClipboardBackup(unusedBackup);
+  }
+}
+
+async function captureWindowsSelection(
+  window: string, allowCopy: boolean, original?: SelectedText,
+): Promise<SelectedText | undefined> {
+  const excelEditor = nativeExcelCellEditor(window);
+  const focus = nativeFocusedWindow(window);
+  const excelCellEditor = excelEditor ? String(excelEditor) : undefined;
+  const focusedWindowId = focus ? String(focus) : undefined;
+  // The rewrite must land in the same control the text was read from.
+  if (original && (original.excelCellEditor !== excelCellEditor
+    || (original.focusedWindowId && original.focusedWindowId !== focusedWindowId)
+    || (original.viaCopy && !focus))) return;
+
+  const copy = allowCopy
+    ? (name: string, options?: { allowCtrlCFallback?: boolean; inTerminal?: boolean }) =>
+        copyWindowsSelection(window, name, excelEditor, focus, options, original ? 500 : undefined)
+    : undefined;
+  const selection = await captureSelection(copy, !!original, excelEditor !== 0n, original?.windowsFieldId);
+  if (!selection) {
+    selectionLog().info(`capture missed (native=${nativeSelectionAvailable()}, allowCopy=${allowCopy}, rewrite=${!!original}, focus=${focus !== 0n})`);
+    return;
+  }
+  if (foregroundWindow() !== window || nativeExcelCellEditor(window) !== excelEditor
+    || (focus && nativeFocusedWindow(window) !== focus)) {
+    selectionLog().info(`capture dropped: target changed (process=${selection.process ?? '?'}, viaCopy=${!!selection.viaCopy})`);
+    return;
+  }
+  return {
+    ...selection,
+    // Keep read access if the DLL or the copied selection cannot support the rewrite guard.
+    ...(!nativeSelectionIdentityAvailable() || (selection.viaCopy && !focus) ? { editable: false } : {}),
+    windowId: window,
+    focusedWindowId,
+    excelCellEditor,
+  };
+}
+
+async function waitForModifiersRelease(window: string, maxWaitMs: number): Promise<boolean> {
+  for (let waited = 0; modifiersDown(); waited += 25) {
+    if (waited >= maxWaitMs || foregroundWindow() !== window) return false;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return foregroundWindow() === window;
+}
+
+async function pasteWindowsRewrite(
+  selection: SelectedText, text: string, keepOnClipboard: boolean, allowCopy: boolean,
+): Promise<RewritePasteResult> {
+  const window = selection.windowId;
+  if (!window || window === '0' || !win32Available() || foregroundWindow() !== window
+    || selection.truncated || selection.editable !== true || !nativeSelectionIdentityAvailable()) {
+    selectionLog().info(`rewrite not-sent: precheck failed (truncated=${!!selection.truncated}, fgMatch=${foregroundWindow() === window})`);
+    return 'not-sent';
+  }
+
+  if (!await waitForModifiersRelease(window, 600)) {
+    selectionLog().info(`rewrite not-sent: modifiers held or window changed (process=${selection.process ?? '?'})`);
+    return 'not-sent';
+  }
+
+  // Re-reads the selection, and checks the Excel cell editor and focused control are unchanged.
+  const now = await captureWindowsSelection(window, selection.viaCopy === true && allowCopy, selection);
+  if (!now || now.truncated
+    || normalizeSelectionText(now.text) !== normalizeSelectionText(selection.text)
+    || now.editable !== true
+    || foregroundWindow() !== window) {
+    selectionLog().info(`rewrite not-sent: verification mismatch (process=${selection.process ?? '?'}, reread=${!!now}, editable=${now?.editable})`);
+    return 'not-sent';
+  }
+  const excelEditor = now.excelCellEditor ? BigInt(now.excelCellEditor) : 0n;
+  const focus = now.focusedWindowId ? BigInt(now.focusedWindowId) : 0n;
+
+  const before = clipboardSequence();
+  const [backup, field] = await Promise.all([
+    saveClipboardBackup(),
+    readNativeRewriteField(window, true, 180),
+  ]);
+  if (!await waitForModifiersRelease(window, 250) || clipboardSequence() !== before) {
+    discardClipboardBackup(backup);
+    return 'not-sent';
+  }
+  const expected = field && (!selection.windowsFieldId || field.id === selection.windowsFieldId)
+    ? expectedRewrite(field, now.text, text) : undefined;
+  let sequence: number | undefined;
+  let sent = false;
+  const rich = markdownToClipboardHtml(text);
+  try {
+    const writtenSeq = nativeSelectionAvailable()
+      ? (rich
+          ? nativeWriteClipboardRichText(text, rich.cfHtml, !keepOnClipboard)
+          : nativeWriteClipboardText(text, !keepOnClipboard))
+      : 0;
+    if (writtenSeq) {
+      sequence = writtenSeq;
+    } else {
+      if (rich) {
+        await clipboard.write([new ClipboardItem({
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([rich.html], { type: 'text/html' }),
+        })]);
+      } else {
+        await clipboard.writeText(text);
+      }
+      sequence = clipboardSequence();
+    }
+    if (await clipboard.readText() !== text) return 'not-sent';
+    if (selection.windowsFieldId) {
+      const focused = await readNativeSelection(250, true);
+      if (focused?.fieldId !== selection.windowsFieldId || focused.password
+        || (!now.viaCopy && (!focused.editable || normalizeSelectionText(focused.text) !== normalizeSelectionText(now.text)))) {
+        return 'not-sent';
+      }
+    }
+    sent = sendNativeClipboardShortcut(window, sequence, 'ctrl+v', excelEditor, focus);
+  } finally {
+    if (sequence !== undefined && (!sent || !keepOnClipboard)) {
+      restoreAfterPaste(backup, text, sent ? 600 : 0, sequence);
+    } else {
+      discardClipboardBackup(backup);
+    }
+  }
+  if (!sent) return 'not-sent';
+  if (field && expected !== undefined && await confirmRewrite(field, expected, (timeoutMs) =>
+    readNativeRewriteField(window, false, timeoutMs))) return 'confirmed';
+  return 'unverified';
+}
+
+function restoreAfterPaste(backup: ClipboardBackup, text: string, delay: number, sequence?: number): void {
+  setTimeout(() => {
+    void restoreClipboardBackup(backup, text, sequence).catch(console.warn);
+  }, delay);
 }
 
 function pasteIntoFocusedField(): Promise<boolean> {
@@ -550,7 +939,7 @@ function inPlaceUpdater() {
     autoUpdater.on('error', () => undefined);
     autoUpdater.on('appimage-filename-updated', (file) => {
       try {
-        retargetLinuxAutostart(app.getPath('appData'), [file]);
+        retargetLinuxAutostart(app.getPath('appData'), linuxAutostartCommand(file));
       } catch (error) {
         console.warn(error);
       }
@@ -610,22 +999,26 @@ const updates = new UpdateController({
 // registering the shortcuts and checking for updates a second time. (Dev runs skip the lock so
 // `npm run dev` still starts while the installed app is open.)
 if (app.isPackaged && !app.requestSingleInstanceLock()) app.exit(0);
-app.on('second-instance', () => {
+app.on('second-instance', (_event, argv) => {
+  if (!shouldShowMainWindowOnSecondInstance(argv)) return;
   if (!mainWindow || mainWindow.isDestroyed()) {
     if (app.isReady()) createMainWindow();
     return;
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  showMainWindow(true);
 });
 
 app.whenReady().then(() => {
   if (isDev) app.dock?.setIcon(appIconPath);
   warmDictationContext();
-  createMainWindow();
-  createHudWindow();
   createTray();
+  const startHidden = launchedHiddenAtLogin({
+    platform: process.platform,
+    argv: process.argv,
+    loginItem: process.platform === 'darwin' ? app.getLoginItemSettings() : undefined,
+  });
+  createMainWindow({ startHidden });
+  createHudWindow();
   if (app.isPackaged) void updates.check(true);
 
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
@@ -645,11 +1038,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:set-login-item', (event, enabled: boolean) => {
     if (!fromMainFrame(event) || typeof enabled !== 'boolean') return;
+    // Only installed builds can start independently of the development server.
+    if (!app.isPackaged) return;
     if (process.platform === 'linux') {
-      // Only installed builds can start independently of the development server.
-      if (app.isPackaged) setLinuxAutostart(app.getPath('appData'), enabled, [process.env.APPIMAGE || process.execPath]);
+      setLinuxAutostart(app.getPath('appData'), enabled, linuxAutostartCommand(process.env.APPIMAGE || process.execPath));
     } else {
-      app.setLoginItemSettings({ openAtLogin: enabled });
+      app.setLoginItemSettings(loginItemSettings(process.platform, enabled));
     }
   });
 
@@ -671,32 +1065,136 @@ app.whenReady().then(() => {
     syncShortcutSuspension();
   });
 
-  ipcMain.handle('clipboard:paste', async (event, text: string, keepOnClipboard?: boolean) => {
-    if (event.sender !== mainWindow?.webContents || typeof text !== 'string' || !text) return false;
+  async function pasteViaClipboard(
+    text: string, keepOnClipboard: boolean, html?: string, verifyTarget?: () => Promise<boolean>,
+  ): Promise<boolean> {
     // On Linux, the target check reads the accessibility tree, so take the clipboard snapshot meanwhile.
     const [target, previous] = await Promise.all([
       process.platform === 'linux' ? linuxPasteTarget() : undefined,
-      keepOnClipboard === true ? undefined : snapshotClipboard(),
+      keepOnClipboard && !verifyTarget ? undefined : saveClipboardBackup(),
     ]);
-    if (target === 'page') return false;
-    await clipboard.writeText(text);
+    if (target === 'blocked') {
+      if (previous) discardClipboardBackup(previous);
+      return false;
+    }
+    let sequence: number | undefined;
+    if (process.platform === 'win32' && nativeSelectionAvailable()) {
+      sequence = nativeWriteClipboardText(text, !keepOnClipboard)
+        || (await clipboard.writeText(text), clipboardSequence());
+    } else if (!html || !await writeX11RichClipboard(text, html)) {
+      await writeClipboardText(text);
+    }
+    let sent = false;
     try {
-      const sent = await pasteIntoFocusedField();
+      // Recheck the selection after clipboard setup, then make sure another application
+      // has not replaced the clipboard while the accessibility probe was running.
+      if (verifyTarget && (!await verifyTarget() || await clipboard.readText().catch(() => undefined) !== text)) {
+        return false;
+      }
+      sent = await pasteIntoFocusedField();
       return sent && target !== 'unconfirmed';
     } finally {
-      // The paste goes through the clipboard; put back what the user had there once the target has read it.
-      if (previous) setTimeout(() => {
-        void clipboard.readText()
-          .then((current) => current === text ? restoreClipboard(previous) : undefined)
-          .catch(console.warn);
-      }, 600);
+      if (previous && (!sent || !keepOnClipboard)) restoreAfterPaste(previous, text, sent ? 600 : 0, sequence);
+      else if (previous) discardClipboardBackup(previous);
     }
+  }
+
+  ipcMain.handle('selection:replace', async (
+    event, selection: SelectedText, text: string, keepOnClipboard?: boolean, allowCopy?: boolean,
+  ): Promise<RewritePasteResult> => {
+    if (event.sender !== mainWindow?.webContents || isMainWindowFocused()
+      || !selection || typeof text !== 'string' || !text) return 'not-sent';
+    if (isWayland) {
+      if (selection.truncated || selection.editable !== true || !selection.text || !selection.linuxTarget) return 'not-sent';
+      // The same focused field must still contain the selection when the probe edits it.
+      const inserted = await withWaylandTarget(() => insertWaylandText(text, selection), (ok) => ok);
+      if (inserted && keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
+      return inserted ? 'confirmed' : 'not-sent';
+    }
+    if (process.platform === 'darwin') {
+      const target = selection.macTarget;
+      if (!target || selection.truncated || selection.editable !== true) return 'not-sent';
+      const verifyTarget = async () => {
+        if (isMainWindowFocused()) return false;
+        const now = await captureSelection();
+        return !isMainWindowFocused() && now?.macTarget === target && now.text === selection.text
+          && now.editable === true && !now.truncated;
+      };
+      if (!await verifyTarget()) return 'not-sent';
+      const sent = await pasteViaClipboard(text, keepOnClipboard === true, undefined, verifyTarget);
+      return sent ? 'unverified' : 'not-sent';
+    }
+    if (process.platform === 'linux') {
+      const target = selection.linuxTarget;
+      if (!target || selection.truncated || selection.editable !== true) return 'not-sent';
+      const verifyTarget = async () => {
+        const now = await captureSelection();
+        return now?.text === selection.text && now.editable === true && !now.truncated
+          && now.linuxTarget?.every((part, i) => part === target[i]) === true;
+      };
+      if (!await verifyTarget()) return 'not-sent';
+      const sent = await pasteViaClipboard(text, keepOnClipboard === true, markdownToClipboardHtml(text)?.html, verifyTarget);
+      return sent ? 'unverified' : 'not-sent';
+    }
+    if (process.platform !== 'win32' || isOwnProcessWindow(foregroundWindow())) return 'not-sent';
+    return pasteWindowsRewrite(selection, text, keepOnClipboard === true, allowCopy === true);
+  });
+  ipcMain.handle('clipboard:paste', async (event, text: string, keepOnClipboard?: boolean) => {
+    if (event.sender !== mainWindow?.webContents || typeof text !== 'string' || !text) return false;
+    if (isWayland) {
+      const inserted = await withWaylandTarget(async () => {
+        if (!mainWindow || isMainWindowFocused()) return false;
+        return insertWaylandText(text);
+      }, (ok) => ok);
+      if (keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
+      return inserted;
+    }
+    return pasteViaClipboard(text, keepOnClipboard === true);
   });
   ipcMain.on('clipboard:prepare-paste', (event) => {
     if (event.sender === mainWindow?.webContents && process.platform === 'win32') prepareWindowsPaste();
   });
   ipcMain.handle('dictation:capture-context', (event) => {
-    if (event.sender === mainWindow?.webContents && !mainWindow.isFocused()) return captureDictationContext();
+    if (event.sender !== mainWindow?.webContents || isMainWindowFocused()) return;
+    if (win32Available() && isOwnProcessWindow(foregroundWindow())) return;
+    return withWaylandTarget(captureDictationContext);
+  });
+  // Text selected in another app, for Ask anything. Text selected in Yap Yap's own window is not read.
+  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean) => {
+    if (event.sender !== mainWindow?.webContents) return;
+    if (isMainWindowFocused()) {
+      selectionLog().info('capture skipped: mainWindow is focused');
+      return;
+    }
+    if (isWayland) return withWaylandTarget(() => captureSelection());
+    if (process.platform === 'linux' && allowCopy === true) {
+      // Read at every Ask, even when accessibility finds the selection, so it is never reused later.
+      const highlight = Promise.all([clipboard.selection?.readText(), linuxPrimaryStamp()])
+        .then(([text, stamp]) => freshHighlight({ text, stamp }), () => undefined);
+      return captureSelection(() => highlight);
+    }
+    if (!win32Available()) return captureSelection();
+    const windowId = foregroundWindow();
+    if (!windowId || windowId === '0') {
+      selectionLog().info('capture skipped: no foreground window');
+      return;
+    }
+    if (isOwnProcessWindow(windowId)) {
+      selectionLog().info('capture skipped: own process is foreground');
+      return;
+    }
+    return captureWindowsSelection(windowId, allowCopy === true);
+  });
+  // A website the user asked Ask anything to open. Only web addresses: see webUrl.
+  ipcMain.handle('ask:open-url', async (event, address: unknown) => {
+    const url = event.sender === mainWindow?.webContents ? webUrl(address) : undefined;
+    if (!url) return false;
+    try {
+      await shell.openExternal(url);
+      return true;
+    } catch {
+      return false;
+    }
   });
   ipcMain.handle('dictation:watch-corrections', (event, text: string) =>
     event.sender === mainWindow?.webContents && typeof text === 'string' && text.trim()
@@ -708,7 +1206,7 @@ app.whenReady().then(() => {
     return Promise.all(readOtherApps(app.getPath('appData')).map(async (data) => ({ ...data, icon: await installedAppIcon(data.app) })));
   });
   ipcMain.handle('clipboard:copy', async (event, text: string) => {
-    if (event.sender === mainWindow?.webContents) await clipboard.writeText(text);
+    if (event.sender === mainWindow?.webContents) await writeClipboardText(text);
   });
 
   ipcMain.on('hud:toggle', (event, payload: typeof hudPayload) => {
@@ -736,8 +1234,14 @@ app.whenReady().then(() => {
     hudLog().info(`HUD: ${reason}`);
     hudRefresher.request(reason);
   };
-  powerMonitor.on('resume', refreshHudOn('resume'));
-  powerMonitor.on('unlock-screen', refreshHudOn('unlock-screen'));
+  powerMonitor.on('resume', () => {
+    resetModifierShortcuts();
+    refreshHudOn('resume')();
+  });
+  powerMonitor.on('unlock-screen', () => {
+    resetModifierShortcuts();
+    refreshHudOn('unlock-screen')();
+  });
   screen.on('display-added', refreshHudOn('display-added'));
   screen.on('display-removed', refreshHudOn('display-removed'));
   screen.on('display-metrics-changed', (_event, _display, changed) => {
@@ -752,19 +1256,42 @@ app.whenReady().then(() => {
 
   ipcMain.on('hud:ignore-mouse', (event, ignore: boolean) => {
     if (event.sender !== hudWindow?.webContents || process.platform === 'linux') return;
-    hudWindow.setIgnoreMouseEvents(ignore === true, { forward: true });
+    applyHudIgnoreMouse(hudWindow, ignore === true);
+  });
+
+  ipcMain.on('hud:hit-rects', (event, rawRects: unknown) => {
+    if (event.sender !== hudWindow?.webContents || process.platform === 'linux') return;
+    const next: HudHitRect[] = [];
+    if (Array.isArray(rawRects)) {
+      for (const item of rawRects.slice(0, 8)) {
+        if (!item || typeof item !== 'object') continue;
+        const { left, top, right, bottom } = item as Record<string, unknown>;
+        if (typeof left === 'number' && typeof top === 'number'
+          && typeof right === 'number' && typeof bottom === 'number'
+          && Number.isFinite(left) && Number.isFinite(top)
+          && Number.isFinite(right) && Number.isFinite(bottom)
+          && right > left && bottom > top) {
+          next.push({ left, top, right, bottom });
+        }
+      }
+    }
+    hudHitRects = next;
+    if (hudHitRects.length > 0 && !hudEmpty) {
+      startHudMouseTracking();
+    } else {
+      stopHudMouseTracking();
+      applyHudIgnoreMouse(hudWindow, true);
+    }
   });
 
   ipcMain.on('hud:action', async (event, action: HudAction) => {
     if (event.sender !== hudWindow?.webContents) return;
     if (action.type === 'copy' && typeof action.text === 'string') {
-      await clipboard.writeText(action.text).catch(console.warn);
+      await writeClipboardText(action.text).catch(console.warn);
       return;
     }
     if (action.type === 'edit-targets') {
-      if (mainWindow?.isMinimized()) mainWindow.restore();
-      mainWindow?.show();
-      mainWindow?.focus();
+      showMainWindow(true);
     }
     mainWindow?.webContents.send('hud:action', action);
   });
@@ -939,6 +1466,8 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  stopHudMouseTracking();
+  clearHudTimer();
   stopDictationContext();
   globalShortcut.unregisterAll();
   stopModifierShortcuts();
@@ -955,10 +1484,10 @@ app.on('before-quit', (event) => {
 });
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
     createMainWindow();
   } else {
-    mainWindow?.show();
+    showMainWindow(true);
   }
 });
 

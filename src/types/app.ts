@@ -56,6 +56,14 @@ export interface HistoryItem {
   answer?: string;
   /** The Ask anything answer used a web search. */
   searchedWeb?: boolean;
+  /** Ask anything: the text the user selected and asked about, kept so a retry asks about it again. */
+  selectedText?: string;
+  /** The selected text was cut at the length Yap Yap reads. */
+  selectionTruncated?: boolean;
+  /** Ask anything: the answer was a rewrite of the selection, made to replace it. */
+  rewroteSelection?: boolean;
+  /** Ask anything: the website the user asked to open, opened instead of pasting an answer. */
+  openedUrl?: string;
   targetLanguage?: string;
   durationMs: number;
   wordCount: number;
@@ -177,6 +185,8 @@ export interface SettingsState {
    */
   sourceCategories: Record<string, string>;
   contextAwareness: boolean;
+  /** Ask anything reads the text selected in the app in front and answers about it. */
+  askAboutSelection: boolean;
   /** Watch fixes made right after a paste to learn style and dictionary words. */
   learnFromEdits: boolean;
   /** A style preset id for places with no style picked or learned, or '' to learn only. */

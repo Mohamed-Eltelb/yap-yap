@@ -1,11 +1,13 @@
 import { SelectMenu } from './SelectMenu';
 import { hasHistoryAudio, loadHistoryAudio } from '../services/storage';
 import { AnswerMarkdown } from './AnswerMarkdown';
+import { SelectionQuote } from './SelectionQuote';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Flag,
   HardDrive,
   Info,
@@ -650,15 +652,28 @@ export function HistoryView({
               <button type="button" aria-label="Copy question" onClick={() => onCopyText(question)} className="shrink-0 rounded-md p-1 hover:bg-[var(--bg-hover)]"><Copy size={14} /></button>
             </div>
           )}
+          {answerItem?.selectedText && <SelectionQuote text={answerItem.selectedText} className="mx-3 mb-1 ml-[2.1rem] text-sm" />}
           <section className="mt-2 min-h-[min(300px,45dvh)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-main)]">
             <header className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
               <Sparkles aria-hidden="true" className="size-4" />
               <h3 className="font-semibold">Answer</h3>
               {answerItem?.searchedWeb && <span className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)]"><Globe aria-hidden="true" className="size-3.5" />Searched the web</span>}
               <span className="flex-1" />
-              {answer && <button type="button" aria-label="Copy answer" onClick={() => onCopyText(answerAsPlainText(answer))} className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"><Copy size={14} /></button>}
+              {answer && <button type="button" aria-label={answerItem?.rewroteSelection ? 'Copy rewrite' : 'Copy answer'}
+                onClick={() => onCopyText(answerItem?.rewroteSelection ? answerItem.text : answerAsPlainText(answer))} className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"><Copy size={14} /></button>}
             </header>
             <AnswerMarkdown text={answer ?? undefined} className="px-4 py-3 text-sm leading-relaxed select-text" />
+            {answerItem?.openedUrl && (
+              <a
+                href={answerItem.openedUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="mx-4 mb-3 inline-flex max-w-[calc(100%-2rem)] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-sm hover:bg-[var(--bg-hover)]"
+              >
+                <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="truncate">Open again: {answerItem.openedUrl}</span>
+              </a>
+            )}
           </section>
         </div>
       </dialog>

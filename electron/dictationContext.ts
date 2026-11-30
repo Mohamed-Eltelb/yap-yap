@@ -1,7 +1,10 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { FocusedField } from './pasteCorrections';
 import { macProbe, parseMacContext, parseMacField } from './macContext';
-import { linuxContextProbe } from './linuxContext';
+import { linuxContextProbe, linuxPrimaryStampProbe } from './linuxContext';
+import { SELECTION_LIMIT } from './selectionLimit';
+import { readNativeSelection } from './nativeSelection';
+import { canReplaceCopiedSelection, hasCopyRewriteEvidence, type CopiedSelection } from './selectionCopy';
 
 export interface DictationContext {
   application: string;
@@ -10,6 +13,34 @@ export interface DictationContext {
   textBefore?: string;
   textAfter?: string;
 }
+
+type LinuxTarget = [busName: string, fieldPath: string, start: number, end: number];
+
+/** Text the user selected in another app. Never stored. */
+export interface SelectedText {
+  text: string;
+  /** The selection was longer than SELECTION_LIMIT and was cut there. */
+  truncated: boolean;
+  /** The selection sits in a field the user can type in, so it could be replaced. */
+  editable?: boolean;
+  /** AT-SPI field and selection range captured for a Linux rewrite. */
+  linuxTarget?: LinuxTarget;
+  /** macOS process, window, and field identity captured for a live rewrite. */
+  macTarget?: string;
+  /** Windows foreground window at capture, used to verify a live rewrite. */
+  windowId?: string;
+  /** Windows control that had focus when the selection was captured. */
+  focusedWindowId?: string;
+  /** UI Automation identity for fields that may share a native window handle. */
+  windowsFieldId?: string;
+  /** The native in-cell editor must still have focus before an Excel rewrite can paste. */
+  excelCellEditor?: string;
+  /** Windows foreground process name (without .exe). */
+  process?: string;
+  viaCopy?: boolean;
+}
+
+export { SELECTION_LIMIT };
 
 const windowsContext = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -121,13 +152,61 @@ function Get-FocusedField {
   }
   @{ field = ($element.GetRuntimeId() -join '.'); text = $range.GetText(6000) } | ConvertTo-Json -Compress
 }
+# The text the user selected, read through accessibility so the clipboard is never touched.
+# Read-only text counts too: a selection on a web page or in a PDF is often what is asked about.
+function Get-Selection {
+  $limit = ${SELECTION_LIMIT}
+  $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+  $root = [Windows.Automation.AutomationElement]::RootElement
+  # Browsers and Electron apps switch their accessibility on at the first query: until then they
+  # show an empty placeholder pane, or a page whose selection reads as empty. So a browser that
+  # shows no selection is asked again for about half a second. It runs while the user speaks.
+  for ($attempt = 0; $attempt -lt 7; $attempt++) {
+    if ($attempt) { Start-Sleep -Milliseconds 80 }
+    $element = [Windows.Automation.AutomationElement]::FocusedElement
+    if (!$element -or $element.Current.IsPassword) { return }
+    $web = $element.Current.FrameworkId -in @('Chrome', 'Gecko')
+    # A selection on a page belongs to the document, which may be an ancestor of what has focus.
+    $pattern = $null
+    $node = $element
+    for ($depth = 0; $node -and $depth -lt 12; $depth++) {
+      if ($node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) { break }
+      $pattern = $null
+      $node = $walker.GetParent($node)
+      if ($node -and [Windows.Automation.Automation]::Compare($node, $root)) { break }
+    }
+    $parts = @()
+    $length = 0
+    $editable = $true
+    if ($pattern) {
+      foreach ($range in @($pattern.GetSelection())) {
+        if (!$range -or $length -gt $limit) { continue }
+        $piece = $range.GetText($limit + 1 - $length)
+        if (!$piece) { continue }
+        $parts += $piece
+        $length += $piece.Length
+        $ro = $range.GetAttributeValue([Windows.Automation.TextPattern]::IsReadOnlyAttribute)
+        if ($ro -is [bool]) { if ($ro) { $editable = $false } }
+        elseif ($element.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) { $editable = $false }
+      }
+    }
+    if ($parts.Count -or !$web) { break }
+  }
+  # No selection that accessibility can see: name the app, so the copy fallback can decide.
+  if (!$parts.Count) {
+    try { return @{ process = (Get-Process -Id $element.Current.ProcessId).ProcessName } | ConvertTo-Json -Compress } catch { return }
+  }
+  @{ text = ($parts -join [Environment]::NewLine); editable = $editable } | ConvertTo-Json -Compress
+}
 # One request per input line: an id, then an optional command. Each answer repeats the id so
 # answers are matched to their requests.
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $id, $command = $line.Split(' ', 2)
   $json = $null
   try {
-    if ($command -eq 'field') { $json = @(Get-FocusedField)[-1] } else { $json = @(Get-DictationContext)[-1] }
+    if ($command -eq 'field') { $json = @(Get-FocusedField)[-1] }
+    elseif ($command -eq 'selection') { $json = @(Get-Selection)[-1] }
+    else { $json = @(Get-DictationContext)[-1] }
   } catch { }
   if (!$json) { $json = '{}' }
   [Console]::Out.WriteLine($id + ' ' + $json)
@@ -137,8 +216,18 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 // Starting PowerShell and loading UI Automation takes about a second, so one helper stays
 // warm for the life of the app and answers each request in a few milliseconds.
 let helper: ChildProcessWithoutNullStreams | undefined;
+let helperStartedAt = 0;
+let helperTimeouts = 0;
 const waiting = new Map<number, (line: string) => void>();
 let requestId = 0;
+
+function recycleWindowsHelper(child: ChildProcessWithoutNullStreams): void {
+  if (helper !== child) return;
+  helper = undefined;
+  helperStartedAt = 0;
+  helperTimeouts = 0;
+  try { child.kill(); } catch { /* already exited */ }
+}
 
 function windowsHelper(): ChildProcessWithoutNullStreams {
   if (helper) return helper;
@@ -149,6 +238,7 @@ function windowsHelper(): ChildProcessWithoutNullStreams {
   let buffered = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
+    helperTimeouts = 0;
     buffered += chunk;
     for (let end = buffered.indexOf('\n'); end >= 0; end = buffered.indexOf('\n')) {
       const [, id, json] = buffered.slice(0, end).match(/^(\d+) (.*)$/s) ?? [];
@@ -158,35 +248,56 @@ function windowsHelper(): ChildProcessWithoutNullStreams {
   });
   child.stderr.resume();
   const reset = () => {
-    if (helper === child) helper = undefined;
+    if (helper === child) {
+      helper = undefined;
+      helperStartedAt = 0;
+      helperTimeouts = 0;
+    }
     for (const done of [...waiting.values()]) done('');
   };
   child.on('exit', reset);
   child.on('error', reset);
   helper = child;
+  helperStartedAt = Date.now();
+  helperTimeouts = 0;
   return child;
 }
 
-function askWindowsHelper(command = ''): Promise<string> {
+function askWindowsHelper(command = '', timeoutMs = 1500): Promise<string> {
   return new Promise((resolve) => {
     const id = ++requestId;
+    const child = windowsHelper();
     const done = (line: string) => {
       clearTimeout(timer);
       waiting.delete(id);
       resolve(line);
     };
     // Context reading is skipped when it cannot finish quickly, so dictation is never held up.
-    const timer = setTimeout(() => done(''), 1500);
+    // If a warm helper hangs on a wedged UIA provider, recycle it so later calls recover.
+    const timer = setTimeout(() => {
+      helperTimeouts += 1;
+      if (Date.now() - helperStartedAt > 4000 || helperTimeouts >= 2) {
+        recycleWindowsHelper(child);
+      }
+      done('');
+    }, timeoutMs);
     waiting.set(id, done);
     try {
-      windowsHelper().stdin.write(`${id} ${command}\n`);
+      child.stdin.write(`${id} ${command}\n`);
     } catch {
+      recycleWindowsHelper(child);
       done('');
     }
   });
 }
 
+export const isWayland = process.platform === 'linux' && (process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY));
+
 async function linuxForegroundPid(): Promise<string | undefined> {
+  if (isWayland) {
+    const { pid } = await linuxProbe('0', 'pid');
+    return typeof pid === 'number' && pid > 0 && pid !== process.pid ? String(pid) : undefined;
+  }
   const pid = await runContextProbe('xdotool', ['getactivewindow', 'getwindowpid']);
   return /^\d+$/.test(pid) ? pid : undefined;
 }
@@ -195,8 +306,12 @@ const linuxProcessName = (pid: string) => runContextProbe('ps', ['-p', pid, '-o'
 
 // The probe treats a focused field as an address bar only in a browser. Other apps can
 // put ordinary text fields, such as a find bar, in a toolbar.
-async function linuxProbe(pid: string, mode: 'context' | 'field' | 'paste', browser = false): Promise<Record<string, unknown>> {
-  const output = await runContextProbe('/usr/bin/python3', ['-c', linuxContextProbe, pid, mode, browser ? 'browser' : 'app'], 65536);
+async function linuxProbe(pid: string, mode: 'context' | 'field' | 'paste' | 'selection' | 'pid' | 'insert' | 'replace', browser = false, input?: string): Promise<Record<string, unknown>> {
+  const args = ['-c', linuxContextProbe, pid, mode, browser ? 'browser' : 'app'];
+  const useInputMethod = isWayland && (mode === 'selection' || mode === 'insert' || mode === 'replace');
+  if (pid === '0') args.push(String(process.pid));
+  if (useInputMethod) args.push('wayland');
+  const output = await runContextProbe('/usr/bin/python3', args, 1 << 18, useInputMethod ? 5500 : 1500, input);
   try {
     return JSON.parse(output);
   } catch {
@@ -204,12 +319,38 @@ async function linuxProbe(pid: string, mode: 'context' | 'field' | 'paste', brow
   }
 }
 
+export async function linuxPrimaryStamp(): Promise<number | undefined> {
+  if (!process.env.DISPLAY || isWayland) return;
+  const stamp = await runContextProbe('/usr/bin/python3', ['-c', linuxPrimaryStampProbe], 8192, 500);
+  return stamp ? Number(stamp) : undefined;
+}
+
+// Selection and paste can each briefly switch input methods. Overlapping requests
+// are declined so a queued operation never reaches a different editor.
+let usingWaylandField = false;
+async function waylandField(mode: 'selection' | 'insert' | 'replace', text?: string): Promise<Record<string, unknown>> {
+  if (usingWaylandField) return {};
+  usingWaylandField = true;
+  try {
+    return await linuxProbe('0', mode, false, text);
+  } finally {
+    usingWaylandField = false;
+  }
+}
+
+export async function insertWaylandText(text: string, selection?: SelectedText): Promise<boolean> {
+  const result = selection === undefined
+    ? await waylandField('insert', text)
+    : await waylandField('replace', JSON.stringify({ text, selectedText: selection.text, target: selection.linuxTarget }));
+  return result.inserted === true;
+}
+
 const linuxBrowser = /^(chromium|chromium-browse|chrome|google-chrome|firefox|firefox-bin|firefox-esr|brave|msedge|vivaldi|opera)$/i;
 
 // Paste is still sent when it can't be confirmed, but the result card stays available
 // because a keypress alone does not prove the text arrived. That covers browsers that
 // expose no accessibility tree, and Wayland windows, which X11 tools cannot see.
-export async function linuxPasteTarget(): Promise<'field' | 'page' | 'unconfirmed' | undefined> {
+export async function linuxPasteTarget(): Promise<'field' | 'blocked' | 'unconfirmed' | undefined> {
   const pid = await linuxForegroundPid();
   if (!pid) return 'unconfirmed';
   const [probe, processName] = await Promise.all([
@@ -217,7 +358,7 @@ export async function linuxPasteTarget(): Promise<'field' | 'page' | 'unconfirme
     linuxProcessName(pid),
   ]);
   if (probe.editable === true) return 'field';
-  if (probe.editable === false) return 'page';
+  if (probe.editable === false) return 'blocked';
   if (linuxBrowser.test(processName)) return 'unconfirmed';
 }
 
@@ -244,16 +385,20 @@ export function warmDictationContext(): void {
 }
 
 export function stopDictationContext(): void {
-  helper?.kill();
-  helper = undefined;
+  if (helper) recycleWindowsHelper(helper);
 }
 
 // Context reading is skipped when it cannot finish quickly, so dictation is never held up.
-function runContextProbe(file: string, args: string[], maxBuffer = 8192): Promise<string> {
+function runContextProbe(file: string, args: string[], maxBuffer = 8192, timeout = 1500, input?: string): Promise<string> {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: 1500, windowsHide: true, maxBuffer }, (error, stdout) => {
+    const child = execFile(file, args, { timeout, windowsHide: true, maxBuffer }, (error, stdout) => {
       resolve(error ? '' : stdout.trim());
     });
+    if (input !== undefined) {
+      // The target may have closed before the probe read its input.
+      child.stdin?.on('error', () => resolve(''));
+      child.stdin?.end(input);
+    }
   });
 }
 
@@ -332,4 +477,113 @@ export async function captureDictationContext(): Promise<DictationContext | unde
     textBefore: typeof field.textBefore === 'string' ? field.textBefore : undefined,
     textAfter: typeof field.textAfter === 'string' ? field.textAfter : undefined,
   };
+}
+
+/** A selection from any probe's JSON. Whitespace alone is no selection; the text is otherwise kept exactly. */
+export function parseSelection(data: unknown): SelectedText | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const { text, editable } = data as Record<string, unknown>;
+  if (typeof text !== 'string' || !text.trim()) return undefined;
+  // An emoji is two UTF-16 units: a cut between them would leave half of one.
+  const cut = /[\uD800-\uDBFF]/.test(text.charAt(SELECTION_LIMIT - 1)) ? SELECTION_LIMIT - 1 : SELECTION_LIMIT;
+  return {
+    text: text.slice(0, cut),
+    truncated: text.length > SELECTION_LIMIT,
+    ...(typeof editable === 'boolean' ? { editable } : {}),
+  };
+}
+
+function parseJson(output: string): unknown {
+  try {
+    return JSON.parse(output);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The text selected in the app in front, read through accessibility (UI Automation, AX, AT-SPI).
+ * On Windows, an app that does not share its selection that way can be copied from instead: `copy`
+ * gets the app's process name and decides. Used by Ask anything, and meant for transforms as well.
+ * It runs while the user is speaking, so it may take longer than the caret context.
+ * A Windows rewrite uses the native read to check which targets can be rewritten through Copy.
+ */
+export async function captureSelection(
+  copy?: (
+    processName: string,
+    options?: { allowCtrlCFallback?: boolean; inTerminal?: boolean },
+  ) => Promise<string | CopiedSelection | undefined>,
+  forRewrite = false,
+  excelInCellEdit = false,
+  expectedWindowsFieldId?: string,
+): Promise<SelectedText | undefined> {
+  if (process.platform === 'win32') {
+    // yapyap-text.dll reads it inside Yap Yap; the PowerShell helper stands in when it can't load.
+    const native = await readNativeSelection(forRewrite ? 1200 : 4000, forRewrite);
+    if (forRewrite && !native) return;
+    if (native?.password) return undefined;
+    if (expectedWindowsFieldId && native?.fieldId !== expectedWindowsFieldId) return;
+    const canIdentifyField = !native?.requiresFieldId || !!native.fieldId;
+    const fieldIdentity = native?.fieldId ? { windowsFieldId: native.fieldId } : {};
+    const data = native
+      ? (native.text ? { text: native.text, editable: native.editable && canIdentifyField } : { process: native.process })
+      : parseJson(await askWindowsHelper('selection', 3000));
+    const found = parseSelection(data);
+    const processName = native?.process || (data as { process?: unknown } | undefined)?.process;
+    if (found) {
+      return { ...found, ...fieldIdentity, ...(typeof processName === 'string' && processName ? { process: processName } : {}) };
+    }
+    if (!copy || typeof processName !== 'string') return undefined;
+    const inTerminal = native?.inTerminal === true;
+    const canReplace = native
+      ? canReplaceCopiedSelection(processName, native.writableField, excelInCellEdit, inTerminal)
+      : false;
+    if (forRewrite && !canReplace) return;
+    const allowCtrlCFallback = native?.writableField === true && !inTerminal && !native.uiaOpaque;
+    const result = await copy(processName, { allowCtrlCFallback, inTerminal });
+    if (!result) return;
+
+    const evidence = hasCopyRewriteEvidence(
+      typeof result === 'string' ? 'unknown' : result.kind,
+      excelInCellEdit ? true : native?.writableField,
+    );
+    const editable = canReplace && evidence && canIdentifyField;
+    if (forRewrite && !editable) return;
+    const copied = parseSelection({ text: typeof result === 'string' ? result : result.text, editable });
+    return copied && {
+      ...copied,
+      ...fieldIdentity,
+      viaCopy: true,
+      ...(processName ? { process: processName } : {}),
+    };
+  }
+  if (process.platform === 'darwin') {
+    const data = parseJson(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('selection')], 1 << 20, 3000));
+    const found = parseSelection(data);
+    if (found?.editable) {
+      const target = (data as { macTarget?: unknown }).macTarget;
+      if (typeof target === 'string' && target) found.macTarget = target;
+      else found.editable = false;
+    }
+    return found;
+  }
+  if (process.platform !== 'linux') return;
+  const pid = isWayland ? '0' : await linuxForegroundPid() ?? '0';
+  const data = isWayland ? await waylandField('selection') : await linuxProbe(pid, 'selection');
+  const found = parseSelection(data);
+  if (found?.editable) {
+    const target = data.linuxTarget;
+    if (Array.isArray(target) && target.length === 4
+      && typeof target[0] === 'string' && typeof target[1] === 'string'
+      && Number.isSafeInteger(target[2]) && Number.isSafeInteger(target[3])) {
+      found.linuxTarget = [target[0], target[1], target[2], target[3]];
+    } else {
+      found.editable = false;
+    }
+  }
+  if (found || isWayland || !copy || (data as { password?: unknown } | undefined)?.password === true) return found;
+  // Apps that share nothing (Chromium and Electron apps without accessibility on): the last
+  // highlighted text. Where it came from is unknown, so it is never typed over.
+  const copied = await copy('');
+  return parseSelection({ text: typeof copied === 'object' ? copied.text : copied });
 }

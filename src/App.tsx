@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { pauseHoldCombo } from '../electron/shortcutBindings';
-import type { DictationContext } from '../electron/dictationContext';
+import type { DictationContext, SelectedText } from '../electron/dictationContext';
+import type { RewritePasteResult } from '../electron/rewriteVerification';
 import { DictionaryView, type ImportedWord } from './components/DictionaryView';
 import { SnippetsView } from './components/SnippetsView';
 import { Onboarding } from './components/Onboarding';
@@ -57,7 +58,7 @@ import {
 import { playInteractionSound } from './utils/sounds';
 import { deliverDictationResult } from './utils/dictationResult';
 import { answerAsPlainText } from './utils/answerText';
-import { createHudMouseGate } from './utils/hudMouseGate';
+import { createHudHitRectReporter } from './utils/hudMouseGate';
 
 function normalizeKey(e: KeyboardEvent): string {
   if (e.code === 'AltRight') return 'Right Alt';
@@ -90,6 +91,36 @@ function hideSplash() {
     splash.classList.add('hide');
     window.setTimeout(() => splash.remove(), 250);
   });
+}
+
+/** The History fields that keep what an Ask anything question was about. */
+function askSelection(mode: DictationMode, selection?: SelectedText): Pick<HistoryItem, 'selectedText' | 'selectionTruncated'> {
+  return mode === 'ask' && selection
+    ? { selectedText: selection.text, selectionTruncated: selection.truncated || undefined }
+    : { selectedText: undefined, selectionTruncated: undefined };
+}
+
+/**
+ * Pastes an Ask rewrite over the selection it was made from. The selection is read again first: if
+ * the user clicked elsewhere while speaking, a paste would land at the caret instead of replacing.
+ * An unsent paste leaves the rewrite on the answer card.
+ */
+async function replaceSelectedText(
+  selection: SelectedText,
+  text: string,
+  desktop: NonNullable<typeof window.yapyap>,
+  keepOnClipboard: boolean,
+): Promise<RewritePasteResult> {
+  try {
+    return await desktop.replaceSelection(selection, text, keepOnClipboard, true);
+  } catch {
+    return 'not-sent';
+  }
+}
+
+/** The selection a History item's question was about, so a retry asks about the same text. */
+function historySelection(item: HistoryItem): SelectedText | undefined {
+  return item.mode === 'ask' && item.selectedText ? { text: item.selectedText, truncated: item.selectionTruncated === true } : undefined;
 }
 
 export function App() {
@@ -150,6 +181,15 @@ export function App() {
     }, 3200);
   }, []);
 
+  // The main window owns notice timing and sends the resulting state to the floating HUD.
+  useEffect(() => {
+    if (isHudRoute || hud.status !== 'notice') return;
+    const timer = window.setTimeout(() => {
+      setHud((current) => current === hud ? { ...current, status: 'idle', noticeText: undefined } : current);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [hud, isHudRoute]);
+
   // Load persisted state on boot
   useEffect(() => {
     if (isHudRoute) return;
@@ -209,24 +249,85 @@ export function App() {
     }
   }, [appState.settings.appearance, hud.appearance, hydrated, isHudRoute]);
 
-  // The HUD window is larger than what it draws, so it only takes the mouse
-  // while the pointer is over the HUD itself.
+  // Report the exact clickable bounds of visible HUD elements to Electron so main-process
+  // cursor hit-testing toggles click-through reliably without relying on Windows WH_MOUSE_LL forwarding.
+  const hudStatusRef = useRef(hud.status);
+  hudStatusRef.current = hud.status;
+  const hudMeasureRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     if (!isHudRoute) return;
-    const gate = createHudMouseGate((ignore) => window.yapyap?.setHudIgnoreMouse?.(ignore));
-    const onMove = (event: MouseEvent) =>
-      gate.move(event.target instanceof Element && event.target.closest('.yy-hud') !== null);
-    const onLeave = () => gate.leave();
-    window.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseleave', onLeave);
-    // Each time the HUD shows again, Electron starts it letting the mouse through.
-    const unsubShown = window.yapyap?.onHudShown?.(gate.reset);
+    const reporter = createHudHitRectReporter((rects) => window.yapyap?.setHudHitRects?.(rects));
+    let rafId = 0;
+
+    const measure = () => {
+      if (hudStatusRef.current === 'idle') {
+        reporter.update([]);
+        return;
+      }
+      const nodes = document.querySelectorAll('.yy-hud, .yy-hud-targets');
+      const rects = Array.from(nodes).map((el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      });
+      reporter.update(rects);
+    };
+
+    const scheduleMeasure = () => {
+      measure();
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(measure);
+    };
+    hudMeasureRef.current = scheduleMeasure;
+
+    let observedHud: Element | null = null;
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(scheduleMeasure)
+      : undefined;
+
+    const syncObserved = () => {
+      if (!resizeObserver) return;
+      const el = document.querySelector('.yy-hud');
+      if (el !== observedHud) {
+        if (observedHud) resizeObserver.unobserve(observedHud);
+        observedHud = el;
+        if (el) resizeObserver.observe(el);
+      }
+    };
+
+    const root = document.getElementById('root') ?? document.body;
+    const mutationObserver = new MutationObserver(() => {
+      syncObserved();
+      scheduleMeasure();
+    });
+    mutationObserver.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-state', 'data-open'],
+    });
+    syncObserved();
+    scheduleMeasure();
+
+    window.addEventListener('resize', scheduleMeasure);
+    const unsubShown = window.yapyap?.onHudShown?.(() => {
+      reporter.reset();
+      syncObserved();
+      scheduleMeasure();
+    });
     return () => {
-      window.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseleave', onLeave);
+      hudMeasureRef.current = undefined;
+      cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      mutationObserver.disconnect();
+      window.removeEventListener('resize', scheduleMeasure);
       unsubShown?.();
+      reporter.update([]);
     };
   }, [isHudRoute]);
+
+  useEffect(() => {
+    if (isHudRoute) hudMeasureRef.current?.();
+  }, [isHudRoute, hud]);
 
   // Sync Electron global shortcuts + login item
   useEffect(() => {
@@ -434,6 +535,8 @@ export function App() {
       targetLanguage?: string,
       allowAutoPaste = true,
       destinationProbe?: Promise<DictationContext | undefined>,
+      /** Ask anything: the text selected when the shortcut was pressed. Read once, so a retry asks about the same text. */
+      selectionProbe?: Promise<SelectedText | undefined>,
     ) => {
       retryAudioRef.current = null;
       const autoPaste = mode !== 'ask' && allowAutoPaste && appState.settings.autoPaste;
@@ -460,7 +563,7 @@ export function App() {
       const run = ++processingRunRef.current;
       const dropped = () => run !== processingRunRef.current;
       // Kept so a dictation cancelled while it is processing can be brought back with Undo.
-      processingAudioRef.current = Promise.resolve([audioBlob, durationMs, mode, audioDataUrl, audioMimeType, existingItemId, targetLanguage, allowAutoPaste]);
+      processingAudioRef.current = Promise.resolve([audioBlob, durationMs, mode, audioDataUrl, audioMimeType, existingItemId, targetLanguage, allowAutoPaste, undefined, selectionProbe]);
 
       setHud({
         status: 'processing',
@@ -513,7 +616,12 @@ export function App() {
         // App and site always set the tone. Text near the caret stays on the device unless
         // context awareness is on.
         const destination = mode === 'dictate' || mode === 'translate' ? await destinationProbe : undefined;
+        const selection = mode === 'ask' ? await selectionProbe : undefined;
         if (dropped()) return;
+        // A rewrite replaces the selection only where it can be typed over, and only right after
+        // the question, while that selection is still there (never on a retry from History).
+        const canReplaceSelection = selection?.editable === true && !selection.truncated
+          && !existingItemId && allowAutoPaste && !!window.yapyap;
         const location = destination && { application: destination.application, domain: destination.domain };
         // Style learning covers dictation only.
         // A retry has no live destination, so it keeps the one the dictation went to.
@@ -526,6 +634,10 @@ export function App() {
         let finalText = rawText;
         let answer: string | undefined;
         let searchedWeb: boolean | undefined;
+        /** Ask anything: the answer is a rewrite of the selection, to paste in its place. */
+        let replaceSelection = false;
+        /** Ask anything: the website the user asked to open, opened instead of pasting. */
+        let openUrl: string | undefined;
         let learnStyle: (() => Promise<WritingSample | undefined>) | undefined;
         /** Learns from the casing and punctuation the user fixes in the pasted text. */
         let learnFromEdit: ((edited: string, pasted: string) => Promise<WritingSample | undefined>) | undefined;
@@ -624,6 +736,10 @@ export function App() {
                 // Snippet phrases must survive cleanup to expand. Their saved text is never sent.
                 // Spaced out ("my address 12"), so cleanup writes the words, not "address12".
                 keepPhrases: saidSnippets.map((snippet) => snippetTriggerKey(snippet.trigger)),
+                selection,
+                canReplaceSelection,
+                selectionUnreadable: mode === 'ask' && selectionProbe !== undefined && !selection,
+                canOpenWebsites: mode === 'ask',
                 // The Thinking pill says "Searching the web" from the moment the provider starts searching.
                 onWebSearch: () => {
                   if (!dropped()) setHud((current) => current.status === 'processing' ? { ...current, searchingWeb: true } : current);
@@ -634,6 +750,8 @@ export function App() {
             finalText = processed.finalText || rawText;
             answer = processed.answer;
             searchedWeb = processed.searchedWeb;
+            replaceSelection = processed.replaceSelection === true;
+            openUrl = processed.openUrl;
             if (mode !== 'dictate') {
               usedProviderId = llmProvider.id;
               usedModel = llmProvider.llmModel;
@@ -698,6 +816,9 @@ export function App() {
                     aiText: undefined,
                     answer,
                     searchedWeb,
+                    ...askSelection(mode, selection),
+                    rewroteSelection: replaceSelection || undefined,
+                    openedUrl: openUrl,
                     wordCount: words,
                     wpm,
                     providerId: usedProviderId,
@@ -723,6 +844,9 @@ export function App() {
             plainText,
             answer,
             searchedWeb,
+            ...askSelection(mode, selection),
+            rewroteSelection: replaceSelection || undefined,
+            openedUrl: openUrl,
             targetLanguage:
               mode === 'translate' ? targetLanguage ?? appState.settings.translationTargets[0] : undefined,
             durationMs,
@@ -786,14 +910,29 @@ export function App() {
         void learnStyle?.().then((sample) => sample && keepSample(sample));
 
         const desktop = window.yapyap;
+        // A website the user asked for opens in the browser; nothing is pasted or copied.
+        if (openUrl) {
+          if (dropped()) return;
+          const opened = desktop?.openAskUrl
+            ? await desktop.openAskUrl(openUrl)
+            : (window.open(openUrl, '_blank', 'noopener'), true);
+          if (!opened) throw new Error(`Yap Yap couldn't open ${openUrl}`);
+          playInteractionSound('stop', appState.settings.interactionSounds);
+          setHud({ status: 'idle', mode, levels: Array(20).fill(0.1) });
+          return;
+        }
         // A snippet at the start keeps its text exactly; fitting would lowercase its first letter.
         // An Ask answer is copied without the Markdown its card renders.
+        // A rewrite pastes as the model wrote it: the selection may itself be Markdown.
         const delivered = mode === 'dictate' && !startsWithSnippet
           ? fitToSurroundingText(finalText, destination?.textBefore, dictWords)
-          : mode === 'ask' ? answerAsPlainText(finalText) : finalText;
+          : mode === 'ask' && !replaceSelection ? answerAsPlainText(finalText) : finalText;
         if (dropped()) return;
         ownDeliveriesRef.current = [delivered, ...ownDeliveriesRef.current].slice(0, 30);
-        const pasted = await deliverDictationResult(
+        const rewriteTarget = replaceSelection ? selection : undefined;
+        const delivery = rewriteTarget && desktop
+          ? await replaceSelectedText(rewriteTarget, delivered, desktop, keepOnClipboard)
+          : await deliverDictationResult(
           mode,
           delivered,
           autoPaste && desktop ? (text) => desktop.pasteText(text, keepOnClipboard) : undefined,
@@ -804,6 +943,14 @@ export function App() {
             else await navigator.clipboard?.writeText(text);
           },
         );
+
+        const pasted = delivery === true || delivery === 'confirmed' || delivery === 'unverified';
+        if (dropped()) return;
+        if (!pasted && rewriteTarget && desktop && keepOnClipboard) {
+          // Keep the result card available even if the clipboard is busy.
+          await desktop.copyText(delivered).catch(() => undefined);
+          if (dropped()) return;
+        }
 
         // Words the user respells in the destination right after the paste join the dictionary.
         if (pasted && mode === 'dictate' && appState.settings.personalizationEnabled && appState.settings.learnFromEdits) {
@@ -841,13 +988,15 @@ export function App() {
           mode,
           levels: Array(20).fill(0.1),
           resultText: finalText,
+          rewritePaste: delivery === 'not-sent' ? delivery : undefined,
           questionText: mode === 'ask' ? rawText : undefined,
+          selectionText: mode === 'ask' ? selection?.text : undefined,
           searchedWeb,
         });
       } catch (err) {
         if (dropped()) return;
         retryAudioRef.current = [
-          audioBlob, durationMs, mode, audioDataUrl, audioMimeType, existingItemId, targetLanguage, allowAutoPaste,
+          audioBlob, durationMs, mode, audioDataUrl, audioMimeType, existingItemId, targetLanguage, allowAutoPaste, undefined, selectionProbe,
         ];
         playInteractionSound('error', appState.settings.interactionSounds);
         const message = err instanceof Error ? err.message : 'Transcription failed';
@@ -863,6 +1012,8 @@ export function App() {
   );
 
   const retryAudioRef = useRef<Parameters<typeof processAudioPipeline> | null>(null);
+  /** Ask anything: the selection read when the shortcut started this recording. */
+  const selectionProbeRef = useRef<Promise<SelectedText | undefined> | undefined>(undefined);
   /** The audio of the dictation now processing, for Undo after it is cancelled. */
   const processingAudioRef = useRef<Promise<Parameters<typeof processAudioPipeline> | null> | null>(null);
 
@@ -875,6 +1026,8 @@ export function App() {
     const allowAutoPaste = !openedTargetsDuringRecording.current || !document.hasFocus();
     const destinationProbe = currentMode === 'dictate' || currentMode === 'translate'
       ? window.yapyap?.captureDictationContext?.().catch(() => undefined) : undefined;
+    const selectionProbe = currentMode === 'ask' ? selectionProbeRef.current : undefined;
+    selectionProbeRef.current = undefined;
     setHud((current) => ({ ...current, status: 'processing', paused: undefined, pauseTip: undefined }));
     const run = processingRunRef.current;
     const stopping = session.stop();
@@ -886,7 +1039,7 @@ export function App() {
     const isEmpty = ({ blob, durationMs, heardSpeech }: Awaited<typeof stopping>) =>
       blob.size === 0 || durationMs < 500 || heardSpeech === false;
     processingAudioRef.current = stopping.then((audio): Parameters<typeof processAudioPipeline> | null => isEmpty(audio) ? null
-      : [audio.blob, audio.durationMs, currentMode, audio.dataUrl, audio.mimeType, undefined, selectedTarget, allowAutoPaste], () => null);
+      : [audio.blob, audio.durationMs, currentMode, audio.dataUrl, audio.mimeType, undefined, selectedTarget, allowAutoPaste, undefined, selectionProbe], () => null);
     try {
       const stopped = await stopping;
       const { blob, durationMs, dataUrl, mimeType } = stopped;
@@ -896,12 +1049,9 @@ export function App() {
         await new Promise((resolve) => setTimeout(resolve, 500));
         if (run !== processingRunRef.current) return;
         setHud({ status: 'notice', mode: currentMode, levels: Array(20).fill(0.1), noticeText: 'No speech detected' });
-        setTimeout(() => {
-          setHud((current) => current.status === 'notice' ? { status: 'idle', mode: 'dictate', levels: Array(20).fill(0.1) } : current);
-        }, 2000);
         return;
       }
-      await processAudioPipeline(blob, durationMs, currentMode, dataUrl, mimeType, undefined, selectedTarget, allowAutoPaste, destinationProbe);
+      await processAudioPipeline(blob, durationMs, currentMode, dataUrl, mimeType, undefined, selectedTarget, allowAutoPaste, destinationProbe, selectionProbe);
     } catch (err) {
       playInteractionSound('error', appState.settings.interactionSounds);
       setHud({
@@ -957,6 +1107,8 @@ export function App() {
     recorderRef.current = null;
     restoreAudioMute();
     const { mode, targetLanguage } = hudRef.current;
+    const selectionProbe = mode === 'ask' ? selectionProbeRef.current : undefined;
+    selectionProbeRef.current = undefined;
     // A recording cancelled within a second is a slip, not something worth keeping.
     if (!session || Date.now() - recordingSinceRef.current < 1000) {
       session?.cancel();
@@ -990,7 +1142,7 @@ export function App() {
           outcome: 'cancelled' as const,
         }, ...prev.history], prev.settings.historyRetention),
       }));
-      return [blob, durationMs, mode, dataUrl, mimeType, id, selectedTarget, allowAutoPaste] as Parameters<typeof processAudioPipeline>;
+      return [blob, durationMs, mode, dataUrl, mimeType, id, selectedTarget, allowAutoPaste, undefined, selectionProbe] as Parameters<typeof processAudioPipeline>;
     }).catch(() => null);
     setHud({ status: 'cancelled', mode, levels: Array(20).fill(0.1) });
     scheduleCancelBackstop();
@@ -1092,6 +1244,9 @@ export function App() {
       const start = Symbol();
       recorderStartRef.current = start;
       openedTargetsDuringRecording.current = false;
+      // Read now, while the other app still has the selection, and resolved while the user speaks.
+      selectionProbeRef.current = mode === 'ask' && appState.settings.askAboutSelection
+        ? window.yapyap?.captureSelection?.(true).catch(() => undefined) : undefined;
       try {
         playInteractionSound('start', appState.settings.interactionSounds);
         const desktop = window.yapyap;
@@ -1156,6 +1311,7 @@ export function App() {
     [
       appState.providers,
       appState.settings.activeSttProvider,
+      appState.settings.askAboutSelection,
       appState.settings.interactionSounds,
       appState.settings.microphoneId,
       appState.settings.muteWhenDictating,
@@ -1333,7 +1489,10 @@ export function App() {
           audioDataUrl,
           item.audioMimeType,
           item.id,
-          item.targetLanguage
+          item.targetLanguage,
+          undefined,
+          undefined,
+          item.selectedText ? Promise.resolve(historySelection(item)) : undefined,
         );
         return;
       } catch {
@@ -1374,6 +1533,7 @@ export function App() {
           // The category learned for this dictation stands in for its destination.
           destinationCategory: item.writingSample?.category,
           keepPhrases: saidSnippets.map((snippet) => snippetTriggerKey(snippet.trigger)),
+          selection: historySelection(item),
         }
       );
       const cleaned = processed.finalText || item.text;
