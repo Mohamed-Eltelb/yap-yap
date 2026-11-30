@@ -27,6 +27,27 @@ it('selects a newer Windows installer numerically and ignores same or older rele
   expect(fetcher).toHaveBeenCalledTimes(4);
 });
 
+it('attaches release notes from the GitHub release response when a body is present', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...release,
+    name: 'Release notes in the app',
+    body: '### Highlights\n- Shows what changed after updating.',
+    published_at: '2026-11-30T10:00:00Z',
+  })));
+  const update = await checkForUpdate('1.0.9', 'darwin', 'arm64');
+  expect(update).toMatchObject({
+    status: 'available',
+    version: '1.0.10',
+    releaseNotes: {
+      version: '1.0.10',
+      title: 'Release notes in the app',
+      body: '### Highlights\n- Shows what changed after updating.',
+      publishedAt: '2026-11-30T10:00:00Z',
+      url: 'https://yapyapapp.site/release-notes.html#v1.0.10',
+    },
+  });
+});
+
 it('saves a verified download and removes an incomplete or corrupt download', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'yapyap-update-test-'));
   try {

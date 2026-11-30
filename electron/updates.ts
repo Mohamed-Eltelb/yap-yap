@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { access, open, rename, rm } from 'node:fs/promises';
 import { extname, join } from 'node:path';
+import { extractReleaseNotes, type ReleaseNotes } from './releaseNotes';
 
 const repository = 'https://github.com/Mohamed-Eltelb/yap-yap';
 
@@ -8,7 +9,7 @@ export type Installer = { name: string; url: string; digest: string; size: numbe
 export type ReleaseCheck =
   | { status: 'no-release' }
   | { status: 'up-to-date'; version: string }
-  | { status: 'available'; version: string; installer?: Installer; url?: string };
+  | { status: 'available'; version: string; installer?: Installer; url?: string; releaseNotes?: ReleaseNotes };
 
 /**
  * Windows and AppImage builds update in place with electron-updater. macOS (unsigned, so it
@@ -26,6 +27,7 @@ export async function checkForUpdate(current: string, platform = process.platfor
   if (!response.ok) throw new Error('Release check failed');
   const release = await response.json() as {
     tag_name: string; draft: boolean; prerelease: boolean;
+    name?: string | null; body?: string | null; published_at?: string | null;
     assets: Array<{ name: string; digest?: string; size: number; state: string }>;
   };
   const match = /^v?(\d+\.\d+\.\d+)$/.exec(release.tag_name);
@@ -34,15 +36,30 @@ export async function checkForUpdate(current: string, platform = process.platfor
   const installed = current.split('.').map(Number);
   const difference = version.split('.').map((v, i) => Number(v) - installed[i]).find(n => n !== 0);
   if (!difference || difference < 0) return { status: 'up-to-date', version: current };
+  const releaseNotes = extractReleaseNotes(release, version) ?? undefined;
   const suffixes: Record<string, string> = { 'win32-x64': 'windows-x64.exe', 'darwin-arm64': 'macos-arm64.dmg', 'linux-x64': 'linux-x64.AppImage' };
   const suffix = suffixes[`${platform}-${arch}`];
   const name = `Yap-Yap-${version}-${suffix}`;
   const asset = release.assets.find(a => a.name === name && a.state === 'uploaded');
   if (!suffix || !asset?.digest || !/^sha256:[a-f0-9]{64}$/.test(asset.digest) || !(asset.size > 0)) {
-    return { status: 'available', version, url: repository + '/releases/latest' };
+    return {
+      status: 'available',
+      version,
+      url: repository + '/releases/latest',
+      ...(releaseNotes ? { releaseNotes } : {}),
+    };
   }
-  return { status: 'available', version, installer: { name, digest: asset.digest, size: asset.size,
-    url: `${repository}/releases/download/${release.tag_name}/${name}` } };
+  return {
+    status: 'available',
+    version,
+    installer: {
+      name,
+      digest: asset.digest,
+      size: asset.size,
+      url: `${repository}/releases/download/${release.tag_name}/${name}`,
+    },
+    ...(releaseNotes ? { releaseNotes } : {}),
+  };
 }
 
 async function availablePath(folder: string, name: string) {
