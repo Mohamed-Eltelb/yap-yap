@@ -754,7 +754,7 @@ async function copyWindowsSelection(
 }
 
 async function captureWindowsSelection(
-  window: string, allowCopy: boolean, original?: SelectedText,
+  window: string, allowCopy: boolean, original?: SelectedText, retryEditorCopy = false,
 ): Promise<SelectedText | undefined> {
   const excelEditor = nativeExcelCellEditor(window);
   const focus = nativeFocusedWindow(window);
@@ -769,7 +769,7 @@ async function captureWindowsSelection(
     ? (name: string, options?: { allowCtrlCFallback?: boolean; inTerminal?: boolean }) =>
         copyWindowsSelection(window, name, excelEditor, focus, options, original ? 500 : undefined)
     : undefined;
-  const selection = await captureSelection(copy, !!original, excelEditor !== 0n, original?.windowsFieldId);
+  const selection = await captureSelection(copy, !!original, excelEditor !== 0n, original?.windowsFieldId, retryEditorCopy);
   if (!selection) {
     selectionLog().info(`capture missed (native=${nativeSelectionAvailable()}, allowCopy=${allowCopy}, rewrite=${!!original}, focus=${focus !== 0n})`);
     return;
@@ -1160,7 +1160,7 @@ app.whenReady().then(() => {
     return withWaylandTarget(captureDictationContext);
   });
   // Text selected in another app, for Ask anything. Text selected in Yap Yap's own window is not read.
-  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean) => {
+  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean, retryEditorCopy?: boolean) => {
     if (event.sender !== mainWindow?.webContents) return;
     if (isMainWindowFocused()) {
       selectionLog().info('capture skipped: mainWindow is focused');
@@ -1183,7 +1183,7 @@ app.whenReady().then(() => {
       selectionLog().info('capture skipped: own process is foreground');
       return;
     }
-    return captureWindowsSelection(windowId, allowCopy === true);
+    return captureWindowsSelection(windowId, allowCopy === true, undefined, retryEditorCopy === true);
   });
   // A website the user asked Ask anything to open. Only web addresses: see webUrl.
   ipcMain.handle('ask:open-url', async (event, address: unknown) => {

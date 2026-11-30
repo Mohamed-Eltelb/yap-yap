@@ -1246,7 +1246,7 @@ export function App() {
       openedTargetsDuringRecording.current = false;
       // Read now, while the other app still has the selection, and resolved while the user speaks.
       selectionProbeRef.current = mode === 'ask' && appState.settings.askAboutSelection
-        ? window.yapyap?.captureSelection?.(true).catch(() => undefined) : undefined;
+        ? window.yapyap?.captureSelection?.(true, appState.settings.retryEditorCopy).catch(() => undefined) : undefined;
       try {
         playInteractionSound('start', appState.settings.interactionSounds);
         const desktop = window.yapyap;
@@ -1312,6 +1312,7 @@ export function App() {
       appState.providers,
       appState.settings.activeSttProvider,
       appState.settings.askAboutSelection,
+      appState.settings.retryEditorCopy,
       appState.settings.interactionSounds,
       appState.settings.microphoneId,
       appState.settings.muteWhenDictating,

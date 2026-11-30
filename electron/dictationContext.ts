@@ -516,6 +516,7 @@ export async function captureSelection(
   forRewrite = false,
   excelInCellEdit = false,
   expectedWindowsFieldId?: string,
+  retryEditorCopy = false,
 ): Promise<SelectedText | undefined> {
   if (process.platform === 'win32') {
     // yapyap-text.dll reads it inside Yap Yap; the PowerShell helper stands in when it can't load.
@@ -539,7 +540,9 @@ export async function captureSelection(
       ? canReplaceCopiedSelection(processName, native.writableField, excelInCellEdit, inTerminal)
       : false;
     if (forRewrite && !canReplace) return;
-    const allowCtrlCFallback = native?.writableField === true && !inTerminal && !native.uiaOpaque;
+    // A read-only preview can handle Copy even though it cannot accept a rewrite.
+    const knownField = native?.writableField !== undefined && !native.uiaOpaque;
+    const allowCtrlCFallback = !!native && !inTerminal && (knownField || (!forRewrite && retryEditorCopy));
     const result = await copy(processName, { allowCtrlCFallback, inTerminal });
     if (!result) return;
 
@@ -547,7 +550,8 @@ export async function captureSelection(
       typeof result === 'string' ? 'unknown' : result.kind,
       excelInCellEdit ? true : native?.writableField,
     );
-    const editable = canReplace && evidence && canIdentifyField;
+    const previewCopy = !knownField && typeof result !== 'string' && result.usedFallback;
+    const editable = canReplace && evidence && canIdentifyField && !previewCopy;
     if (forRewrite && !editable) return;
     const copied = parseSelection({ text: typeof result === 'string' ? result : result.text, editable });
     return copied && {

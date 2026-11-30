@@ -45,7 +45,7 @@ declare global {
       preparePaste: () => void;
       captureDictationContext: () => Promise<DictationContext | undefined>;
       /** The text selected in the app in front. With allowCopy, apps that don't share it are copied from. */
-      captureSelection?: (allowCopy?: boolean) => Promise<SelectedText | undefined>;
+      captureSelection?: (allowCopy?: boolean, retryEditorCopy?: boolean) => Promise<SelectedText | undefined>;
       /** Opens a website in the default browser; false when it is not a web address. */
       openAskUrl?: (url: string) => Promise<boolean>;
       /** Resolves with words the user respelled in the destination after a paste. */

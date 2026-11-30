@@ -39,11 +39,11 @@ const COPY_WITH_INSERT = pattern([...INSERT_TERMINALS, ...CODE_EDITORS]);
 
 export type CopyKeys = 'ctrl+c' | 'ctrl+insert' | 'ctrl+shift+c';
 export type CopiedTextKind = 'selection' | 'implicit-line' | 'object' | 'unknown';
-export interface CopiedSelection { text: string; kind: 'selection' | 'unknown' }
+export interface CopiedSelection { text: string; kind: 'selection' | 'unknown'; usedFallback?: true }
 
 export interface CopyPlan {
   keys: CopyKeys;
-  /** Optional second shortcut when UIA confirms focus is outside a terminal (e.g. IDE chat webview). */
+  /** Optional second shortcut for editor panes permitted by the Windows capture policy. */
   fallbackKeys?: CopyKeys;
 }
 
@@ -140,8 +140,9 @@ export async function copySelection(
   const before = deps.clipboardSequence();
   const restore = await deps.saveClipboard();
   let changed = await trySendAndWait(window, deps, plan.keys, plan.fallbackKeys ? 280 : 500, before);
-  if (!changed && plan.fallbackKeys) {
-    changed = await trySendAndWait(window, deps, plan.fallbackKeys, 350, before);
+  const fallback = !changed && plan.fallbackKeys;
+  if (fallback) {
+    changed = await trySendAndWait(window, deps, fallback, 350, before);
   }
   if (!changed) return undefined;
 
@@ -153,5 +154,5 @@ export async function copySelection(
   if (deps.clipboardSequence() !== copiedSequence) return undefined;
   await restore(text, copiedSequence);
   if (!text.trim() || kind === 'implicit-line' || kind === 'object') return undefined;
-  return { text, kind };
+  return { text, kind, ...(fallback ? { usedFallback: true } : {}) };
 }

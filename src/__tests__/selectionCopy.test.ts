@@ -154,7 +154,7 @@ describe('Copying the selection', () => {
       wait: async () => undefined,
     }, copyPlanFor('Code', false, true));
 
-    expect(result).toEqual({ text: 'From webview chat', kind: 'unknown' });
+    expect(result).toEqual({ text: 'From webview chat', kind: 'unknown', usedFallback: true });
     expect(sendCopy).toHaveBeenNthCalledWith(1, 'ctrl+insert', 1);
     expect(sendCopy).toHaveBeenNthCalledWith(2, 'ctrl+c', 1);
     expect(clip).toBe('old');

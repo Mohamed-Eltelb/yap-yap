@@ -806,6 +806,19 @@ export function SettingsModal({
                         onChange={(val) => onUpdateSettings({ askAboutSelection: val })}
                       />
                     </div>
+                    {settings.askAboutSelection && window.yapyap?.platform === 'win32' && (
+                      <div className="py-2.5 flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">Retry Copy in editor previews</div>
+                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                            Try Ctrl+C when Ctrl+Insert misses a highlight in editors such as Zed.
+                            In an embedded terminal Yap Yap cannot identify, Ctrl+C can interrupt a running command.
+                          </p>
+                        </div>
+                        <Toggle label="Retry Copy in editor previews" checked={settings.retryEditorCopy}
+                          onChange={(val) => onUpdateSettings({ retryEditorCopy: val })} />
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
