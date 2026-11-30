@@ -1,15 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronsUpDown, Copy, Globe, Mic, Pause, Play, Sparkles, X } from 'lucide-react';
+import { ArrowDownToLine, Check, ChevronsUpDown, Copy, Globe, Mic, Pause, Play, RotateCw, Sparkles, X } from 'lucide-react';
 import type { AppearanceMode, DictationMode } from '../types/app';
+import type { HudUpdateBanner } from '../services/hudUpdate';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { answerAsPlainText } from '../utils/answerText';
 import { YapLogo } from './YapLogo';
 import { SelectionQuote } from './SelectionQuote';
 
 export interface HudState {
-  status: 'idle' | 'armed' | 'recording' | 'processing' | 'cancelled' | 'notice' | 'result' | 'error';
+  status: 'idle' | 'armed' | 'recording' | 'processing' | 'cancelled' | 'notice' | 'result' | 'error' | 'update';
   mode: DictationMode;
   levels: number[];
+  /** Shown when status is `update`. */
+  update?: HudUpdateBanner;
   resultText?: string;
   /** Windows rewrite whose paste could not be sent. */
   rewritePaste?: 'not-sent';
@@ -50,6 +53,10 @@ interface Props {
   onEditTargets: () => void;
   onCopyResult: (text: string) => void;
   onDismissResult: () => void;
+  onUpdateDownload?: () => void;
+  onUpdateInstall?: () => void;
+  onUpdateLater?: () => void;
+  onUpdateHide?: () => void;
   /** Keeps the translation target menu open, for a still preview of the HUD. */
   targetsOpen?: boolean;
 }
@@ -195,6 +202,10 @@ export function DictationHud({
   onEditTargets,
   onCopyResult,
   onDismissResult,
+  onUpdateDownload,
+  onUpdateInstall,
+  onUpdateLater,
+  onUpdateHide,
   targetsOpen = false,
 }: Props) {
   const [hoveredTargets, setShowTargets] = useState(false);
@@ -379,6 +390,73 @@ export function DictationHud({
           </button>
         </div>
       )}
+      {hud.status === 'update' && hud.update && (() => {
+        const update = hud.update;
+        if (update.status === 'available') {
+          return (
+            <div
+              className="yy-hud-update yy-hud-update-timed"
+              role="status"
+              onAnimationEnd={(event) => {
+                if (event.animationName === 'yy-hud-notice-out') onUpdateHide?.();
+              }}
+            >
+              <span>Yap Yap v{update.version} available</span>
+              <button type="button" className="yy-hud-update-primary" onClick={onUpdateDownload}>
+                <ArrowDownToLine size={13} aria-hidden="true" />
+                {update.method === 'page' ? 'View release' : 'Download'}
+              </button>
+              <button type="button" className="yy-hud-update-secondary" onClick={onUpdateLater}>
+                Later
+              </button>
+            </div>
+          );
+        }
+        if (update.status === 'downloading') {
+          return (
+            <div className="yy-hud-update yy-hud-update-downloading" role="status">
+              <span className="yy-hud-update-bar" style={{ width: `${update.percent}%` }} aria-hidden="true" />
+              <span>
+                Downloading v{update.version} · <span className="tabular-nums">{update.percent}%</span>
+              </span>
+              <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          );
+        }
+        if (update.status === 'ready') {
+          return (
+            <div className="yy-hud-update" role="status">
+              <span>{update.method === 'install' ? `v${update.version} ready to install` : `v${update.version} downloaded`}</span>
+              <button type="button" className="yy-hud-update-primary" onClick={onUpdateInstall}>
+                {update.method === 'install' ? (
+                  <>
+                    <RotateCw size={13} aria-hidden="true" />
+                    Restart
+                  </>
+                ) : (
+                  'Show installer'
+                )}
+              </button>
+              <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          );
+        }
+        return (
+          <div className="yy-hud-update" role="alert">
+            <span>Update download failed</span>
+            <button type="button" className="yy-hud-update-primary" onClick={onUpdateDownload}>
+              Try again
+            </button>
+            <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        );
+      })()}
       {hud.status === 'result' && hud.mode === 'ask' && (
         <section className="yy-hud-answer" aria-label="Ask anything result">
           <header className="yy-hud-answer-brand">

@@ -18,6 +18,8 @@ import type { OtherAppData } from '../electron/otherApps';
 import { applyImport, undoImport, type ImportPlan, type ImportReceipt, type ImportSelection } from './services/otherAppImport';
 import { ShareModal } from './components/ShareModal';
 import { Sidebar } from './components/Sidebar';
+import { useAppUpdate } from './components/UpdateCard';
+import { hudUpdateKey, resolveEffectiveHud, resolveHudUpdateBanner } from './services/hudUpdate';
 import { getPreferredLanguageVariants } from './data/languages';
 import { DEFAULT_SETTINGS } from './data/seedData';
 import { PROVIDER_CATALOG, PROVIDER_ORDER, createDefaultProviders, isProviderConfigured } from './services/providers/catalog';
@@ -178,6 +180,36 @@ export function App() {
   const isHudRoute =
     typeof window !== 'undefined' && window.location.hash === '#/hud';
   const useFloatingHud = Boolean(window.yapyap?.isElectron && appState.settings.floatingHud);
+
+  const updateState = useAppUpdate(!isHudRoute);
+  const [hudTrackingDownload, setHudTrackingDownload] = useState(false);
+  const [dismissedHudUpdateKey, setDismissedHudUpdateKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (updateState.status === 'idle' || updateState.status === 'up-to-date' || updateState.status === 'no-release') {
+      setHudTrackingDownload(false);
+      setDismissedHudUpdateKey(null);
+    }
+  }, [updateState.status]);
+
+  const hudUpdateBanner = useMemo(
+    () => resolveHudUpdateBanner({
+      updateState,
+      hudTrackingDownload,
+      dismissedKey: dismissedHudUpdateKey,
+      setupOpen,
+      floatingHud: useFloatingHud,
+    }),
+    [updateState, hudTrackingDownload, dismissedHudUpdateKey, setupOpen, useFloatingHud],
+  );
+  const effectiveHud = useMemo(
+    () => resolveEffectiveHud(hud, hudUpdateBanner),
+    [hud, hudUpdateBanner],
+  );
+  const updateStateRef = useRef(updateState);
+  updateStateRef.current = updateState;
+  const hudUpdateBannerRef = useRef(hudUpdateBanner);
+  hudUpdateBannerRef.current = hudUpdateBanner;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -410,14 +442,14 @@ export function App() {
   // Forward HUD state from main window to external Electron HUD overlay
   useEffect(() => {
     if (isHudRoute) return;
-    const mirroredBySetup = setupOpen && setupTrying && SETUP_MIRRORED_STATUSES.has(hud.status);
-    const visible = hud.status !== 'idle' && useFloatingHud && !mirroredBySetup;
+    const mirroredBySetup = setupOpen && setupTrying && SETUP_MIRRORED_STATUSES.has(effectiveHud.status);
+    const visible = effectiveHud.status !== 'idle' && useFloatingHud && !mirroredBySetup;
     window.yapyap?.toggleHud?.(visible, {
-      ...hud,
+      ...effectiveHud,
       targets: appState.settings.translationTargets,
       appearance: appState.settings.appearance,
     });
-  }, [hud, isHudRoute, useFloatingHud, setupOpen, setupTrying, appState.settings.translationTargets, appState.settings.appearance]);
+  }, [effectiveHud, isHudRoute, useFloatingHud, setupOpen, setupTrying, appState.settings.translationTargets, appState.settings.appearance]);
 
   /** Forgets the learned style for some categories, or all, and returns what it removed. */
   const forgetLearnedStyle = useCallback((categories?: string[]): ForgottenStyles => {
@@ -1445,6 +1477,25 @@ export function App() {
       else if (action.type === 'retry') retryHud();
       else if (action.type === 'select-target') selectHudTarget(action.target);
       else if (action.type === 'edit-targets') editHudTargets();
+      else if (action.type === 'update-download') {
+        const current = updateStateRef.current;
+        if (current.status === 'available' && current.method === 'page') {
+          setDismissedHudUpdateKey(`available:${current.version}`);
+          void window.yapyap?.updates?.download();
+        } else {
+          setHudTrackingDownload(true);
+          setDismissedHudUpdateKey(null);
+          void window.yapyap?.updates?.download();
+        }
+      } else if (action.type === 'update-install') {
+        void window.yapyap?.updates?.install();
+      } else if (action.type === 'update-later') {
+        void window.yapyap?.updates?.dismiss();
+      } else if (action.type === 'update-hide') {
+        if (hudUpdateBannerRef.current) {
+          setDismissedHudUpdateKey(hudUpdateKey(hudUpdateBannerRef.current));
+        }
+      }
     });
     return () => {
       unsubTrigger?.();
@@ -1886,6 +1937,10 @@ export function App() {
         onRetry={() => window.yapyap?.sendHudAction?.({ type: 'retry' })}
         onCopyResult={(t) => window.yapyap?.sendHudAction?.({ type: 'copy', text: t })}
         onDismissResult={() => window.yapyap?.sendHudAction?.({ type: 'dismiss' })}
+        onUpdateDownload={() => window.yapyap?.sendHudAction?.({ type: 'update-download' })}
+        onUpdateInstall={() => window.yapyap?.sendHudAction?.({ type: 'update-install' })}
+        onUpdateLater={() => window.yapyap?.sendHudAction?.({ type: 'update-later' })}
+        onUpdateHide={() => window.yapyap?.sendHudAction?.({ type: 'update-hide' })}
       />
     );
   }

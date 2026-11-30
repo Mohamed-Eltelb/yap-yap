@@ -2143,6 +2143,95 @@ html.dark .yy-personalization-options > div {
     yy-hud-notice-out 0.25s ease-in 5s forwards;
 }
 
+.yy-hud-update {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  overflow: hidden;
+  padding: 0 6px 0 14px;
+  border: 1px solid #ffffff4a;
+  border-radius: 999px;
+  background: #060707;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  animation: yy-hud-rise 0.2s cubic-bezier(0.05, 0.6, 0.4, 0.95);
+}
+
+.yy-hud-update > :not(.yy-hud-update-bar) {
+  position: relative;
+  z-index: 1;
+}
+
+.yy-hud-update.yy-hud-update-timed {
+  animation:
+    yy-hud-rise 0.2s cubic-bezier(0.05, 0.6, 0.4, 0.95),
+    yy-hud-notice-out 0.25s ease-in 15s forwards;
+}
+
+.yy-hud-update.yy-hud-update-timed:hover,
+.yy-hud-update.yy-hud-update-timed:focus-within {
+  animation-play-state: running, paused;
+}
+
+.yy-hud-update-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #ffffff1a;
+  pointer-events: none;
+  transition: width 0.25s ease;
+}
+
+.yy-hud-update-primary,
+.yy-hud-update-secondary,
+.yy-hud-update-close {
+  cursor: pointer;
+}
+
+.yy-hud-update-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: #fff;
+  color: #17191a;
+  font-weight: 650;
+}
+
+.yy-hud-update-primary:hover {
+  filter: brightness(0.88);
+}
+
+.yy-hud-update-secondary {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ffffff20;
+  color: #fff;
+  font-weight: 600;
+}
+
+.yy-hud-update-secondary:hover {
+  background: #ffffff38;
+}
+
+.yy-hud-update-close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: #ffffffb3;
+}
+
+.yy-hud-update-close:hover {
+  background: #ffffff24;
+  color: #fff;
+}
+
 .yy-hud-countdown button {
   position: relative;
 }
@@ -2261,6 +2350,19 @@ html.dark .yy-personalization-options > div {
   /* Here the countdown is the only animation, so hovering simply holds it. */
   .yy-hud-cancelled.yy-hud-countdown:hover,
   .yy-hud-cancelled.yy-hud-countdown:focus-within {
+    animation-play-state: paused;
+  }
+
+  .yy-hud-update {
+    animation: none;
+  }
+
+  .yy-hud-update.yy-hud-update-timed {
+    animation: yy-hud-notice-out 0.01s linear 15s forwards;
+  }
+
+  .yy-hud-update.yy-hud-update-timed:hover,
+  .yy-hud-update.yy-hud-update-timed:focus-within {
     animation-play-state: paused;
   }
 

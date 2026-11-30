@@ -3,9 +3,10 @@ import { ArrowDownToLine, RotateCw, X } from 'lucide-react';
 import type { UpdateState } from '../../electron/updateController';
 
 /** The desktop update state, kept current from the main process. Idle in the browser preview. */
-export function useAppUpdate(): UpdateState {
+export function useAppUpdate(enabled = true): UpdateState {
   const [state, setState] = useState<UpdateState>({ status: 'idle' });
   useEffect(() => {
+    if (!enabled) return;
     const updates = window.yapyap?.updates;
     if (!updates) return;
     let active = true;
@@ -22,7 +23,7 @@ export function useAppUpdate(): UpdateState {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [enabled]);
   return state;
 }
 
