@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type AnimationEvent } from 'react';
 import { ArrowDownToLine, Check, ChevronsUpDown, Copy, Globe, Mic, Pause, Play, RotateCw, Sparkles, X } from 'lucide-react';
 import type { AppearanceMode, DictationMode } from '../types/app';
-import type { HudUpdateBanner } from '../services/hudUpdate';
+import { hudUpdateKey, type HudUpdateBanner } from '../services/hudUpdate';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { answerAsPlainText } from '../utils/answerText';
 import { YapLogo } from './YapLogo';
@@ -392,14 +392,17 @@ export function DictationHud({
       )}
       {hud.status === 'update' && hud.update && (() => {
         const update = hud.update;
+        const key = hudUpdateKey(update);
+        const hideAfterFade = (event: AnimationEvent<HTMLDivElement>) => {
+          if (event.target === event.currentTarget && event.animationName === 'yy-hud-notice-out') onUpdateHide?.();
+        };
         if (update.status === 'available') {
           return (
             <div
+              key={key}
               className="yy-hud-update yy-hud-update-timed"
               role="status"
-              onAnimationEnd={(event) => {
-                if (event.animationName === 'yy-hud-notice-out') onUpdateHide?.();
-              }}
+              onAnimationEnd={hideAfterFade}
             >
               <span>Yap Yap v{update.version} available</span>
               <button type="button" className="yy-hud-update-primary" onClick={onUpdateDownload}>
@@ -414,7 +417,7 @@ export function DictationHud({
         }
         if (update.status === 'downloading') {
           return (
-            <div className="yy-hud-update yy-hud-update-downloading" role="status">
+            <div key={key} className="yy-hud-update yy-hud-update-downloading" role="status">
               <span className="yy-hud-update-bar" style={{ width: `${update.percent}%` }} aria-hidden="true" />
               <span>
                 Downloading v{update.version} · <span className="tabular-nums">{update.percent}%</span>
@@ -427,7 +430,7 @@ export function DictationHud({
         }
         if (update.status === 'ready') {
           return (
-            <div className="yy-hud-update" role="status">
+            <div key={key} className="yy-hud-update yy-hud-update-timed" role="status" onAnimationEnd={hideAfterFade}>
               <span>{update.method === 'install' ? `v${update.version} ready to install` : `v${update.version} downloaded`}</span>
               <button type="button" className="yy-hud-update-primary" onClick={onUpdateInstall}>
                 {update.method === 'install' ? (
@@ -446,7 +449,7 @@ export function DictationHud({
           );
         }
         return (
-          <div className="yy-hud-update" role="alert">
+          <div key={key} className="yy-hud-update yy-hud-update-timed" role="alert" onAnimationEnd={hideAfterFade}>
             <span>Update download failed</span>
             <button type="button" className="yy-hud-update-primary" onClick={onUpdateDownload}>
               Try again

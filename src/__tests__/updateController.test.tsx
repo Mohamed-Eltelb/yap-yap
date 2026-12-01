@@ -47,6 +47,27 @@ describe('UpdateController', () => {
     expect(updates.state).toEqual({ status: 'idle' });
   });
 
+  it('keeps a download active when saving a concurrent Later action finishes', async () => {
+    let finishSkip!: () => void;
+    let finishDownload!: () => void;
+    const { updates, deps } = controller({
+      writeSkipped: () => new Promise<void>(resolve => { finishSkip = resolve; }),
+      downloadInPlace: () => new Promise<void>(resolve => { finishDownload = resolve; }),
+    });
+    await updates.check(true);
+    const dismissing = updates.dismiss();
+    const downloading = updates.download();
+    finishSkip();
+    await dismissing;
+
+    expect(updates.state).toEqual({ status: 'downloading', version: '1.0.2', percent: 0 });
+    await updates.check();
+    expect(deps.checkInPlace).toHaveBeenCalledOnce();
+    finishDownload();
+    await downloading;
+    expect(updates.state).toEqual({ status: 'ready', version: '1.0.2', method: 'install' });
+  });
+
   it('tags startup-discovered updates with fromStartup, while keeping manual checks untagged', async () => {
     const { updates } = controller();
     expect(await updates.check(true)).toEqual({

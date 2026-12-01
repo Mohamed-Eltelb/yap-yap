@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 
 const REPOSITORY_API = 'https://api.github.com/repos/Mohamed-Eltelb/yap-yap';
 const WEBSITE_RELEASE_NOTES = 'https://yapyapapp.site/release-notes.html';
@@ -82,9 +83,11 @@ export async function fetchReleaseNotes(version: string): Promise<ReleaseNotes |
   }
 }
 
-/** Reads cached release notes only if they match `version` and have valid content. */
-export async function readCachedReleaseNotes(cachePath: string, version: string): Promise<ReleaseNotes | null> {
-  if (!VERSION_RE.test(version)) return null;
+function versionedCachePath(cachePath: string, version: string): string {
+  return join(dirname(cachePath), `${basename(cachePath, '.json')}-${version}.json`);
+}
+
+async function readCacheFile(cachePath: string, version: string): Promise<ReleaseNotes | null> {
   try {
     const raw = await readFile(cachePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ReleaseNotes> | null;
@@ -108,12 +111,25 @@ export async function readCachedReleaseNotes(cachePath: string, version: string)
   }
 }
 
-/** Atomically persists release notes to `cachePath`. */
+/** Reads cached notes for this version, falling back to the original single-file cache. */
+export async function readCachedReleaseNotes(cachePath: string, version: string): Promise<ReleaseNotes | null> {
+  if (!VERSION_RE.test(version)) return null;
+  return await readCacheFile(versionedCachePath(cachePath, version), version) ?? readCacheFile(cachePath, version);
+}
+
+/** Atomically persists one version without replacing notes for other versions. */
 export async function writeCachedReleaseNotes(cachePath: string, notes: ReleaseNotes): Promise<void> {
+  if (!VERSION_RE.test(notes.version)) return;
   await mkdir(dirname(cachePath), { recursive: true });
-  const tmpPath = `${cachePath}.tmp`;
-  await writeFile(tmpPath, JSON.stringify(notes, null, 2), 'utf8');
-  await rename(tmpPath, cachePath);
+  const destination = versionedCachePath(cachePath, notes.version);
+  const tmpPath = `${destination}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmpPath, JSON.stringify(notes, null, 2), 'utf8');
+    await rename(tmpPath, destination);
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Returns cached notes for `version` when present, otherwise fetches and caches them. */

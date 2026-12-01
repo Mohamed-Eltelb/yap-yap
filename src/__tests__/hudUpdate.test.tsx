@@ -233,4 +233,22 @@ describe('DictationHud update prompts', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Hide update notification' }));
     expect(onUpdateHide).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { status: 'ready', version: '1.3.0', method: 'install' },
+    { status: 'error', version: '1.3.0', message: 'Network error' },
+  ] as const)('auto-hides the $status notification without taking its primary action', (update) => {
+    const onUpdateHide = vi.fn();
+    const onUpdateInstall = vi.fn();
+    const onUpdateDownload = vi.fn();
+    const { container } = renderUpdateHud(update, { onUpdateHide, onUpdateInstall, onUpdateDownload });
+    const pill = container.querySelector('.yy-hud-update-timed')!;
+    expect(pill).not.toBeNull();
+    act(() => {
+      pill.dispatchEvent(Object.assign(new Event('webkitAnimationEnd', { bubbles: true }), { animationName: 'yy-hud-notice-out' }));
+    });
+    expect(onUpdateHide).toHaveBeenCalledOnce();
+    expect(onUpdateInstall).not.toHaveBeenCalled();
+    expect(onUpdateDownload).not.toHaveBeenCalled();
+  });
 });

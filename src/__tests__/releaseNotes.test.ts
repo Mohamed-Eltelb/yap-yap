@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,9 @@ import {
   fetchReleaseNotes,
   getReleaseNotes,
   normalizeReleaseTitle,
+  readCachedReleaseNotes,
   websiteReleaseNotesUrl,
+  writeCachedReleaseNotes,
 } from '../../electron/releaseNotes';
 
 afterEach(() => {
@@ -108,13 +110,42 @@ describe('releaseNotes', () => {
       });
       expect(fetcher).toHaveBeenCalledTimes(1);
 
-      const stored = JSON.parse(await readFile(cachePath, 'utf8'));
-      expect(stored.version).toBe('1.3.0');
+      expect(await readCachedReleaseNotes(cachePath, '1.3.0')).toEqual(first);
 
       // Second read hits cache without another network call.
       const second = await getReleaseNotes('1.3.0', cachePath);
       expect(second).toEqual(first);
       expect(fetcher).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the installed and prefetched versions readable after overlapping writes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'yapyap-release-notes-'));
+    const cachePath = join(dir, 'release-notes-cache.json');
+    const installed = { version: '1.2.0', body: 'Installed release', url: websiteReleaseNotesUrl('1.2.0') };
+    const upcoming = { version: '1.3.0', body: 'Upcoming release', url: websiteReleaseNotesUrl('1.3.0') };
+    try {
+      await Promise.all([
+        writeCachedReleaseNotes(cachePath, installed),
+        writeCachedReleaseNotes(cachePath, upcoming),
+        writeCachedReleaseNotes(cachePath, upcoming),
+      ]);
+      expect(await readCachedReleaseNotes(cachePath, installed.version)).toEqual(installed);
+      expect(await readCachedReleaseNotes(cachePath, upcoming.version)).toEqual(upcoming);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('can still read notes from the original single-file cache', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'yapyap-release-notes-'));
+    const cachePath = join(dir, 'release-notes-cache.json');
+    const notes = { version: '1.3.0', body: 'Previously cached', url: websiteReleaseNotesUrl('1.3.0') };
+    try {
+      await writeFile(cachePath, JSON.stringify(notes), 'utf8');
+      expect(await readCachedReleaseNotes(cachePath, notes.version)).toEqual(notes);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

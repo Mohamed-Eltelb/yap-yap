@@ -995,7 +995,9 @@ const updates = new UpdateController({
     const result = await checkForUpdate(app.getVersion());
     if (result.status === 'available' && result.releaseNotes) {
       prefetchedReleaseNotes.add(result.version);
-      void writeCachedReleaseNotes(releaseNotesCachePath(), result.releaseNotes).catch(() => undefined);
+      void writeCachedReleaseNotes(releaseNotesCachePath(), result.releaseNotes).catch(() => {
+        prefetchedReleaseNotes.delete(result.version);
+      });
     }
     return result;
   },

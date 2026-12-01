@@ -1492,8 +1492,8 @@ export function App() {
       } else if (action.type === 'update-later') {
         void window.yapyap?.updates?.dismiss();
       } else if (action.type === 'update-hide') {
-        if (hudUpdateBannerRef.current) {
-          setDismissedHudUpdateKey(hudUpdateKey(hudUpdateBannerRef.current));
+        if (hudUpdateBannerRef.current && hudUpdateKey(hudUpdateBannerRef.current) === action.key) {
+          setDismissedHudUpdateKey(action.key);
         }
       }
     });
@@ -1940,7 +1940,9 @@ export function App() {
         onUpdateDownload={() => window.yapyap?.sendHudAction?.({ type: 'update-download' })}
         onUpdateInstall={() => window.yapyap?.sendHudAction?.({ type: 'update-install' })}
         onUpdateLater={() => window.yapyap?.sendHudAction?.({ type: 'update-later' })}
-        onUpdateHide={() => window.yapyap?.sendHudAction?.({ type: 'update-hide' })}
+        onUpdateHide={() => {
+          if (hud.update) window.yapyap?.sendHudAction?.({ type: 'update-hide', key: hudUpdateKey(hud.update) });
+        }}
       />
     );
   }

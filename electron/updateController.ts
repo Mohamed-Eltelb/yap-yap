@@ -134,7 +134,7 @@ export class UpdateController {
     const state = this.current;
     if (state.status === 'available' || state.status === 'error') {
       if ('version' in state && state.version) await this.deps.writeSkipped(state.version).catch(() => undefined);
-      this.set({ status: 'idle' });
+      if (this.current === state) this.set({ status: 'idle' });
     } else if (state.status === 'ready' && state.method === 'download') {
       this.set({ status: 'idle' });
     }

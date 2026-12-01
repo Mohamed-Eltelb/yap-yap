@@ -11,9 +11,9 @@ export type HudAction =
       | 'retry'
       | 'update-download'
       | 'update-install'
-      | 'update-later'
-      | 'update-hide';
+      | 'update-later';
   }
+  | { type: 'update-hide'; key: string }
   | { type: 'copy'; text: string }
   | { type: 'select-target'; target: string };
 
