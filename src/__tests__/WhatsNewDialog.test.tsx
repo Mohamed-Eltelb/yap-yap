@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ReleaseNotes } from '../../electron/releaseNotes';
@@ -125,9 +125,23 @@ describe('WhatsNewDialog', () => {
 
     expect(await screen.findByText('<script>alert(1)</script>')).toBeTruthy();
     expect(container.querySelector('script')).toBeNull();
-    expect(container.querySelector('img')).toBeNull();
+    expect(screen.queryByRole('img', { name: 'pic' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'click' })).toBeNull();
     expect(screen.getByText('click')).toBeTruthy();
+  });
+
+  it('shows the website cover for the matching release and removes it if unavailable', async () => {
+    mountWith(async () => ({
+      version: '1.3.0',
+      body: '### Highlights',
+      url: 'https://yapyapapp.site/release-notes.html#v1.3.0',
+    }));
+
+    const cover = await screen.findByRole('img', { name: 'Yap Yap v1.3.0 release cover' });
+    expect(cover.getAttribute('src')).toBe('https://yapyapapp.site/assets/release/v1.3.0.webp');
+    fireEvent.error(cover);
+    expect(screen.queryByRole('img', { name: 'Yap Yap v1.3.0 release cover' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Highlights' })).toBeTruthy();
   });
 
   it('shows offline fallback with website link and lets the user retry', async () => {

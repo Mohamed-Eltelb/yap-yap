@@ -3,7 +3,7 @@ import Markdown from 'react-markdown';
 import { ArrowUpRight } from 'lucide-react';
 import type { ReleaseNotes } from '../../electron/releaseNotes';
 import { webUrl } from '../../electron/webUrl';
-import { siteLinks } from '../data/links';
+import { SITE_URL, siteLinks } from '../data/links';
 import { rawHtmlAsText } from './AnswerMarkdown';
 import { SettingsSubdialog } from './SettingsSubdialog';
 
@@ -36,6 +36,7 @@ export function WhatsNewDialog({ version, onClose }: { version: string; onClose:
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<'loading' | 'loaded' | 'fallback'>('loading');
   const [notes, setNotes] = useState<ReleaseNotes | null>(null);
+  const [failedCoverVersion, setFailedCoverVersion] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -65,41 +66,57 @@ export function WhatsNewDialog({ version, onClose }: { version: string; onClose:
     status === 'loading' ? 'Loading release notes…' : 'You’re now running the latest version.'
   );
   const websiteUrl = notes?.url ?? `${siteLinks.releaseNotes}#v${version}`;
+  const coverUrl = /^\d+\.\d+\.\d+$/.test(version) && failedCoverVersion !== version
+    ? `${SITE_URL}/assets/release/v${version}.webp`
+    : undefined;
 
   return (
     <SettingsSubdialog wide title={`What’s new in Yap Yap v${version}`} description={description} onClose={onClose}>
       <div className="px-[22px] pb-5 space-y-4">
-        {status === 'loading' && (
-          <p className="text-[13px] text-[var(--text-secondary)]">Checking what changed in this release…</p>
-        )}
-        {status === 'loaded' && notes && (
-          <div className="yy-whats-new-body yy-answer-markdown">
-            <Markdown
-              remarkPlugins={remarkPlugins}
-              disallowedElements={['img']}
-              unwrapDisallowed
-              components={markdownComponents}
-            >
-              {notes.body}
-            </Markdown>
-          </div>
-        )}
-        {status === 'fallback' && (
-          <div className="space-y-3">
-            <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
-              Couldn’t load the release notes right now. You can read everything that changed on the website.
-            </p>
-            <div>
-              <button
-                type="button"
-                className={secondary}
-                onClick={() => setAttempt((count) => count + 1)}
+        <div className="yy-whats-new-scroll">
+          {coverUrl && (
+            <img
+              key={version}
+              className="yy-whats-new-cover"
+              src={coverUrl}
+              alt={`Yap Yap v${version} release cover`}
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() => setFailedCoverVersion(version)}
+            />
+          )}
+          {status === 'loading' && (
+            <p className="text-[13px] text-[var(--text-secondary)]">Checking what changed in this release…</p>
+          )}
+          {status === 'loaded' && notes && (
+            <div className="yy-whats-new-body yy-answer-markdown">
+              <Markdown
+                remarkPlugins={remarkPlugins}
+                disallowedElements={['img']}
+                unwrapDisallowed
+                components={markdownComponents}
               >
-                Try again
-              </button>
+                {notes.body}
+              </Markdown>
             </div>
-          </div>
-        )}
+          )}
+          {status === 'fallback' && (
+            <div className="space-y-3">
+              <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                Couldn’t load the release notes right now. You can read everything that changed on the website.
+              </p>
+              <div>
+                <button
+                  type="button"
+                  className={secondary}
+                  onClick={() => setAttempt((count) => count + 1)}
+                >
+                  Try again
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="flex items-center justify-between gap-3 pt-1">
           <a
