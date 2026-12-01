@@ -104,6 +104,9 @@ const shortcutDescriptions = {
   ask: 'Press to start and stop asking anything.',
 };
 
+const settingsLinkRowClass =
+  'flex items-center justify-between gap-4 rounded-lg px-3 py-2.5 hover:bg-[var(--bg-hover)] transition-colors';
+
 /** Holding a hook shortcut while recording pauses it; it follows the shortcut, so it has nothing to edit. */
 export function PauseShortcutRow({ combo }: { combo: string[] }) {
   return (
@@ -1085,35 +1088,33 @@ export function SettingsModal({
                       </button>
                     )}
                   </div>
-                  {updateDialogOpen && <UpdateDialog onClose={() => setUpdateDialogOpen(false)} />}
-
-                  {window.yapyap?.updates && (
-                    <>
+                  <div className="-mx-3">
+                    {window.yapyap?.updates && (
                       <button
                         type="button"
+                        aria-haspopup="dialog"
                         onClick={() => setWhatsNewOpen(true)}
-                        className="w-full -mx-3 px-3 py-2 flex items-center justify-between gap-4 rounded-lg hover:bg-[var(--bg-hover)] transition-colors text-left"
+                        className={`w-full text-left ${settingsLinkRowClass}`}
                       >
                         <span className="text-[14px] font-medium text-[var(--text-primary)]">
                           What’s new
                         </span>
                         <ChevronRight size={16} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                       </button>
-                      {whatsNewOpen && <WhatsNewDialog version={version} onClose={() => setWhatsNewOpen(false)} />}
-                    </>
-                  )}
+                    )}
 
-                  <a
-                    href={siteLinks.privacy}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="-mx-3 px-3 py-2 flex items-center justify-between gap-4 rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
-                  >
-                    <span className="text-[14px] font-medium text-[var(--text-primary)]">
-                      Privacy policy
-                    </span>
-                    <ArrowUpRight size={16} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                  </a>
+                    <a
+                      href={siteLinks.privacy}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={settingsLinkRowClass}
+                    >
+                      <span className="text-[14px] font-medium text-[var(--text-primary)]">
+                        Privacy policy
+                      </span>
+                      <ArrowUpRight size={16} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                    </a>
+                  </div>
                 </div>
               </div>
             )}
@@ -1137,7 +1138,7 @@ export function SettingsModal({
                       href={link.href}
                       target="_blank"
                       rel="noreferrer"
-                      className="flex items-center justify-between gap-4 rounded-lg px-3 py-2.5 hover:bg-[var(--bg-hover)] transition-colors"
+                      className={settingsLinkRowClass}
                     >
                       <span className="min-w-0">
                         <span className="block text-[14px] font-medium text-[var(--text-primary)]">{link.title}</span>
@@ -1149,7 +1150,7 @@ export function SettingsModal({
                   <button
                     type="button"
                     onClick={onRunSetup}
-                    className="w-full flex items-center justify-between gap-4 rounded-lg px-3 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors"
+                    className={`w-full text-left ${settingsLinkRowClass}`}
                   >
                     <span className="min-w-0">
                       <span className="block text-[14px] font-medium text-[var(--text-primary)]">Run setup again</span>
@@ -1167,6 +1168,10 @@ export function SettingsModal({
         <div role="status" className="yy-toast fixed bottom-5 right-5 rounded-xl px-4 py-2.5 text-[12.5px] font-medium shadow-xl">
           {toast}
         </div>
+      )}
+      {activeTab === 'about' && updateDialogOpen && <UpdateDialog onClose={() => setUpdateDialogOpen(false)} />}
+      {activeTab === 'about' && whatsNewOpen && window.yapyap?.updates && (
+        <WhatsNewDialog version={version} onClose={() => setWhatsNewOpen(false)} />
       )}
       {languageDialog === 'targets' && (
         <TranslationTargetsDialog
