@@ -2194,7 +2194,6 @@ html.dark .yy-personalization-options > div {
 .yy-hud-update-primary {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   padding: 4px 11px;
   border-radius: 999px;
   background: #fff;

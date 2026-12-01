@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type AnimationEvent } from 'react';
-import { ArrowDownToLine, Check, ChevronsUpDown, Copy, Globe, Mic, Pause, Play, RotateCw, Sparkles, X } from 'lucide-react';
+import { Check, ChevronsUpDown, Copy, Globe, Mic, Pause, Play, Sparkles, X } from 'lucide-react';
 import type { AppearanceMode, DictationMode } from '../types/app';
 import { hudUpdateKey, type HudUpdateBanner } from '../services/hudUpdate';
 import { AnswerMarkdown } from './AnswerMarkdown';
@@ -406,7 +406,6 @@ export function DictationHud({
             >
               <span>Yap Yap v{update.version} available</span>
               <button type="button" className="yy-hud-update-primary" onClick={onUpdateDownload}>
-                <ArrowDownToLine size={13} aria-hidden="true" />
                 {update.method === 'page' ? 'View release' : 'Download'}
               </button>
               <button type="button" className="yy-hud-update-secondary" onClick={onUpdateLater}>
@@ -433,14 +432,7 @@ export function DictationHud({
             <div key={key} className="yy-hud-update yy-hud-update-timed" role="status" onAnimationEnd={hideAfterFade}>
               <span>{update.method === 'install' ? `v${update.version} ready to install` : `v${update.version} downloaded`}</span>
               <button type="button" className="yy-hud-update-primary" onClick={onUpdateInstall}>
-                {update.method === 'install' ? (
-                  <>
-                    <RotateCw size={13} aria-hidden="true" />
-                    Restart
-                  </>
-                ) : (
-                  'Show installer'
-                )}
+                {update.method === 'install' ? 'Restart' : 'Show installer'}
               </button>
               <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
                 <X size={13} aria-hidden="true" />
