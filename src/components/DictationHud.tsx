@@ -419,7 +419,7 @@ export function DictationHud({
             <div key={key} className="yy-hud-update yy-hud-update-downloading" role="status">
               <span className="yy-hud-update-bar" style={{ width: `${update.percent}%` }} aria-hidden="true" />
               <span>
-                Downloading v{update.version} · <span className="tabular-nums">{update.percent}%</span>
+                Downloading <span className="tabular-nums">{update.percent}%</span>
               </span>
               <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
                 <X size={13} aria-hidden="true" />
@@ -434,9 +434,15 @@ export function DictationHud({
               <button type="button" className="yy-hud-update-primary" onClick={onUpdateInstall}>
                 {update.method === 'install' ? 'Restart' : 'Show installer'}
               </button>
-              <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
-                <X size={13} aria-hidden="true" />
-              </button>
+              {update.method === 'install' ? (
+                <button type="button" className="yy-hud-update-secondary" onClick={onUpdateHide}>
+                  Later
+                </button>
+              ) : (
+                <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
             </div>
           );
         }

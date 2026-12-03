@@ -187,8 +187,7 @@ describe('DictationHud update prompts', () => {
       { onUpdateHide },
     );
 
-    expect(screen.getByRole('status').textContent).toContain('Downloading v1.3.0');
-    expect(screen.getByRole('status').textContent).toContain('42%');
+    expect(screen.getByRole('status').textContent).toContain('Downloading · 42%');
     const bar = container.querySelector('.yy-hud-update-bar') as HTMLElement;
     expect(bar.style.width).toBe('42%');
 
@@ -196,18 +195,22 @@ describe('DictationHud update prompts', () => {
     expect(onUpdateHide).toHaveBeenCalledOnce();
   });
 
-  it('shows Restart for ready in-place updates and Show installer for macOS DMG downloads', async () => {
+  it('shows Restart and Later for in-place updates and Show installer for macOS downloads', async () => {
     const onUpdateInstall = vi.fn();
     const onUpdateHide = vi.fn();
+    const onUpdateLater = vi.fn();
     renderUpdateHud(
       { status: 'ready', version: '1.3.0', method: 'install' },
-      { onUpdateInstall, onUpdateHide },
+      { onUpdateInstall, onUpdateHide, onUpdateLater },
     );
     expect(screen.getByText('v1.3.0 ready to install')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Hide update notification' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Later' }));
+    expect(onUpdateHide).toHaveBeenCalledOnce();
+    expect(onUpdateInstall).not.toHaveBeenCalled();
+    expect(onUpdateLater).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole('button', { name: 'Restart' }));
     expect(onUpdateInstall).toHaveBeenCalledOnce();
-    await userEvent.click(screen.getByRole('button', { name: 'Hide update notification' }));
-    expect(onUpdateHide).toHaveBeenCalledOnce();
 
     cleanup();
     const onShowInstaller = vi.fn();
