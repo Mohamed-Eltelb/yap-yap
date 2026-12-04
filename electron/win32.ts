@@ -4,6 +4,8 @@
 type Koffi = typeof import('koffi', { with: { 'resolution-mode': 'import' } });
 
 type User32 = {
+  GetWindow: (hwnd: bigint, direction: number) => number | bigint;
+  IsWindowVisible: (hwnd: bigint) => number;
   GetForegroundWindow: () => number | bigint;
   GetWindowThreadProcessId: (hwnd: bigint, pid: Buffer) => number;
   GetWindowLongW: (hwnd: bigint, index: number) => number;
@@ -28,6 +30,8 @@ function load(): User32 | null {
     const koffi = require('koffi') as Koffi;
     const lib = koffi.load('user32.dll');
     user32 = {
+      GetWindow: lib.func('intptr_t __stdcall GetWindow(intptr_t hWnd, uint32_t uCmd)'),
+      IsWindowVisible: lib.func('int __stdcall IsWindowVisible(intptr_t hWnd)'),
       GetForegroundWindow: lib.func('intptr_t __stdcall GetForegroundWindow()'),
       GetWindowThreadProcessId: lib.func('uint32_t __stdcall GetWindowThreadProcessId(intptr_t hWnd, void *lpdwProcessId)'),
       GetWindowLongW: lib.func('int32_t __stdcall GetWindowLongW(intptr_t hWnd, int nIndex)'),
@@ -78,6 +82,29 @@ const HWND_NOTOPMOST = -2n;
 const SWP_NOSIZE = 0x0001;
 const SWP_NOMOVE = 0x0002;
 const SWP_NOACTIVATE = 0x0010;
+const HWND_TOPMOST = -1n;
+const GW_HWNDPREV = 3;
+
+type WindowOrder = Pick<User32, 'GetWindow' | 'IsWindowVisible' | 'GetWindowLongW' | 'SetWindowPos'>;
+
+/** Windows can retain WS_EX_TOPMOST even with ordinary windows above the HUD. */
+export function repairHudOrder(windowId: string, api: WindowOrder | null = load()): boolean {
+  const hud = parseHwnd(windowId);
+  if (!api || !hud || !api.IsWindowVisible(hud)) return false;
+  const topmost = (h: bigint) => (api.GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) !== 0;
+  const raise = () => api.SetWindowPos(hud, HWND_TOPMOST, 0, 0, 0, 0,
+    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) !== 0;
+  if (!topmost(hud)) return raise();
+  let h = hud;
+  // Bound the walk because windows can move or disappear during enumeration.
+  for (let i = 0; i < 256; i++) {
+    h = BigInt(api.GetWindow(h, GW_HWNDPREV));
+    if (!h || h === hud) break;
+    if (api.IsWindowVisible(h) && !topmost(h)) return raise();
+  }
+  return false;
+}
+
 const WM_ACTIVATE = 0x0006;
 const WM_ACTIVATEAPP = 0x001c;
 const WM_NCACTIVATE = 0x0086;

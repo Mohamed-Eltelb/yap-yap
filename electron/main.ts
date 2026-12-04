@@ -63,8 +63,9 @@ import {
 } from './nativeSelection';
 import { markdownToClipboardHtml } from './richClipboard';
 import { confirmRewrite, expectedRewrite, normalizeSelectionText, type RewritePasteResult } from './rewriteVerification';
-import { clipboardSequence, foregroundWindow, modifiersDown, win32Available } from './win32';
+import { clipboardSequence, foregroundWindow, modifiersDown, repairHudOrder, win32Available } from './win32';
 import {
+  nativeWindowId,
   isOwnProcessWindow,
   isWindowActuallyFocused,
   reconcileWindowsMinimizeFocus,
@@ -382,6 +383,17 @@ let hudHideTimer: ReturnType<typeof setTimeout> | undefined;
 let hudShrinkTimer: ReturnType<typeof setTimeout> | undefined;
 /** The HUD window shows nothing (it stays on screen, letting clicks through). */
 let hudEmpty = true;
+let hudOrderTimer: ReturnType<typeof setInterval> | undefined;
+
+function checkHudOrder(): void {
+  if (hudEmpty || !hudWindow || hudWindow.isDestroyed() || isQuitting) {
+    clearInterval(hudOrderTimer);
+    hudOrderTimer = undefined;
+    return;
+  }
+  const id = nativeWindowId(hudWindow.getNativeWindowHandle());
+  if (id) repairHudOrder(id);
+}
 /** The status the HUD window last showed, to know if a pill has to shrink out. */
 let hudShownStatus: string | undefined;
 let hudHitRects: HudHitRect[] = [];
@@ -513,6 +525,7 @@ function updateHudWindow(): void {
   if (bounds) hudWindow.setBounds(bounds);
   hudShownStatus = state?.status;
   hudWindow.webContents.send('hud:state', state);
+  const appearing = hudEmpty || !hudWindow.isVisible();
   if (hudEmpty) {
     // Start letting clicks through until the renderer reports its visible HUD hit rects.
     hudEmpty = false;
@@ -521,6 +534,11 @@ function updateHudWindow(): void {
     hudWindow.webContents.send('hud:shown');
   }
   if (!hudWindow.isVisible()) hudWindow.showInactive();
+  if (appearing && win32Available()) {
+    // The idle pill can remain on screen without any more renderer updates.
+    hudOrderTimer ??= setInterval(checkHudOrder, 1000);
+    checkHudOrder();
+  }
   if (hudHitRects.length > 0) startHudMouseTracking();
 }
 
@@ -1470,6 +1488,7 @@ app.on('will-quit', () => {
   clearHudTimer();
   stopDictationContext();
   globalShortcut.unregisterAll();
+  clearInterval(hudOrderTimer);
   stopModifierShortcuts();
 });
 
