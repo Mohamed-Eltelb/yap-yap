@@ -419,7 +419,7 @@ export function DictationHud({
             <div key={key} className="yy-hud-update yy-hud-update-downloading" role="status">
               <span className="yy-hud-update-bar" style={{ width: `${update.percent}%` }} aria-hidden="true" />
               <span>
-                Downloading <span className="tabular-nums">{update.percent}%</span>
+                Downloading · <span className="tabular-nums">{update.percent}%</span>
               </span>
               <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
                 <X size={13} aria-hidden="true" />

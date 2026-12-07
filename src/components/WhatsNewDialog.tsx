@@ -31,7 +31,11 @@ const markdownComponents = {
   },
 };
 
-export function WhatsNewDialog({ version, onClose }: { version: string; onClose: () => void }) {
+export function WhatsNewDialog({ version, onClose, onNotesLoaded }: {
+  version: string;
+  onClose: () => void;
+  onNotesLoaded?: () => void;
+}) {
   const updates = window.yapyap?.updates;
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<'loading' | 'loaded' | 'fallback'>('loading');
@@ -48,6 +52,7 @@ export function WhatsNewDialog({ version, onClose }: { version: string; onClose:
         if (result) {
           setNotes(result);
           setStatus('loaded');
+          onNotesLoaded?.();
         } else {
           setNotes(null);
           setStatus('fallback');
@@ -60,7 +65,7 @@ export function WhatsNewDialog({ version, onClose }: { version: string; onClose:
       },
     );
     return () => { active = false; };
-  }, [updates, version, attempt]);
+  }, [updates, version, attempt, onNotesLoaded]);
 
   const description = notes?.title ?? (
     status === 'loading' ? 'Loading release notes…' : 'You’re now running the latest version.'

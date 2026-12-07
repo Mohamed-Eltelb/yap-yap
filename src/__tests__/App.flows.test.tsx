@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DictionaryEntry, HistoryItem, SettingsState, Snippet, WritingSample } from '../types/app';
+import { version } from '../../package.json';
 
 // Tests stop at the module edges: no microphone, network, sound, or saved store.
 const engine = vi.hoisted(() => ({
@@ -32,7 +33,7 @@ vi.mock('../utils/audioRecorder', async (importActual) => ({
 vi.mock('../utils/sounds', () => ({ playInteractionSound: vi.fn() }));
 
 const { App } = await import('../App');
-const { getInitialState } = await import('../services/storage');
+const { getInitialState, loadPersistedState } = await import('../services/storage');
 const { startAudioRecording } = await import('../utils/audioRecorder');
 
 type Context = { application?: string; domain?: string; textBefore?: string; textAfter?: string };
@@ -141,6 +142,38 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   delete (window as unknown as { yapyap?: unknown }).yapyap;
+});
+
+describe('Startup updates', () => {
+  it.each(['retry', 'dismiss'] as const)('keeps offline notes unread until %s', async (action) => {
+    seed({ settings: { lastSeenVersion: '0.0.1' } });
+    const getReleaseNotes = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ version, body: 'Recovered release notes', url: 'https://yapyapapp.site/release-notes.html' });
+    Object.assign(window.yapyap!, {
+      updates: { get: vi.fn(async () => ({ status: 'idle' })), onState: vi.fn(() => () => undefined), getReleaseNotes },
+    });
+    render(<App />);
+    await screen.findByText(/Couldn’t load the release notes/);
+    const seenVersion = () => (store.saves.at(-1) as { settings: SettingsState }).settings.lastSeenVersion;
+    expect(seenVersion()).toBe('0.0.1');
+    await userEvent.click(screen.getByRole('button', { name: action === 'retry' ? 'Try again' : 'Got it' }));
+    await waitFor(() => expect(seenVersion()).toBe(version));
+  });
+
+  it('waits for saved preferences before offering the floating update HUD', async () => {
+    seed({ settings: { floatingHud: false, lastSeenVersion: version } });
+    let finishLoading!: (state: Awaited<ReturnType<typeof loadPersistedState>>) => void;
+    vi.mocked(loadPersistedState).mockImplementationOnce(() => new Promise(resolve => { finishLoading = resolve; }));
+    const get = vi.fn(async () => ({ status: 'available', method: 'install', version: '9.0.0', fromStartup: true }));
+    Object.assign(window.yapyap!, { isElectron: true, updates: { get, onState: vi.fn(() => () => undefined) } });
+    await act(async () => { render(<App />); });
+    expect(get).toHaveBeenCalled();
+    expect(lastHud()?.status).toBe('idle');
+    await act(async () => { finishLoading(store.loaded as Awaited<ReturnType<typeof loadPersistedState>>); });
+    await waitFor(() => expect(desktop.api.onHudAction).toHaveBeenCalled());
+    expect(desktop.api.toggleHud.mock.calls.some(([visible]) => visible)).toBe(false);
+  });
 });
 
 describe('Ask anything rewrite', () => {

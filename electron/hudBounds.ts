@@ -23,6 +23,19 @@ export interface HudHitRect {
   bottom: number;
 }
 
+/** Converts renderer bounds to integer rectangles clipped to the native HUD window. */
+export function hudWindowShape(rects: readonly HudHitRect[], { width, height }: Size): Rect[] {
+  const shape: Rect[] = [];
+  for (const rect of rects) {
+    const x = Math.max(0, Math.floor(rect.left));
+    const y = Math.max(0, Math.floor(rect.top));
+    const right = Math.min(width, Math.ceil(rect.right));
+    const bottom = Math.min(height, Math.ceil(rect.bottom));
+    if (right > x && bottom > y) shape.push({ x, y, width: right - x, height: bottom - y });
+  }
+  return shape;
+}
+
 /** Whether a HUD state shows the Ask anything answer/rewrite card. */
 export function isAskAnswerHud(state?: { status?: string; mode?: string }): boolean {
   return state?.status === 'result' && state?.mode === 'ask';

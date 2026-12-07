@@ -4,9 +4,21 @@ import {
   HUD_SHRINK_DELAY_MS,
   hudHideDelay,
   HudPlacer,
+  hudWindowShape,
   hudWindowSize,
   isAskAnswerHud,
 } from '../../electron/hudBounds';
+
+it('rounds update pill bounds outwards and clips them to the native HUD window', () => {
+  expect(hudWindowShape([
+    { left: 102.5, top: 214.8, right: 397.5, bottom: 250.1 },
+    { left: -4.5, top: 254.9, right: 90.2, bottom: 263 },
+    { left: 501, top: 5, right: 552, bottom: 200 },
+  ], { width: 500, height: 260 })).toEqual([
+    { x: 102, y: 214, width: 296, height: 37 },
+    { x: 0, y: 254, width: 91, height: 6 },
+  ]);
+});
 
 it('uses a compact HUD window size for the pill and grows only for the Ask answer card', () => {
   expect(hudWindowSize({ width: 2048, height: 1104 })).toEqual({ width: 500, height: 260 });

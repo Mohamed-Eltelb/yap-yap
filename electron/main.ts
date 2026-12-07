@@ -37,6 +37,7 @@ import {
   HUD_SHRINK_DELAY_MS,
   HUD_WINDOW_SIZE,
   HudPlacer,
+  hudWindowShape,
   hudWindowSize,
   isAskAnswerHud,
   type HudHitRect,
@@ -389,6 +390,7 @@ let hudShownStatus: string | undefined;
 let hudHitRects: HudHitRect[] = [];
 let hudMouseIgnored = true;
 let hudMouseTimer: ReturnType<typeof setInterval> | undefined;
+const shapeX11UpdateHud = process.platform === 'linux' && !isWayland;
 
 function applyHudIgnoreMouse(window: BrowserWindow, ignore: boolean, force = false): void {
   if (process.platform === 'linux' || window.isDestroyed()) return;
@@ -470,8 +472,10 @@ function updateHudWindow(): void {
       window.webContents.send('hud:state', { status: 'idle', mode: 'dictate', levels: [] });
       stopHudMouseTracking();
       hudHitRects = [];
-      if (process.platform === 'linux') window.hide();
-      else applyHudIgnoreMouse(window, true, true);
+      if (process.platform === 'linux') {
+        window.hide();
+        if (shapeX11UpdateHud && hudShownStatus === 'update') window.setShape([]);
+      } else applyHudIgnoreMouse(window, true, true);
       const previousDisplayId = hudDisplayId;
       hudEmpty = true;
       hudDisplayId = undefined;
@@ -506,6 +510,16 @@ function updateHudWindow(): void {
   clearHudTimer();
 
   const state = hudPayload.state;
+  const shapedUpdate = shapeX11UpdateHud && state?.status === 'update';
+  if (shapeX11UpdateHud && state?.status !== hudShownStatus) {
+    if (shapedUpdate) {
+      // An empty shape resets to the full window. Keep it unmapped until the pill is measured.
+      hudHitRects = [];
+      if (hudWindow.isVisible()) hudWindow.hide();
+    } else if (hudShownStatus === 'update') {
+      hudWindow.setShape([]);
+    }
+  }
   const display = screen.getAllDisplays().find((item) => item.id === hudDisplayId) ??
     screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   hudDisplayId = display.id;
@@ -522,7 +536,7 @@ function updateHudWindow(): void {
     applyHudIgnoreMouse(hudWindow, true, true);
     hudWindow.webContents.send('hud:shown');
   }
-  if (!hudWindow.isVisible()) hudWindow.showInactive();
+  if (!shapedUpdate && !hudWindow.isVisible()) hudWindow.showInactive();
   if (hudHitRects.length > 0) startHudMouseTracking();
 }
 
@@ -1012,9 +1026,9 @@ const updates = new UpdateController({
       lastLoggedUpdateStatus = state.status;
       const { status, ...details } = state;
       updateLog().info(`Update state: ${status} ${JSON.stringify(details)}`);
-    }
-    if (state.status === 'downloading' || state.status === 'ready') {
-      prefetchReleaseNotes(state.version);
+      if (state.status === 'downloading' || state.status === 'ready') {
+        prefetchReleaseNotes(state.version);
+      }
     }
     setTaskbarProgress(state);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:state', state);
@@ -1288,8 +1302,9 @@ app.whenReady().then(() => {
     applyHudIgnoreMouse(hudWindow, ignore === true);
   });
 
-  ipcMain.on('hud:hit-rects', (event, rawRects: unknown) => {
-    if (event.sender !== hudWindow?.webContents || process.platform === 'linux') return;
+  ipcMain.on('hud:hit-rects', (event, rawRects: unknown, update: unknown) => {
+    if (event.sender !== hudWindow?.webContents) return;
+    if (process.platform === 'linux' && (!shapeX11UpdateHud || hudShownStatus !== 'update' || update !== true)) return;
     const next: HudHitRect[] = [];
     if (Array.isArray(rawRects)) {
       for (const item of rawRects.slice(0, 8)) {
@@ -1303,6 +1318,16 @@ app.whenReady().then(() => {
           next.push({ left, top, right, bottom });
         }
       }
+    }
+    if (shapeX11UpdateHud) {
+      const shape = hudWindowShape(next, hudWindow.getContentBounds());
+      if (shape.length === 0) {
+        hudWindow.hide();
+        return;
+      }
+      hudWindow.setShape(shape);
+      if (!hudWindow.isVisible()) hudWindow.showInactive();
+      return;
     }
     hudHitRects = next;
     if (hudHitRects.length > 0 && !hudEmpty) {

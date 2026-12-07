@@ -198,9 +198,9 @@ export function App() {
       hudTrackingDownload,
       dismissedKey: dismissedHudUpdateKey,
       setupOpen,
-      floatingHud: useFloatingHud,
+      floatingHud: hydrated && useFloatingHud,
     }),
-    [updateState, hudTrackingDownload, dismissedHudUpdateKey, setupOpen, useFloatingHud],
+    [updateState, hudTrackingDownload, dismissedHudUpdateKey, setupOpen, hydrated, useFloatingHud],
   );
   const effectiveHud = useMemo(
     () => resolveEffectiveHud(hud, hudUpdateBanner),
@@ -277,6 +277,10 @@ export function App() {
     });
   }, []);
 
+  const markWhatsNewSeen = useCallback(() => {
+    updateSettings({ lastSeenVersion: appVersion });
+  }, [updateSettings]);
+
   // Show post-update release notes only once the main window is actually visible.
   useEffect(() => {
     if (!pendingWhatsNew || isHudRoute) return;
@@ -286,7 +290,6 @@ export function App() {
       active = false;
       setPendingWhatsNew(false);
       setWhatsNewOpen(true);
-      updateSettings({ lastSeenVersion: appVersion });
     };
     const unsub = window.yapyap?.onMainWindowShown?.(reveal);
     void (window.yapyap?.isMainWindowVisible?.() ?? Promise.resolve(true)).then((visible) => {
@@ -296,7 +299,7 @@ export function App() {
       active = false;
       unsub?.();
     };
-  }, [pendingWhatsNew, isHudRoute, updateSettings]);
+  }, [pendingWhatsNew, isHudRoute]);
 
   // Apply light/dark theme class and listen for live OS system theme changes
   useEffect(() => {
@@ -341,10 +344,16 @@ export function App() {
   const hudMeasureRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     if (!isHudRoute) return;
-    const reporter = createHudHitRectReporter((rects) => window.yapyap?.setHudHitRects?.(rects));
+    const reporter = createHudHitRectReporter((rects) => window.yapyap?.setHudHitRects?.(rects, hudStatusRef.current === 'update'));
     let rafId = 0;
+    let reportingUpdate = false;
 
     const measure = () => {
+      const isUpdate = hudStatusRef.current === 'update';
+      if (isUpdate !== reportingUpdate) {
+        reportingUpdate = isUpdate;
+        reporter.reset();
+      }
       if (hudStatusRef.current === 'idle') {
         reporter.update([]);
         return;
@@ -2138,7 +2147,14 @@ export function App() {
       />
 
       {whatsNewOpen && (
-        <WhatsNewDialog version={appVersion} onClose={() => setWhatsNewOpen(false)} />
+        <WhatsNewDialog
+          version={appVersion}
+          onNotesLoaded={markWhatsNewSeen}
+          onClose={() => {
+            markWhatsNewSeen();
+            setWhatsNewOpen(false);
+          }}
+        />
       )}
 
       {!useFloatingHud && (
