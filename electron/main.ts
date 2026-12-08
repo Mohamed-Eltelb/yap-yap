@@ -404,6 +404,12 @@ let hudMouseIgnored = true;
 let hudMouseTimer: ReturnType<typeof setInterval> | undefined;
 const shapeX11UpdateHud = process.platform === 'linux' && !isWayland;
 
+function restoreX11HudShape(window: BrowserWindow): void {
+  // On X11 an empty shape can leave the window with no visible or clickable area.
+  const { width, height } = window.getContentBounds();
+  window.setShape([{ x: 0, y: 0, width, height }]);
+}
+
 function applyHudIgnoreMouse(window: BrowserWindow, ignore: boolean, force = false): void {
   if (process.platform === 'linux' || window.isDestroyed()) return;
   if (!force && ignore === hudMouseIgnored) return;
@@ -486,7 +492,7 @@ function updateHudWindow(): void {
       hudHitRects = [];
       if (process.platform === 'linux') {
         window.hide();
-        if (shapeX11UpdateHud && hudShownStatus === 'update') window.setShape([]);
+        if (shapeX11UpdateHud && hudShownStatus === 'update') restoreX11HudShape(window);
       } else applyHudIgnoreMouse(window, true, true);
       const previousDisplayId = hudDisplayId;
       hudEmpty = true;
@@ -523,14 +529,10 @@ function updateHudWindow(): void {
 
   const state = hudPayload.state;
   const shapedUpdate = shapeX11UpdateHud && state?.status === 'update';
-  if (shapeX11UpdateHud && state?.status !== hudShownStatus) {
-    if (shapedUpdate) {
-      // An empty shape resets to the full window. Keep it unmapped until the pill is measured.
-      hudHitRects = [];
-      if (hudWindow.isVisible()) hudWindow.hide();
-    } else if (hudShownStatus === 'update') {
-      hudWindow.setShape([]);
-    }
+  if (shapedUpdate && hudShownStatus !== 'update') {
+    // Keep the overlay unmapped until the pill is measured.
+    hudHitRects = [];
+    if (hudWindow.isVisible()) hudWindow.hide();
   }
   const display = screen.getAllDisplays().find((item) => item.id === hudDisplayId) ??
     screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -539,6 +541,9 @@ function updateHudWindow(): void {
   // Compact size for pills/notices; expand only when showing an Ask anything answer card.
   const bounds = hudPlacer.place(workArea, hudWindowSize(workArea, isAskAnswerHud(state)));
   if (bounds) hudWindow.setBounds(bounds);
+  if (shapeX11UpdateHud && !shapedUpdate && (bounds || hudShownStatus === 'update')) {
+    restoreX11HudShape(hudWindow);
+  }
   hudShownStatus = state?.status;
   hudWindow.webContents.send('hud:state', state);
   const appearing = hudEmpty || !hudWindow.isVisible();
