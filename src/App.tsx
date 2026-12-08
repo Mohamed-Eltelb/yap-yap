@@ -1501,7 +1501,8 @@ export function App() {
       }
 
       let delivery: RewritePasteResult = 'not-sent';
-      if (settings.autoPaste && selection.editable === true) {
+      const canAutoPaste = settings.autoPaste && selection.editable === true;
+      if (canAutoPaste) {
         transformPastingRef.current = true;
         try {
           delivery = await replaceSelectedText(selection, resultText, desktop, settings.keepOnClipboard);
@@ -1516,7 +1517,8 @@ export function App() {
           status: 'result',
           resultText,
           transformMessage: delivery === 'unverified' ? 'Paste sent. Check the original app.'
-            : settings.autoPaste ? 'Couldn’t replace the selection. Copy the rewrite to use it.' : undefined,
+            : canAutoPaste ? 'The selection couldn’t be replaced.'
+              : settings.autoPaste ? 'Copy the rewrite to use it elsewhere.' : undefined,
         });
       }
     } catch (error) {

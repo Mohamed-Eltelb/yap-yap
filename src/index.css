@@ -2545,11 +2545,6 @@ html.dark .yy-personalization-options > div {
   overflow-wrap: anywhere;
 }
 
-.yy-hud-transform-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .yy-hud-rewrite-status {
   margin: 0;
   padding: 8px 13px 0;
@@ -2632,6 +2627,31 @@ html.dark .yy-personalization-options > div {
   max-height: 124px;
   overflow: auto;
   margin: 4px 0;
+}
+
+.yy-hud-transform-result {
+  width: min(460px, calc(100vw - 16px));
+}
+
+.yy-hud-transform-result p {
+  max-height: min(148px, calc(100vh - 98px));
+  margin: 8px 0;
+  line-height: 1.5;
+}
+
+.yy-hud-transform-status {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.yy-hud-copy-text {
+  display: inline-flex;
+  gap: 6px;
+  width: auto;
+  padding-inline: 8px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
 }
 
 .yy-hud-retry {

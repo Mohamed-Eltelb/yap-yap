@@ -173,7 +173,23 @@ describe('Transforms', () => {
     await waitFor(() => expect(desktop.transform).toBeDefined());
     await act(async () => { desktop.transform!('polish'); });
     expect(await screen.findByText('A rough draft.')).toBeTruthy();
+    expect(screen.getByText('The selection couldn’t be replaced.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Copy result' }));
+    expect(desktop.api.copyText).toHaveBeenCalledWith('A rough draft.');
+  });
+
+  it('offers Copy without a paste error when the selection is read-only', async () => {
+    seed();
+    desktop.api.captureSelection.mockResolvedValue({ ...selection, editable: false });
+    engine.transformSelectedText.mockResolvedValue('A rough draft.');
+    render(<App />);
+    await waitFor(() => expect(desktop.transform).toBeDefined());
+    await act(async () => { desktop.transform!('polish'); });
+    expect(await screen.findByText('Copy the rewrite to use it elsewhere.')).toBeTruthy();
+    expect(desktop.api.replaceSelection).not.toHaveBeenCalled();
+    const copy = screen.getByRole('button', { name: 'Copy result' });
+    expect(copy.textContent).toBe('Copy');
+    await userEvent.click(copy);
     expect(desktop.api.copyText).toHaveBeenCalledWith('A rough draft.');
   });
 

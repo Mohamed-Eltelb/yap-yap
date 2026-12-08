@@ -173,7 +173,7 @@ export function barHeight(levels: number[], index: number, loud: number): number
 export const COPIED_MS = 1500;
 
 /** A copy button that briefly turns into a check mark to confirm the copy. */
-function CopyButton({ label, onCopy }: { label: string; onCopy: () => void }) {
+function CopyButton({ label, onCopy, showText }: { label: string; onCopy: () => void; showText?: boolean }) {
   // Counts copies, so clicking again while the check mark shows restarts its timer.
   const [copies, setCopies] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -184,12 +184,14 @@ function CopyButton({ label, onCopy }: { label: string; onCopy: () => void }) {
     return () => window.clearTimeout(timer);
   }, [copies]);
   return (
-    <button type="button" className="yy-hud-icon" aria-label={copied ? 'Copied' : label} data-copied={copied || undefined}
+    <button type="button" className={showText ? 'yy-hud-icon yy-hud-copy-text' : 'yy-hud-icon'}
+      aria-label={copied ? 'Copied' : label} data-copied={copied || undefined}
       onClick={() => {
         onCopy();
         setCopies((count) => count + 1);
       }}>
       {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+      {showText && (copied ? 'Copied' : 'Copy')}
     </button>
   );
 }
@@ -510,17 +512,17 @@ export function DictationHud({
         </section>
       )}
       {(hud.status === 'error' || (hud.status === 'result' && hud.mode !== 'ask')) && (
-        <section className="yy-hud-message"
+        <section className={hud.transformName && hud.status === 'result' ? 'yy-hud-message yy-hud-transform-result' : 'yy-hud-message'}
           aria-label={hud.transformName ? 'Transform result' : hud.status === 'error' ? 'Recording error' : 'Recording result'}>
           <header>
-            <span>{hud.transformName ?? modeLabels[hud.mode]}</span>
+            <span className="min-w-0 truncate">{hud.transformName ?? modeLabels[hud.mode]}</span>
             {hud.status === 'result' && resultText && (
-              <CopyButton label="Copy result" onCopy={() => onCopyResult(resultText)} />
+              <CopyButton label="Copy result" showText={Boolean(hud.transformName)} onCopy={() => onCopyResult(resultText)} />
             )}
             <button type="button" className="yy-hud-icon" aria-label="Dismiss" onClick={onDismissResult}><X size={16} /></button>
           </header>
-          {hud.transformMessage && <p className="yy-hud-rewrite-status">{hud.transformMessage}</p>}
-          <p className={hud.transformName ? 'yy-hud-transform-text' : undefined} dir="auto" role={hud.status === 'error' ? 'alert' : undefined}>{hud.status === 'error' ? hud.errorText : resultText}</p>
+          <p dir="auto" role={hud.status === 'error' ? 'alert' : undefined}>{hud.status === 'error' ? hud.errorText : resultText}</p>
+          {hud.transformMessage && <div role="status" className="yy-hud-transform-status">{hud.transformMessage}</div>}
           {hud.status === 'error' && !hud.transformName && (
             <button type="button" className="yy-hud-retry" onClick={onRetry}>Try again</button>
           )}
