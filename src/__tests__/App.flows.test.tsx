@@ -177,8 +177,8 @@ describe('Startup updates', () => {
 });
 
 describe('Ask anything rewrite', () => {
-  it('uses selection fallback and rewrite even when the old switches were off', async () => {
-    const savedSettings = { askAboutSelection: true, askCopySelection: false, askReplaceSelection: false, askOpenWebsites: false };
+  it.each([false, true])('uses the current preview retry preference (%s) even when the old switches were off', async (retryEditorCopy) => {
+    const savedSettings = { retryEditorCopy, askAboutSelection: true, askCopySelection: false, askReplaceSelection: false, askOpenWebsites: false };
     seed({ settings: savedSettings });
     const selection = { text: 'Original', truncated: false, editable: true, viaCopy: true, windowId: '42' };
     desktop.api.captureSelection.mockResolvedValue(selection);
@@ -186,7 +186,7 @@ describe('Ask anything rewrite', () => {
 
     await dictate('ask');
 
-    expect(desktop.api.captureSelection).toHaveBeenCalledExactlyOnceWith(true);
+    expect(desktop.api.captureSelection).toHaveBeenCalledExactlyOnceWith(true, retryEditorCopy);
     expect(cleanupOptions()).toMatchObject({ canOpenWebsites: true, canReplaceSelection: true });
     expect(desktop.api.replaceSelection).toHaveBeenCalledExactlyOnceWith(selection, 'Rewritten', false, true);
     expect(lastHud()?.status).toBe('idle');

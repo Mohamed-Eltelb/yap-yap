@@ -237,6 +237,22 @@ describe('dictationContext Windows helper recovery and selection routing', () =>
     expect(copy).toHaveBeenLastCalledWith('Code', { allowCtrlCFallback: true, inTerminal: false });
   });
 
+  it.each([
+    { process: 'Zed', uiaOpaque: true, writableField: undefined, retry: true, inTerminal: false, allowed: true },
+    { process: 'Zed', uiaOpaque: true, writableField: undefined, retry: false, inTerminal: false, allowed: false },
+    { process: 'Cursor', uiaOpaque: false, writableField: false, retry: false, inTerminal: false, allowed: true },
+    { process: 'Code', uiaOpaque: true, writableField: undefined, retry: true, inTerminal: true, allowed: false },
+  ])('guards preview Copy in $process (opaque=$uiaOpaque, retry=$retry, terminal=$inTerminal)', async (pane) => {
+    const { captureSelection } = await import('../../electron/dictationContext');
+    mocks.readNativeSelection.mockResolvedValueOnce({ ...pane, text: '', editable: false, password: false });
+    const copy = vi.fn(async (_name, options) => options.allowCtrlCFallback
+      ? { text: 'Preview text', kind: 'selection' as const, usedFallback: true as const } : undefined);
+    const result = await captureSelection(copy, false, false, undefined, pane.retry);
+    expect(copy).toHaveBeenCalledWith(pane.process, { inTerminal: pane.inTerminal, allowCtrlCFallback: pane.allowed });
+    if (pane.allowed) expect(result).toMatchObject({ text: 'Preview text', editable: false });
+    else expect(result).toBeUndefined();
+  });
+
   it('disables Ctrl+C fallback and forces read-only when UIA reports a terminal', async () => {
     const mod = await import('../../electron/dictationContext');
     const copy = vi.fn().mockResolvedValueOnce({ text: 'ls -la', kind: 'unknown' });

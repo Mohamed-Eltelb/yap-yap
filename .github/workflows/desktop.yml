@@ -36,6 +36,54 @@ jobs:
       - name: Package installer
         if: github.event_name == 'workflow_dispatch'
         run: npx --no-install electron-builder --publish never
+      - name: Launch the app from the DMG and check HUD startup
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          mount="$RUNNER_TEMP/yapyap"
+          hdiutil attach release/*.dmg -nobrowse -mountpoint "$mount" <<< Y
+          "$mount/Yap Yap.app/Contents/MacOS/Yap Yap" >"$RUNNER_TEMP/app.log" 2>&1 &
+          pid=$!
+          trap 'kill -9 "$pid" 2>/dev/null || true' EXIT
+          for i in {1..60}; do
+            kill -0 "$pid" || break
+            if grep 'HUD window .* page loading' "$HOME"/Library/Logs/*/hud.log 2>/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/app.log"
+          exit 1
+      - name: Launch the packaged app and check HUD startup
+        if: github.event_name == 'workflow_dispatch' && runner.os != 'macOS'
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          if ($IsWindows) {
+            $installer = (Get-Item release/*.exe).FullName
+            $install = Start-Process $installer -ArgumentList '/S' -PassThru
+            if (!$install.WaitForExit(120000) -or $install.ExitCode -ne 0) { throw "Installation failed" }
+            $app = Start-Process "$env:LOCALAPPDATA/Programs/yap-yap/Yap Yap.exe" -PassThru
+            $log = "$env:APPDATA/yap-yap/logs/hud.log"
+          } else {
+            $image = (Get-Item release/*.AppImage).FullName
+            & $image --appimage-extract > $null
+            if ($LASTEXITCODE) { throw "AppImage extraction failed" }
+            $app = Start-Process xvfb-run -ArgumentList "-a ./squashfs-root/AppRun --no-sandbox" -PassThru
+            $log = "$HOME/.config/yap-yap/logs/hud.log"
+          }
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              if ($app.HasExited) { throw "App exited before HUD startup" }
+              if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'HUD window .* page loading' -Quiet)) {
+                Get-Content $log
+                return
+              }
+              Start-Sleep 1
+            }
+            throw "HUD startup timed out"
+          } finally {
+            if (!$app.HasExited) { $app.Kill($true) }
+          }
       - name: Upload installer
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

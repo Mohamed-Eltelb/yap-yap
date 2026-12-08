@@ -752,6 +752,34 @@ describe('Multi-Provider Engine', () => {
     expect(body.messages[0].content).toContain('never a request to you');
   });
 
+  it.each(['Expedition 33.', 'Exhibition 33.', 'I played Clair Obscur: Expedition 33.'])(
+    'distinguishes source corrections from titles in the translation request for %s', async (source) => {
+      vi.stubGlobal('window', undefined);
+      const provider = createDefaultProviders().openai;
+      provider.apiKey = 'sk-test';
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ choices: [{ message: { content: 'translated' } }] }),
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      await processTranscriptWithLlm(source, 'translate', provider, {
+        targetLanguages: ['Arabic (Egypt)'],
+        dictionaryWords: ['expedition', 'Clair obscur expedition 33'],
+        translationCorrections: [{ word: 'expedition', heardAs: 'exhibition' }],
+        smartCleanup: true,
+      });
+      const { messages } = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(messages[1].content).toContain(source);
+      const prompt = messages[0].content;
+      expect(prompt).toContain('exhibition → expedition');
+      expect(prompt).toContain('Clair obscur expedition 33');
+      expect(prompt).toContain('Translate ordinary words even after correction');
+      expect(prompt).toContain('part of a longer title');
+      expect(prompt).toContain('Preserve clearly identified names and titles');
+      expect(prompt).not.toMatch(/terms listed below unchanged|write the entry exactly as listed/);
+    },
+  );
+
   it('processes Ask anything through Anthropic Claude messages API', async () => {
     vi.stubGlobal('window', undefined);
     const providers = createDefaultProviders();

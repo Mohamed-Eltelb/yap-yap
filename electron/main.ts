@@ -65,8 +65,9 @@ import {
 } from './nativeSelection';
 import { markdownToClipboardHtml } from './richClipboard';
 import { confirmRewrite, expectedRewrite, normalizeSelectionText, type RewritePasteResult } from './rewriteVerification';
-import { clipboardSequence, foregroundWindow, modifiersDown, win32Available } from './win32';
+import { clipboardSequence, foregroundWindow, modifiersDown, repairHudOrder, win32Available } from './win32';
 import {
+  nativeWindowId,
   isOwnProcessWindow,
   isWindowActuallyFocused,
   reconcileWindowsMinimizeFocus,
@@ -385,6 +386,17 @@ let hudHideTimer: ReturnType<typeof setTimeout> | undefined;
 let hudShrinkTimer: ReturnType<typeof setTimeout> | undefined;
 /** The HUD window shows nothing (it stays on screen, letting clicks through). */
 let hudEmpty = true;
+let hudOrderTimer: ReturnType<typeof setInterval> | undefined;
+
+function checkHudOrder(): void {
+  if (hudEmpty || !hudWindow || hudWindow.isDestroyed() || isQuitting) {
+    clearInterval(hudOrderTimer);
+    hudOrderTimer = undefined;
+    return;
+  }
+  const id = nativeWindowId(hudWindow.getNativeWindowHandle());
+  if (id) repairHudOrder(id);
+}
 /** The status the HUD window last showed, to know if a pill has to shrink out. */
 let hudShownStatus: string | undefined;
 let hudHitRects: HudHitRect[] = [];
@@ -529,6 +541,7 @@ function updateHudWindow(): void {
   if (bounds) hudWindow.setBounds(bounds);
   hudShownStatus = state?.status;
   hudWindow.webContents.send('hud:state', state);
+  const appearing = hudEmpty || !hudWindow.isVisible();
   if (hudEmpty) {
     // Start letting clicks through until the renderer reports its visible HUD hit rects.
     hudEmpty = false;
@@ -537,6 +550,11 @@ function updateHudWindow(): void {
     hudWindow.webContents.send('hud:shown');
   }
   if (!shapedUpdate && !hudWindow.isVisible()) hudWindow.showInactive();
+  if (appearing && win32Available()) {
+    // The idle pill can remain on screen without any more renderer updates.
+    hudOrderTimer ??= setInterval(checkHudOrder, 1000);
+    checkHudOrder();
+  }
   if (hudHitRects.length > 0) startHudMouseTracking();
 }
 
@@ -770,7 +788,7 @@ async function copyWindowsSelection(
 }
 
 async function captureWindowsSelection(
-  window: string, allowCopy: boolean, original?: SelectedText,
+  window: string, allowCopy: boolean, original?: SelectedText, retryEditorCopy = false,
 ): Promise<SelectedText | undefined> {
   const excelEditor = nativeExcelCellEditor(window);
   const focus = nativeFocusedWindow(window);
@@ -785,7 +803,7 @@ async function captureWindowsSelection(
     ? (name: string, options?: { allowCtrlCFallback?: boolean; inTerminal?: boolean }) =>
         copyWindowsSelection(window, name, excelEditor, focus, options, original ? 500 : undefined)
     : undefined;
-  const selection = await captureSelection(copy, !!original, excelEditor !== 0n, original?.windowsFieldId);
+  const selection = await captureSelection(copy, !!original, excelEditor !== 0n, original?.windowsFieldId, retryEditorCopy);
   if (!selection) {
     selectionLog().info(`capture missed (native=${nativeSelectionAvailable()}, allowCopy=${allowCopy}, rewrite=${!!original}, focus=${focus !== 0n})`);
     return;
@@ -1203,7 +1221,7 @@ app.whenReady().then(() => {
     return withWaylandTarget(captureDictationContext);
   });
   // Text selected in another app, for Ask anything. Text selected in Yap Yap's own window is not read.
-  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean) => {
+  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean, retryEditorCopy?: boolean) => {
     if (event.sender !== mainWindow?.webContents) return;
     if (isMainWindowFocused()) {
       selectionLog().info('capture skipped: mainWindow is focused');
@@ -1226,7 +1244,7 @@ app.whenReady().then(() => {
       selectionLog().info('capture skipped: own process is foreground');
       return;
     }
-    return captureWindowsSelection(windowId, allowCopy === true);
+    return captureWindowsSelection(windowId, allowCopy === true, undefined, retryEditorCopy === true);
   });
   // A website the user asked Ask anything to open. Only web addresses: see webUrl.
   ipcMain.handle('ask:open-url', async (event, address: unknown) => {
@@ -1524,6 +1542,7 @@ app.on('will-quit', () => {
   clearHudTimer();
   stopDictationContext();
   globalShortcut.unregisterAll();
+  clearInterval(hudOrderTimer);
   stopModifierShortcuts();
 });
 
