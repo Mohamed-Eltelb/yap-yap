@@ -2,6 +2,7 @@ export const shortcutModes = ['dictate', 'translate', 'ask'] as const;
 type ShortcutMode = (typeof shortcutModes)[number];
 export type ShortcutGroup = Record<ShortcutMode, string[][]>;
 export type ShortcutSlot = { mode: ShortcutMode; index: number };
+export type TransformShortcut = { id: string | null; combo: string[] };
 
 const sidedModifiers = {
   alt: ['left alt', 'right alt'],
@@ -72,15 +73,42 @@ function chordSignatures(combo: string[], platform?: string): string[] {
 
 export function findShortcutConflict(
   shortcuts: ShortcutGroup,
-  target: ShortcutSlot,
+  target: ShortcutSlot | undefined,
   combo: string[],
   platform?: string,
 ): ShortcutMode | undefined {
   const signatures = new Set(chordSignatures(combo, platform));
   return shortcutModes.find((mode) => shortcuts[mode].some((assigned, index) =>
-    (mode !== target.mode || index !== target.index) &&
+    (mode !== target?.mode || index !== target.index) &&
     chordSignatures(assigned, platform).some((signature) => signatures.has(signature)),
   ));
+}
+
+export function shortcutsOverlap(first: string[], second: string[], platform?: string): boolean {
+  const signatures = chordSignatures(first, platform);
+  return chordSignatures(second, platform).some((signature) => signatures.includes(signature));
+}
+
+export function transformAccelerator(combo: string[]): string | undefined {
+  const accelerator = toElectronAccelerator(combo);
+  if (!accelerator || combo.includes('Right Alt') || reservedShortcut(combo)) return;
+  const parts = accelerator.split('+');
+  const modifiers = ['alt', 'shift', 'commandorcontrol', 'super'];
+  const keys = parts.filter((part) => !modifiers.includes(part));
+  if (parts.length < 2 || keys.length !== 1 || !/^(?:[a-z0-9]|f(?:[1-9]|1[0-9]|2[0-4]))$/.test(keys[0])) return;
+  return accelerator;
+}
+
+export function usableTransformShortcuts(
+  shortcuts: ShortcutGroup, bindings: TransformShortcut[], platform?: string,
+): TransformShortcut[] {
+  const accepted: TransformShortcut[] = [];
+  for (const binding of bindings) {
+    if (!transformAccelerator(binding.combo) || findShortcutConflict(shortcuts, undefined, binding.combo, platform)
+      || accepted.some((other) => shortcutsOverlap(other.combo, binding.combo, platform))) continue;
+    accepted.push(binding);
+  }
+  return accepted;
 }
 
 export function removeDuplicateShortcuts(shortcuts: ShortcutGroup, platform?: string): ShortcutGroup {

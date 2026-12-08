@@ -1,5 +1,6 @@
 import type { SelectedText } from './dictationContext';
 import type { HudAction, ShortcutPhase } from './hudActions';
+import type { ShortcutGroup, TransformShortcut } from './shortcutBindings';
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('yapyap', {
@@ -31,16 +32,13 @@ contextBridge.exposeInMainWorld('yapyap', {
     ipcRenderer.send('app:set-appearance', appearance),
   setLaunchAtLogin: (enabled: boolean) => ipcRenderer.invoke('app:set-login-item', enabled),
   setSystemMute: (muted: boolean) => ipcRenderer.invoke('audio:set-mute', muted),
-  updateShortcuts: (shortcuts: {
-    dictate: string[][];
-    translate: string[][];
-    ask: string[][];
-  }) => ipcRenderer.invoke('shortcuts:update', shortcuts),
+  updateShortcuts: (shortcuts: ShortcutGroup, transforms: TransformShortcut[]) =>
+    ipcRenderer.invoke('shortcuts:update', shortcuts, transforms),
   setShortcutEditorOpen: (open: boolean) => ipcRenderer.send('shortcuts:editor', open),
   preparePaste: () => ipcRenderer.send('clipboard:prepare-paste'),
   captureDictationContext: () => ipcRenderer.invoke('dictation:capture-context'),
-  captureSelection: (allowCopy?: boolean, retryEditorCopy?: boolean) =>
-    ipcRenderer.invoke('selection:capture', allowCopy === true, retryEditorCopy === true),
+  captureSelection: (allowCopy?: boolean, retryEditorCopy?: boolean, trackSelectionStart?: boolean) =>
+    ipcRenderer.invoke('selection:capture', allowCopy === true, retryEditorCopy === true, trackSelectionStart === true),
   openAskUrl: (url: string) => ipcRenderer.invoke('ask:open-url', url),
   watchPasteCorrections: (text: string) => ipcRenderer.invoke('dictation:watch-corrections', text),
   readOtherApps: () => ipcRenderer.invoke('import:other-apps'),
@@ -61,6 +59,16 @@ contextBridge.exposeInMainWorld('yapyap', {
       cb(mode);
     ipcRenderer.on('trigger-mode', handler);
     return () => ipcRenderer.removeListener('trigger-mode', handler);
+  },
+  onTriggerTransform: (cb: (id: string | null) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, id: string | null) => cb(id);
+    ipcRenderer.on('trigger-transform', handler);
+    return () => ipcRenderer.removeListener('trigger-transform', handler);
+  },
+  onUnavailableTransformShortcuts: (cb: (ids: (string | null)[]) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, ids: (string | null)[]) => cb(ids);
+    ipcRenderer.on('transform-shortcuts:unavailable', handler);
+    return () => ipcRenderer.removeListener('transform-shortcuts:unavailable', handler);
   },
   onShortcutPhase: (cb: (phase: ShortcutPhase) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, phase: ShortcutPhase) => cb(phase);

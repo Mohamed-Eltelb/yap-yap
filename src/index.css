@@ -2532,6 +2532,35 @@ html.dark .yy-personalization-options > div {
   white-space: pre-wrap;
 }
 
+.yy-hud-transform {
+  width: min(400px, calc(100vw - 16px));
+}
+
+.yy-hud-transform-choices {
+  display: grid;
+  gap: 4px;
+  max-height: min(184px, calc(100vh - 74px));
+  overflow: auto;
+}
+
+.yy-hud-transform-choices button {
+  padding: 7px 10px;
+  border-radius: 6px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.yy-hud-transform-choices button:hover,
+.yy-hud-transform-choices button:focus-visible {
+  background: var(--bg-hover);
+}
+
+.yy-hud-transform-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .yy-hud-rewrite-status {
   margin: 0;
   padding: 8px 13px 0;

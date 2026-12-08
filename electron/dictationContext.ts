@@ -33,6 +33,8 @@ export interface SelectedText {
   focusedWindowId?: string;
   /** UI Automation identity for fields that may share a native window handle. */
   windowsFieldId?: string;
+  /** Windows selection offset when the field exposes one at capture. */
+  windowsSelectionStart?: number;
   /** The native in-cell editor must still have focus before an Excel rewrite can paste. */
   excelCellEditor?: string;
   /** Windows foreground process name (without .exe). */

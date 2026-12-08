@@ -12,6 +12,7 @@ import {
   Settings,
   TextQuote,
   Sun,
+  WandSparkles,
   X,
 } from 'lucide-react';
 import { OtherAppIcons, type ImportSource } from './OtherAppIcons';
@@ -77,6 +78,7 @@ export function Sidebar({
     { id: 'history', label: 'History', icon: <History className="w-[16px] h-[16px]" strokeWidth={1.8} /> },
     { id: 'dictionary', label: 'Dictionary', icon: <BookText className="w-[16px] h-[16px]" strokeWidth={1.8} /> },
     { id: 'snippets', label: 'Snippets', icon: <TextQuote className="w-[16px] h-[16px]" strokeWidth={1.8} /> },
+    { id: 'transforms', label: 'Transforms', icon: <WandSparkles className="w-[16px] h-[16px]" strokeWidth={1.8} /> },
   ];
 
   return (

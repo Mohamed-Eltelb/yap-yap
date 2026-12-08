@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { version } from '../../package.json';
-import { addCapturedKey, findShortcutConflict, pauseHoldCombo, reservedShortcut, ShortcutSlot, shortcutModes } from '../../electron/shortcutBindings';
+import { addCapturedKey, findShortcutConflict, pauseHoldCombo, reservedShortcut, ShortcutSlot, shortcutModes, shortcutsOverlap } from '../../electron/shortcutBindings';
+import { transformShortcuts } from '../services/transforms';
+import { formatKeyName } from '../utils/shortcutKeys';
 import {
   ArrowUpRight,
   ChevronRight,
@@ -70,19 +72,6 @@ interface Props {
   onOpenImport: () => void;
   /** Opens first-run setup again. */
   onRunSetup: () => void;
-}
-
-function formatKeyName(e: KeyboardEvent): string {
-  if (e.code === 'AltRight') return 'Right Alt';
-  if (e.code === 'AltLeft') return 'Left Alt';
-  if (e.code === 'ShiftRight') return 'Right Shift';
-  if (e.code === 'ShiftLeft') return 'Left Shift';
-  if (e.code === 'ControlRight') return 'Right Ctrl';
-  if (e.code === 'ControlLeft') return 'Left Ctrl';
-  if (e.code === 'Space') return 'Space';
-  if (e.code.startsWith('Key')) return e.code.slice(3);
-  if (e.code.startsWith('Digit')) return e.code.slice(5);
-  return e.key.length === 1 ? e.key.toUpperCase() : e.key;
 }
 
 /** AI cleanup levels, as Wispr Flow names them. None is cleanup off. */
@@ -291,7 +280,10 @@ export function SettingsModal({
       e.preventDefault();
       e.stopPropagation();
       const combo = [...pressed.keys()];
-      const conflict = findShortcutConflict(settings.shortcuts, capturingTarget, combo, window.yapyap?.platform);
+      const platform = window.yapyap?.platform;
+      const conflict = findShortcutConflict(settings.shortcuts, capturingTarget, combo, platform)
+        || transformShortcuts(settings.transformPickerShortcut, settings.transforms).some((binding) =>
+          shortcutsOverlap(binding.combo, combo, platform));
       setCapturingTarget(null);
       if (window.yapyap?.platform === 'win32' && reservedShortcut(combo)) {
         setShortcutError({ target: capturingTarget, combo, reason: 'reserved' });
@@ -316,7 +308,7 @@ export function SettingsModal({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [open, activeTab, capturingTarget, settings.shortcuts, onUpdateSettings]);
+  }, [open, activeTab, capturingTarget, settings.shortcuts, settings.transforms, settings.transformPickerShortcut, onUpdateSettings]);
 
   if (!open) return null;
 

@@ -16,7 +16,7 @@ import { exec } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
-import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator } from './shortcutBindings';
+import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator, transformAccelerator, usableTransformShortcuts, type TransformShortcut } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
 import {
   launchedHiddenAtLogin,
@@ -85,7 +85,7 @@ let hudWindow: BrowserWindow | null = null;
 let hudReady = false;
 let hudPayload: {
   show: boolean;
-  state?: { status?: string; mode?: string; paused?: boolean; busyNotice?: boolean; shortcutList?: unknown[] };
+  state?: { status?: string; mode?: string; paused?: boolean; busyNotice?: boolean; shortcutList?: unknown[]; transformName?: string };
 } = { show: false };
 let hudDisplayId: number | undefined;
 let tray: Tray | null = null;
@@ -152,7 +152,7 @@ let escapeRegistered = false;
 function syncEscapeCancel() {
   const state = hudPayload.state;
   // Esc also cancels a dictation still processing.
-  const recording = state?.status === 'recording' || state?.status === 'processing';
+  const recording = state?.status === 'recording' || state?.status === 'processing' || state?.status === 'transform-picker';
   if (recording === escapeRegistered) return;
   if (recording) {
     escapeRegistered = globalShortcut.register('Escape', () => {
@@ -587,6 +587,10 @@ function createTray(): void {
         label: 'Ask anything',
         click: () => mainWindow?.webContents.send('trigger-mode', 'ask'),
       },
+      {
+        label: 'Transforms…',
+        click: () => mainWindow?.webContents.send('trigger-transform', null),
+      },
       { type: 'separator' },
       {
         label: 'Quit Yap Yap',
@@ -603,7 +607,7 @@ function createTray(): void {
   }
 }
 
-function registerAppShortcuts(shortcuts: ShortcutGroup): boolean {
+function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformShortcut[]): boolean {
   const unique = removeDuplicateShortcuts(shortcuts, process.platform);
   globalShortcut.unregisterAll();
   escapeRegistered = false;
@@ -631,6 +635,22 @@ function registerAppShortcuts(shortcuts: ShortcutGroup): boolean {
       }
     }
   }
+  const usable = usableTransformShortcuts(unique, transforms, process.platform);
+  const unavailable = transforms.filter((binding) => binding.combo.length > 0 && !usable.includes(binding))
+    .map(({ id }) => id);
+  for (const { id, combo } of usable) {
+    const accelerator = transformAccelerator(combo);
+    try {
+      if (accelerator && globalShortcut.register(accelerator, () => mainWindow?.webContents.send('trigger-transform', id))) {
+        maskCombos.push(combo);
+        continue;
+      }
+    } catch {
+      // The current desktop can reject an otherwise valid accelerator.
+    }
+    unavailable.push(id);
+  }
+  mainWindow?.webContents.send('transform-shortcuts:unavailable', unavailable);
   try {
     registerModifierShortcuts(modifierShortcuts, {
       appStatus: () => {
@@ -793,7 +813,7 @@ async function copyWindowsSelection(
 }
 
 async function captureWindowsSelection(
-  window: string, allowCopy: boolean, original?: SelectedText, retryEditorCopy = false,
+  window: string, allowCopy: boolean, original?: SelectedText, retryEditorCopy = false, trackSelectionStart = false,
 ): Promise<SelectedText | undefined> {
   const excelEditor = nativeExcelCellEditor(window);
   const focus = nativeFocusedWindow(window);
@@ -813,6 +833,11 @@ async function captureWindowsSelection(
     selectionLog().info(`capture missed (native=${nativeSelectionAvailable()}, allowCopy=${allowCopy}, rewrite=${!!original}, focus=${focus !== 0n})`);
     return;
   }
+  const field = trackSelectionStart && selection.editable && !selection.truncated
+    ? await readNativeRewriteField(window, true, 180) : undefined;
+  const windowsSelectionStart = field && field.selectionStart >= 0 && field.id === selection.windowsFieldId
+    && normalizeSelectionText(field.text.slice(field.selectionStart)).startsWith(normalizeSelectionText(selection.text))
+    ? field.selectionStart : undefined;
   if (foregroundWindow() !== window || nativeExcelCellEditor(window) !== excelEditor
     || (focus && nativeFocusedWindow(window) !== focus)) {
     selectionLog().info(`capture dropped: target changed (process=${selection.process ?? '?'}, viaCopy=${!!selection.viaCopy})`);
@@ -825,6 +850,7 @@ async function captureWindowsSelection(
     windowId: window,
     focusedWindowId,
     excelCellEditor,
+    windowsSelectionStart,
   };
 }
 
@@ -868,7 +894,9 @@ async function pasteWindowsRewrite(
     saveClipboardBackup(),
     readNativeRewriteField(window, true, 180),
   ]);
-  if (!await waitForModifiersRelease(window, 250) || clipboardSequence() !== before) {
+  const moved = selection.windowsSelectionStart !== undefined
+    && (field?.selectionStart !== selection.windowsSelectionStart || field.id !== selection.windowsFieldId);
+  if (moved || !await waitForModifiersRelease(window, 250) || clipboardSequence() !== before) {
     discardClipboardBackup(backup);
     return 'not-sent';
   }
@@ -1121,8 +1149,9 @@ app.whenReady().then(() => {
     fromMainFrame(event) && typeof version === 'string' ? getReleaseNotes(version, releaseNotesCachePath()) : null);
   ipcMain.handle('window:is-visible', (event) => fromMainFrame(event) ? Boolean(mainWindow?.isVisible()) : false);
 
-  ipcMain.handle('shortcuts:update', (_e, shortcuts) => {
-    return registerAppShortcuts(shortcuts);
+  ipcMain.handle('shortcuts:update', (event, shortcuts: ShortcutGroup, transforms: TransformShortcut[] = []) => {
+    if (!fromMainFrame(event)) return false;
+    return registerAppShortcuts(shortcuts, transforms);
   });
 
   ipcMain.on('shortcuts:editor', (event, open: boolean) => {
@@ -1225,8 +1254,8 @@ app.whenReady().then(() => {
     if (win32Available() && isOwnProcessWindow(foregroundWindow())) return;
     return withWaylandTarget(captureDictationContext);
   });
-  // Text selected in another app, for Ask anything. Text selected in Yap Yap's own window is not read.
-  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean, retryEditorCopy?: boolean) => {
+  // Text selected in another app, for Ask anything and Transforms.
+  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean, retryEditorCopy?: boolean, trackSelectionStart?: boolean) => {
     if (event.sender !== mainWindow?.webContents) return;
     if (isMainWindowFocused()) {
       selectionLog().info('capture skipped: mainWindow is focused');
@@ -1249,7 +1278,7 @@ app.whenReady().then(() => {
       selectionLog().info('capture skipped: own process is foreground');
       return;
     }
-    return captureWindowsSelection(windowId, allowCopy === true, undefined, retryEditorCopy === true);
+    return captureWindowsSelection(windowId, allowCopy === true, undefined, retryEditorCopy === true, trackSelectionStart === true);
   });
   // A website the user asked Ask anything to open. Only web addresses: see webUrl.
   ipcMain.handle('ask:open-url', async (event, address: unknown) => {

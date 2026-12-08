@@ -1,4 +1,5 @@
 import { removeDuplicateShortcuts } from '../../electron/shortcutBindings';
+import { readTransforms, readTransformShortcut } from './transforms';
 import {
   DEFAULT_SETTINGS,
   INITIAL_DICTIONARY,
@@ -248,6 +249,8 @@ export function sanitizeLoadedState(
     settings: {
       ...DEFAULT_SETTINGS,
       ...(raw.settings ?? {}),
+      transforms: readTransforms(raw.settings?.transforms),
+      transformPickerShortcut: readTransformShortcut(raw.settings?.transformPickerShortcut, DEFAULT_SETTINGS.transformPickerShortcut),
       writingPreferences: parseWritingPreferences(raw.settings?.writingPreferences).join('\n'),
       styleCorrections: stampStyleCorrections(parseStyleCorrections(raw.settings?.styleCorrections)),
       retainedStyleSamples: parseRetainedStyles(raw.settings?.retainedStyleSamples),

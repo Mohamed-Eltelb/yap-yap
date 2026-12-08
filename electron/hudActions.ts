@@ -15,6 +15,7 @@ export type HudAction =
   }
   | { type: 'update-hide'; key: string }
   | { type: 'copy'; text: string }
+  | { type: 'apply-transform'; id: string }
   | { type: 'select-target'; target: string };
 
 /** What a hook shortcut press asks the HUD to show. */

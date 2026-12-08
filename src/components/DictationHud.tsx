@@ -8,12 +8,15 @@ import { YapLogo } from './YapLogo';
 import { SelectionQuote } from './SelectionQuote';
 
 export interface HudState {
-  status: 'idle' | 'armed' | 'recording' | 'processing' | 'cancelled' | 'notice' | 'result' | 'error' | 'update';
+  status: 'idle' | 'armed' | 'recording' | 'processing' | 'cancelled' | 'notice' | 'result' | 'error' | 'update' | 'transform-picker';
   mode: DictationMode;
   levels: number[];
   /** Shown when status is `update`. */
   update?: HudUpdateBanner;
   resultText?: string;
+  transformName?: string;
+  transformChoices?: { id: string; name: string }[];
+  transformMessage?: string;
   /** Windows rewrite whose paste could not be sent. */
   rewritePaste?: 'not-sent';
   questionText?: string;
@@ -52,6 +55,7 @@ interface Props {
   onSelectTarget: (target: string) => void;
   onEditTargets: () => void;
   onCopyResult: (text: string) => void;
+  onApplyTransform?: (id: string) => void;
   onDismissResult: () => void;
   onUpdateDownload?: () => void;
   onUpdateInstall?: () => void;
@@ -148,7 +152,7 @@ export type PillState = 'armed' | 'recording' | 'paused' | 'thinking' | 'closing
 export function pillStateFor(hud: HudState): PillState | undefined {
   if (hud.status === 'armed') return hud.shortcutList ? undefined : 'armed';
   if (hud.status === 'recording') return hud.paused ? 'paused' : 'recording';
-  if (hud.status === 'processing') return 'thinking';
+  if (hud.status === 'processing' && !hud.transformName) return 'thinking';
   return undefined;
 }
 
@@ -201,6 +205,7 @@ export function DictationHud({
   onSelectTarget,
   onEditTargets,
   onCopyResult,
+  onApplyTransform,
   onDismissResult,
   onUpdateDownload,
   onUpdateInstall,
@@ -312,6 +317,28 @@ export function DictationHud({
               <kbd>{combos.map((combo) => combo.join(' + ')).join(' or ')}</kbd>
             </div>
           ))}
+        </section>
+      )}
+      {hud.status === 'transform-picker' && (
+        <section className="yy-hud-message yy-hud-transform" aria-label="Choose a transform">
+          <header>
+            <span>Transforms</span>
+            <button type="button" className="yy-hud-icon" aria-label="Close transforms" onClick={onDismissResult}><X size={16} /></button>
+          </header>
+          <div className="yy-hud-transform-choices">
+            {hud.transformChoices?.map(({ id, name }) => (
+              <button key={id} type="button" onClick={() => onApplyTransform?.(id)}>{name}</button>
+            ))}
+          </div>
+        </section>
+      )}
+      {hud.status === 'processing' && hud.transformName && (
+        <section className="yy-hud-message" aria-label="Applying transform">
+          <header>
+            <span>{hud.transformName}</span>
+            <button type="button" className="yy-hud-icon" aria-label="Cancel transform" onClick={onCancel}><X size={16} /></button>
+          </header>
+          <p role="status">{hud.transformName === 'Transforms' ? 'Reading selection…' : 'Applying transform…'}</p>
         </section>
       )}
       {hud.status === 'processing' && hud.busyNotice && (
@@ -488,16 +515,18 @@ export function DictationHud({
         </section>
       )}
       {(hud.status === 'error' || (hud.status === 'result' && hud.mode !== 'ask')) && (
-        <section className="yy-hud-message" aria-label={hud.status === 'error' ? 'Recording error' : 'Recording result'}>
+        <section className={hud.transformName ? 'yy-hud-message yy-hud-transform' : 'yy-hud-message'}
+          aria-label={hud.transformName ? 'Transform result' : hud.status === 'error' ? 'Recording error' : 'Recording result'}>
           <header>
-            <span>{hud.mode === 'translate' ? 'Translate' : hud.mode === 'ask' ? 'Ask anything' : 'Dictate'}</span>
+            <span>{hud.transformName ?? modeLabels[hud.mode]}</span>
             {hud.status === 'result' && resultText && (
               <CopyButton label="Copy result" onCopy={() => onCopyResult(resultText)} />
             )}
             <button type="button" className="yy-hud-icon" aria-label="Dismiss" onClick={onDismissResult}><X size={16} /></button>
           </header>
-          <p dir="auto" role={hud.status === 'error' ? 'alert' : undefined}>{hud.status === 'error' ? hud.errorText : resultText}</p>
-          {hud.status === 'error' && (
+          {hud.transformMessage && <p className="yy-hud-rewrite-status">{hud.transformMessage}</p>}
+          <p className={hud.transformName ? 'yy-hud-transform-text' : undefined} dir="auto" role={hud.status === 'error' ? 'alert' : undefined}>{hud.status === 'error' ? hud.errorText : resultText}</p>
+          {hud.status === 'error' && !hud.transformName && (
             <button type="button" className="yy-hud-retry" onClick={onRetry}>Try again</button>
           )}
         </section>

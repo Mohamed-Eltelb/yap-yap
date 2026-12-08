@@ -9,6 +9,7 @@ import { version } from '../../package.json';
 const engine = vi.hoisted(() => ({
   transcribeAudio: vi.fn(),
   processTranscriptWithLlm: vi.fn(),
+  transformSelectedText: vi.fn(),
   detectWritingStyle: vi.fn(),
 }));
 vi.mock('../services/providers/engine', async (importActual) => ({ ...await importActual<object>(), ...engine }));
@@ -42,7 +43,8 @@ type PasteEdits = { words: string[]; edited?: string };
 const desktop = {
   trigger: undefined as ((mode: string) => void) | undefined,
   phase: undefined as ((phase: string) => void) | undefined,
-  action: undefined as ((action: { type: string }) => void) | undefined,
+  action: undefined as ((action: { type: string; id?: string }) => void) | undefined,
+  transform: undefined as ((id: string | null) => void) | undefined,
   context: {} as Context,
   edits: { words: [] } as PasteEdits,
   api: {} as Record<string, ReturnType<typeof vi.fn>>,
@@ -53,6 +55,7 @@ function installDesktop() {
     onTriggerMode: vi.fn((callback) => { desktop.trigger = callback; return () => undefined; }),
     onHudAction: vi.fn((callback) => { desktop.action = callback; return () => undefined; }),
     onShortcutPhase: vi.fn((callback) => { desktop.phase = callback; return () => undefined; }),
+    onTriggerTransform: vi.fn((callback) => { desktop.transform = callback; return () => undefined; }),
     toggleHud: vi.fn(),
     captureDictationContext: vi.fn(async () => desktop.context),
     captureSelection: vi.fn(),
@@ -128,6 +131,7 @@ beforeEach(() => {
   desktop.trigger = undefined;
   desktop.phase = undefined;
   desktop.action = undefined;
+  desktop.transform = undefined;
   desktop.context = { domain: 'mail.google.com', textBefore: '', textAfter: '' };
   desktop.edits = { words: [] };
   installDesktop();
@@ -142,6 +146,82 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   delete (window as unknown as { yapyap?: unknown }).yapyap;
+});
+
+describe('Transforms', () => {
+  const selection = { text: 'a roug draft', editable: true, truncated: false };
+
+  it('rewrites through the picker without recording and uses the verified selection paste', async () => {
+    seed();
+    desktop.api.captureSelection.mockResolvedValue(selection);
+    engine.transformSelectedText.mockResolvedValue('A rough draft.');
+    render(<App />);
+    await waitFor(() => expect(desktop.transform).toBeDefined());
+    await act(async () => { desktop.transform!(null); });
+    await userEvent.click(await screen.findByRole('button', { name: 'Polish' }));
+    await waitFor(() => expect(desktop.api.replaceSelection).toHaveBeenCalledWith(selection, 'A rough draft.', expect.any(Boolean), true));
+    expect(startAudioRecording).not.toHaveBeenCalled();
+    expect(desktop.api.pasteText).not.toHaveBeenCalled();
+  });
+
+  it('shows a copyable result when a direct shortcut cannot replace the original selection', async () => {
+    seed();
+    desktop.api.captureSelection.mockResolvedValue(selection);
+    desktop.api.replaceSelection.mockResolvedValue('not-sent');
+    engine.transformSelectedText.mockResolvedValue('A rough draft.');
+    render(<App />);
+    await waitFor(() => expect(desktop.transform).toBeDefined());
+    await act(async () => { desktop.transform!('polish'); });
+    expect(await screen.findByText('A rough draft.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Copy result' }));
+    expect(desktop.api.copyText).toHaveBeenCalledWith('A rough draft.');
+  });
+
+  it('does not send a truncated selection to the provider', async () => {
+    seed();
+    desktop.api.captureSelection.mockResolvedValue({ ...selection, truncated: true });
+    render(<App />);
+    await waitFor(() => expect(desktop.transform).toBeDefined());
+    await act(async () => { desktop.transform!('polish'); });
+    expect(await screen.findByText('Select a shorter passage and try again.')).toBeTruthy();
+    expect(engine.transformSelectedText).not.toHaveBeenCalled();
+  });
+
+  it('discards a reply that arrives after cancellation', async () => {
+    seed();
+    desktop.api.captureSelection.mockResolvedValue(selection);
+    let finish!: (text: string) => void;
+    engine.transformSelectedText.mockReturnValue(new Promise<string>((resolve) => { finish = resolve; }));
+    render(<App />);
+    await waitFor(() => expect(desktop.transform).toBeDefined());
+    await act(async () => { desktop.transform!('polish'); });
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel transform' }));
+    await act(async () => { finish('A rough draft.'); });
+    expect(desktop.api.replaceSelection).not.toHaveBeenCalled();
+    expect(screen.queryByText('A rough draft.')).toBeNull();
+  });
+
+  it('persists a custom prompt with its recorded shortcut', async () => {
+    seed();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Transforms' }));
+    await user.click(screen.getByRole('button', { name: 'New transform' }));
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Make a list');
+    await user.type(screen.getByRole('textbox', { name: 'Prompt' }), 'Turn the selection into a list.');
+    await user.click(screen.getByRole('button', { name: 'Set shortcut' }));
+    await user.keyboard('{Control>}{Shift>}{F9}{/Shift}{/Control}');
+    expect(screen.getByRole('alert').textContent).toContain('already in use');
+    await user.click(screen.getByRole('button', { name: 'Set shortcut' }));
+    await user.keyboard('{Control>}{Shift>}{F8}{/Shift}{/Control}');
+    await user.click(screen.getByRole('button', { name: 'Save transform' }));
+    const saved = store.saves.at(-1) as { settings: SettingsState };
+    expect(saved.settings.transforms.at(-1)).toMatchObject({
+      name: 'Make a list',
+      prompt: 'Turn the selection into a list.',
+      shortcut: ['Left Ctrl', 'Left Shift', 'F8'],
+    });
+  });
 });
 
 describe('Startup updates', () => {

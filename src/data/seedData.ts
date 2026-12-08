@@ -3,6 +3,7 @@ import {
   HistoryItem,
   SettingsState,
 } from '../types/app';
+import { BUILT_IN_TRANSFORMS, DEFAULT_TRANSFORM_PICKER } from '../services/transforms';
 
 export const DEFAULT_SETTINGS: SettingsState = {
   shortcuts: {
@@ -10,6 +11,8 @@ export const DEFAULT_SETTINGS: SettingsState = {
     translate: [['Right Alt', 'Right Shift']],
     ask: [['Right Alt', 'Space']],
   },
+  transforms: BUILT_IN_TRANSFORMS,
+  transformPickerShortcut: DEFAULT_TRANSFORM_PICKER,
   interfaceLanguage: 'English (US)',
   translationTargets: ['Arabic (Egypt)', 'English (US)'],
   languageVariants: ['English (US)', 'Arabic (Egypt)'],
