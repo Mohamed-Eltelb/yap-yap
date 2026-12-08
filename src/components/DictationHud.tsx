@@ -152,7 +152,7 @@ export type PillState = 'armed' | 'recording' | 'paused' | 'thinking' | 'closing
 export function pillStateFor(hud: HudState): PillState | undefined {
   if (hud.status === 'armed') return hud.shortcutList ? undefined : 'armed';
   if (hud.status === 'recording') return hud.paused ? 'paused' : 'recording';
-  if (hud.status === 'processing' && !hud.transformName) return 'thinking';
+  if (hud.status === 'processing') return 'thinking';
   return undefined;
 }
 
@@ -320,26 +320,21 @@ export function DictationHud({
         </section>
       )}
       {hud.status === 'transform-picker' && (
-        <section className="yy-hud-message yy-hud-transform" aria-label="Choose a transform">
-          <header>
-            <span>Transforms</span>
-            <button type="button" className="yy-hud-icon" aria-label="Close transforms" onClick={onDismissResult}><X size={16} /></button>
+        <section className="yy-hud-targets yy-hud-transform-picker" aria-label="Choose a transform">
+          <header className="flex items-center justify-between gap-2 px-1.5 font-semibold">
+            Transforms
+            <button type="button" className="yy-hud-icon" aria-label="Close transforms" onClick={onDismissResult}><X size={14} /></button>
           </header>
-          <div className="yy-hud-transform-choices">
-            {hud.transformChoices?.map(({ id, name }) => (
-              <button key={id} type="button" onClick={() => onApplyTransform?.(id)}>{name}</button>
-            ))}
-          </div>
+          {hud.transformChoices?.map(({ id, name }) => (
+            <button key={id} type="button" onClick={() => onApplyTransform?.(id)}>{name}</button>
+          ))}
         </section>
       )}
       {hud.status === 'processing' && hud.transformName && (
-        <section className="yy-hud-message" aria-label="Applying transform">
-          <header>
-            <span>{hud.transformName}</span>
-            <button type="button" className="yy-hud-icon" aria-label="Cancel transform" onClick={onCancel}><X size={16} /></button>
-          </header>
-          <p role="status">{hud.transformName === 'Transforms' ? 'Reading selection…' : 'Applying transform…'}</p>
-        </section>
+        <div className="yy-hud-mode yy-hud-translate">
+          <span className="min-w-0 truncate">{hud.transformName}</span>
+          <button type="button" className="yy-hud-target" aria-label="Cancel transform" onClick={onCancel}><X size={12} /></button>
+        </div>
       )}
       {hud.status === 'processing' && hud.busyNotice && (
         <section className="yy-hud-busy" role="alert">
@@ -515,7 +510,7 @@ export function DictationHud({
         </section>
       )}
       {(hud.status === 'error' || (hud.status === 'result' && hud.mode !== 'ask')) && (
-        <section className={hud.transformName ? 'yy-hud-message yy-hud-transform' : 'yy-hud-message'}
+        <section className="yy-hud-message"
           aria-label={hud.transformName ? 'Transform result' : hud.status === 'error' ? 'Recording error' : 'Recording result'}>
           <header>
             <span>{hud.transformName ?? modeLabels[hud.mode]}</span>

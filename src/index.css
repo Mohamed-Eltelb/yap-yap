@@ -2532,28 +2532,17 @@ html.dark .yy-personalization-options > div {
   white-space: pre-wrap;
 }
 
-.yy-hud-transform {
-  width: min(400px, calc(100vw - 16px));
+.yy-hud-transform-picker {
+  position: static;
+  width: min(235px, calc(100vw - 16px));
+  max-height: min(220px, calc(100vh - 20px));
+  color: #f5f5f5;
+  font-size: 12px;
 }
 
-.yy-hud-transform-choices {
-  display: grid;
-  gap: 4px;
-  max-height: min(184px, calc(100vh - 74px));
-  overflow: auto;
-}
-
-.yy-hud-transform-choices button {
-  padding: 7px 10px;
-  border-radius: 6px;
-  text-align: start;
+.yy-hud-transform-picker > button {
+  padding-block: 6px;
   overflow-wrap: anywhere;
-  cursor: pointer;
-}
-
-.yy-hud-transform-choices button:hover,
-.yy-hud-transform-choices button:focus-visible {
-  background: var(--bg-hover);
 }
 
 .yy-hud-transform-text {
