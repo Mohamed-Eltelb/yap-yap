@@ -193,6 +193,23 @@ describe('Transforms', () => {
     expect(desktop.api.copyText).toHaveBeenCalledWith('A rough draft.');
   });
 
+  it.each([
+    ['confirmed', 'Selection replaced.'],
+    ['unverified', 'Paste sent.'],
+  ] as const)('uses a brief notice after a %s Prompt Engineer paste', async (delivery, notice) => {
+    seed();
+    desktop.api.captureSelection.mockResolvedValue(selection);
+    desktop.api.replaceSelection.mockResolvedValue(delivery);
+    const prompt = '**Objective**\n\nHelp the user.\n\n1. Explain the term.';
+    engine.transformSelectedText.mockResolvedValue(prompt);
+    render(<App />);
+    await waitFor(() => expect(desktop.transform).toBeDefined());
+    await act(async () => { desktop.transform!('prompt-engineer'); });
+    expect(await screen.findByText(notice)).toBeTruthy();
+    expect(desktop.api.replaceSelection).toHaveBeenCalledWith(selection, prompt, expect.any(Boolean), true);
+    expect(screen.queryByRole('region', { name: 'Transform result' })).toBeNull();
+  });
+
   it('does not send a truncated selection to the provider', async () => {
     seed();
     desktop.api.captureSelection.mockResolvedValue({ ...selection, truncated: true });

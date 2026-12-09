@@ -1510,15 +1510,15 @@ export function App() {
           transformPastingRef.current = false;
         }
       }
-      if (delivery === 'confirmed') {
-        publish({ status: 'notice', noticeText: 'Selection replaced.' });
+      if (delivery !== 'not-sent') {
+        // Rich text editors can accept the paste and expose the rendered text without Markdown.
+        publish({ status: 'notice', noticeText: delivery === 'confirmed' ? 'Selection replaced.' : 'Paste sent.' });
       } else {
         publish({
           status: 'result',
           resultText,
-          transformMessage: delivery === 'unverified' ? 'Paste sent. Check the original app.'
-            : canAutoPaste ? 'The selection couldn’t be replaced.'
-              : settings.autoPaste ? 'Copy the rewrite to use it elsewhere.' : undefined,
+          transformMessage: canAutoPaste ? 'The selection couldn’t be replaced.'
+            : settings.autoPaste ? 'Copy the rewrite to use it elsewhere.' : undefined,
         });
       }
     } catch (error) {
