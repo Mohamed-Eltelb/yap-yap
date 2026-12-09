@@ -193,10 +193,7 @@ describe('Transforms', () => {
     expect(desktop.api.copyText).toHaveBeenCalledWith('A rough draft.');
   });
 
-  it.each([
-    ['confirmed', 'Selection replaced.'],
-    ['unverified', 'Paste sent.'],
-  ] as const)('uses a brief notice after a %s Prompt Engineer paste', async (delivery, notice) => {
+  it.each(['confirmed', 'unverified'] as const)('closes the HUD silently after a %s Prompt Engineer paste', async (delivery) => {
     seed();
     desktop.api.captureSelection.mockResolvedValue(selection);
     desktop.api.replaceSelection.mockResolvedValue(delivery);
@@ -205,8 +202,8 @@ describe('Transforms', () => {
     render(<App />);
     await waitFor(() => expect(desktop.transform).toBeDefined());
     await act(async () => { desktop.transform!('prompt-engineer'); });
-    expect(await screen.findByText(notice)).toBeTruthy();
     expect(desktop.api.replaceSelection).toHaveBeenCalledWith(selection, prompt, expect.any(Boolean), true);
+    expect(lastHud()).toMatchObject({ status: 'idle' });
     expect(screen.queryByRole('region', { name: 'Transform result' })).toBeNull();
   });
 

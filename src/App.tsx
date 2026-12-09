@@ -1511,8 +1511,7 @@ export function App() {
         }
       }
       if (delivery !== 'not-sent') {
-        // Rich text editors can accept the paste and expose the rendered text without Markdown.
-        publish({ status: 'notice', noticeText: delivery === 'confirmed' ? 'Selection replaced.' : 'Paste sent.' });
+        closeTransform();
       } else {
         publish({
           status: 'result',
@@ -1526,7 +1525,7 @@ export function App() {
         publish({ status: 'error', errorText: error instanceof Error ? error.message : 'Couldn’t transform the selection.' });
       }
     }
-  }, [appState.providers, appState.settings]);
+  }, [appState.providers, appState.settings, closeTransform]);
 
   const retryHud = useCallback(() => {
     const current = hudRef.current;
