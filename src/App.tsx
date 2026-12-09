@@ -828,8 +828,8 @@ export function App() {
                 // the text near the caret goes only with context awareness on.
                 destination: location && {
                   ...location,
-                  textBefore: shareText ? destination.textBefore || undefined : undefined,
-                  textAfter: shareText ? destination.textAfter || undefined : undefined,
+                  textBefore: shareText ? destination.textBefore : undefined,
+                  textAfter: shareText ? destination.textAfter : undefined,
                 },
                 // Snippet phrases must survive cleanup to expand. Their saved text is never sent.
                 // Spaced out ("my address 12"), so cleanup writes the words, not "address12".
@@ -1022,7 +1022,7 @@ export function App() {
         // A snippet at the start keeps its text exactly; fitting would lowercase its first letter.
         // An Ask answer is copied without the Markdown its card renders.
         // A rewrite pastes as the model wrote it: the selection may itself be Markdown.
-        const delivered = mode === 'dictate' && !startsWithSnippet
+        const delivered = mode === 'dictate' && appState.settings.smartCleanup && !startsWithSnippet
           ? fitToSurroundingText(finalText, destination?.textBefore, dictWords)
           : mode === 'ask' && !replaceSelection ? answerAsPlainText(finalText) : finalText;
         if (dropped()) return;

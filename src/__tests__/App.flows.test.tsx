@@ -635,6 +635,34 @@ describe('Dictation flow', () => {
     expect(cleanupOptions().destination).toEqual({ domain: 'mail.google.com', application: undefined, textBefore: undefined, textAfter: undefined });
     expect(engine.detectWritingStyle.mock.calls[0][2].existingWriting).toBeUndefined();
   });
+
+  it('tells cleanup when the focused field is empty', async () => {
+    seed();
+    await dictate();
+
+    expect(cleanupOptions().destination).toMatchObject({ textBefore: '', textAfter: '' });
+    expect(desktop.api.pasteText).toHaveBeenCalledWith('Hey Sam. See you soon.', false);
+  });
+
+  it('inserts a dictated word between the two sides of the caret', async () => {
+    seed();
+    desktop.context = { textBefore: "It doesn't open for ", textAfter: ' if it pasted.' };
+    engine.transcribeAudio.mockResolvedValue('Polishing.');
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'polishing' });
+    await dictate();
+
+    expect(cleanupOptions().destination).toMatchObject(desktop.context);
+    expect(desktop.api.pasteText).toHaveBeenCalledWith('polishing', false);
+  });
+
+  it('pastes the raw transcript at the caret with cleanup set to None', async () => {
+    seed({ settings: { smartCleanup: false } });
+    desktop.context = { textBefore: 'It does not open for', textAfter: ' if it pasted.' };
+    engine.transcribeAudio.mockResolvedValue('Polishing');
+    await dictate();
+
+    expect(desktop.api.pasteText).toHaveBeenCalledWith('Polishing', false);
+  });
 });
 
 describe('Starting styles', () => {

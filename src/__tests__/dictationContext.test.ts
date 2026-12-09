@@ -92,6 +92,16 @@ describe('dictationContext Windows helper recovery and selection routing', () =>
     expect(children[0].kill).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves empty text from a successful Windows field read', async () => {
+    const mod = await import('../../electron/dictationContext');
+
+    const context = mod.captureDictationContext();
+    children[0].reply(1, { application: 'Google Chrome', textBefore: '', textAfter: '' });
+
+    await expect(context).resolves.toMatchObject({ textBefore: '', textAfter: '' });
+    mod.stopDictationContext();
+  });
+
   it('recycles a cold-start PowerShell helper after two consecutive timeouts and recovers on the next call', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));

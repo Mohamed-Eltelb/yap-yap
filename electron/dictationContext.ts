@@ -111,6 +111,14 @@ if ($process.ProcessName -match '^(chrome|msedge|firefox|brave|vivaldi|opera|arc
 
 if ($element.Current.Name -notmatch 'address.*bar|search or enter address' -and
     $element.Current.AutomationId -notin @('addressEditBox', 'urlbar-input')) {
+  $value = $null
+  if ($element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value) -and
+      !$value.Current.IsReadOnly -and $value.Current.Value -ceq '') {
+    # An empty control can still expose its label through a Chromium text range.
+    $context.textBefore = ''
+    $context.textAfter = ''
+    return ($context | ConvertTo-Json -Compress)
+  }
   $pattern = $null
   if ($element.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
     $selection = $pattern.GetSelection() | Select-Object -First 1
@@ -120,18 +128,28 @@ if ($element.Current.Name -notmatch 'address.*bar|search or enter address' -and
       $start = [Windows.Automation.Text.TextPatternRangeEndpoint]::Start
       $end = [Windows.Automation.Text.TextPatternRangeEndpoint]::End
       $character = [Windows.Automation.Text.TextUnit]::Character
+      $field = $pattern.DocumentRange
+      if ($selection.CompareEndpoints($start, $field, $start) -lt 0 -or $selection.CompareEndpoints($end, $field, $end) -gt 0) {
+        return ($context | ConvertTo-Json -Compress)
+      }
       $before = $selection.Clone()
       [void]$before.MoveEndpointByUnit($start, $character, -240)
+      # Chromium ranges can move past the focused control into the rest of the page.
+      if ($before.CompareEndpoints($start, $field, $start) -lt 0) {
+        $before.MoveEndpointByRange($start, $field, $start)
+      }
       $after = $selection.Clone()
       [void]$after.MoveEndpointByUnit($end, $character, 120)
+      if ($after.CompareEndpoints($end, $field, $end) -gt 0) {
+        $after.MoveEndpointByRange($end, $field, $end)
+      }
       $textBefore = $before.GetText(240)
       $textAfter = $after.GetText(120)
       # Chromium editors expose their placeholder as content. Treat that as an empty field.
       $labels = @($element.Current.Name, $element.Current.HelpText) | Where-Object { $_ }
-      if (($textBefore + $textAfter).Trim() -notin $labels) {
-        $context.textBefore = $textBefore
-        $context.textAfter = $textAfter
-      }
+      if (($textBefore + $textAfter).Trim() -in $labels) { $textBefore = ''; $textAfter = '' }
+      $context.textBefore = $textBefore
+      $context.textAfter = $textAfter
     }
   }
 }
@@ -450,8 +468,8 @@ export async function captureDictationContext(): Promise<DictationContext | unde
         application: data.application.trim().slice(0, 100),
         domain: browserDomain(data.address),
         // Not trimmed: whitespace at the caret decides spacing.
-        textBefore: typeof data.textBefore === 'string' ? nearbyText(data.textBefore, 'before') : undefined,
-        textAfter: typeof data.textAfter === 'string' ? nearbyText(data.textAfter, 'after') : undefined,
+        textBefore: typeof data.textBefore === 'string' ? nearbyText(data.textBefore, 'before') ?? '' : undefined,
+        textAfter: typeof data.textAfter === 'string' ? nearbyText(data.textAfter, 'after') ?? '' : undefined,
       };
     } catch {
       return undefined;
