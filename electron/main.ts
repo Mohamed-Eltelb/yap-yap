@@ -75,7 +75,7 @@ import {
 } from './windowFocus';
 import { captureDictationContext, captureSelection, insertWaylandText, isWayland, linuxPasteTarget, linuxPrimaryStamp, readFocusedField, stopDictationContext, warmDictationContext, type SelectedText } from './dictationContext';
 import { plainTextFromClipboardSnapshot, writeLinuxClipboardText } from './linuxClipboard';
-import { writeX11RichClipboard } from './linuxRichClipboard';
+import { writeX11Clipboard } from './linuxRichClipboard';
 import { watchPasteCorrections } from './pasteCorrections';
 import { appExecutables, readOtherApps, type OtherAppData } from './otherApps';
 import { isAudioId, markSavedAudio } from './audioStore';
@@ -92,6 +92,11 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let quitAfterAudioRestore = false;
 let shortcutEditorOpen = false;
+
+if (isWayland) {
+  const features = app.commandLine.getSwitchValue('enable-features');
+  app.commandLine.appendSwitch('enable-features', [features, 'GlobalShortcutsPortal'].filter(Boolean).join(','));
+}
 
 const isDev = !app.isPackaged;
 const iconsPath = path.join(__dirname, isDev ? '../public/icons' : '../dist/icons');
@@ -528,6 +533,12 @@ function updateHudWindow(): void {
   clearHudTimer();
 
   const state = hudPayload.state;
+  // Processing is passive. On Wayland an overlay can take focus away from
+  // the editor and prevent a verified replacement, even with showInactive().
+  if (isWayland && state?.transformName && state.status === 'processing') {
+    hudWindow.hide();
+    return;
+  }
   const shapedUpdate = shapeX11UpdateHud && state?.status === 'update';
   if (shapedUpdate && hudShownStatus !== 'update') {
     // Keep the overlay unmapped until the pill is measured.
@@ -705,7 +716,7 @@ async function writeClipboardText(text: string): Promise<void> {
     return;
   }
   if (process.platform === 'linux') {
-    if (await writeLinuxClipboardText(text, false)) return;
+    if (await writeLinuxClipboardText(text, false) || await writeX11Clipboard(text)) return;
     await clipboard.writeText(text);
     await syncLinuxPrimaryAfterClipboardWrite();
     return;
@@ -734,7 +745,7 @@ async function restoreClipboard(previous: ClipboardSnapshot): Promise<void> {
   }
   if (process.platform === 'linux' && !isWayland) {
     const plain = await plainTextFromClipboardSnapshot(previous);
-    if (plain !== undefined && await writeLinuxClipboardText(plain, false)) return;
+    if (plain !== undefined && (await writeLinuxClipboardText(plain, false) || await writeX11Clipboard(plain))) return;
   }
   await clipboard.write(items);
   if (process.platform === 'linux' && !isWayland) await syncLinuxPrimaryAfterClipboardWrite();
@@ -1176,7 +1187,17 @@ app.whenReady().then(() => {
     if (process.platform === 'win32' && nativeSelectionAvailable()) {
       sequence = nativeWriteClipboardText(text, !keepOnClipboard)
         || (await clipboard.writeText(text), clipboardSequence());
-    } else if (!html || !await writeX11RichClipboard(text, html)) {
+    } else if (process.platform === 'linux' && verifyTarget) {
+      // Electron's clipboard write also takes PRIMARY on X11, invalidating the
+      // selection we still need to verify. Use a CLIPBOARD-only owner.
+      const written = (html && await writeX11Clipboard(text, html))
+        || await writeLinuxClipboardText(text, false)
+        || await writeX11Clipboard(text);
+      if (!written) {
+        if (previous) discardClipboardBackup(previous);
+        return false;
+      }
+    } else {
       await writeClipboardText(text);
     }
     let sent = false;
