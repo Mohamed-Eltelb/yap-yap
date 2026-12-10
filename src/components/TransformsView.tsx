@@ -145,7 +145,7 @@ export function TransformsView({ settings, onUpdateSettings, onCapturingShortcut
         <section aria-label="Transform picker shortcut" className="yy-shortcut-row mb-4 border-y border-[var(--border-subtle)] py-3">
           <div>
             <h2 className="text-[13.5px] font-medium">Open transform picker</h2>
-            <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">Also available in the Yap Yap tray menu.</p>
+            <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">Transforms are also available in the Yap Yap tray menu.</p>
           </div>
           {shortcutControl('picker', transformPickerShortcut)}
         </section>

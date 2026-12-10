@@ -574,44 +574,57 @@ function updateHudWindow(): void {
   if (hudHitRects.length > 0) startHudMouseTracking();
 }
 
+function updateTrayMenu(transforms: TransformShortcut[]): void {
+  if (!tray) return;
+  const presets = transforms.flatMap(({ id, name }) => id && name ? [{ id, name }] : []);
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Open Yap Yap',
+      click: () => showMainWindow(true),
+    },
+    { type: 'separator' },
+    {
+      label: 'Dictate',
+      click: () => mainWindow?.webContents.send('trigger-mode', 'dictate'),
+    },
+    {
+      label: 'Translate',
+      click: () => mainWindow?.webContents.send('trigger-mode', 'translate'),
+    },
+    {
+      label: 'Ask anything',
+      click: () => mainWindow?.webContents.send('trigger-mode', 'ask'),
+    },
+    isWayland ? {
+      label: 'Transforms',
+      enabled: presets.length > 0,
+      submenu: presets.map(({ id, name }) => ({
+        label: name,
+        click: () => mainWindow?.webContents.send('trigger-transform', id),
+      })),
+    } : {
+      label: 'Transforms…',
+      click: () => mainWindow?.webContents.send('trigger-transform', null),
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit Yap Yap',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+}
+
 function createTray(): void {
   const trayIcon = process.platform === 'win32' ? 'tray.ico' : 'tray.png';
 
   try {
     tray = new Tray(path.join(iconsPath, trayIcon));
     tray.setToolTip('Yap Yap — A little yap goes a long way');
-    const contextMenu = Menu.buildFromTemplate([
-      {
-        label: 'Open Yap Yap',
-        click: () => showMainWindow(true),
-      },
-      { type: 'separator' },
-      {
-        label: 'Dictate',
-        click: () => mainWindow?.webContents.send('trigger-mode', 'dictate'),
-      },
-      {
-        label: 'Translate',
-        click: () => mainWindow?.webContents.send('trigger-mode', 'translate'),
-      },
-      {
-        label: 'Ask anything',
-        click: () => mainWindow?.webContents.send('trigger-mode', 'ask'),
-      },
-      {
-        label: 'Transforms…',
-        click: () => mainWindow?.webContents.send('trigger-transform', null),
-      },
-      { type: 'separator' },
-      {
-        label: 'Quit Yap Yap',
-        click: () => {
-          isQuitting = true;
-          app.quit();
-        },
-      },
-    ]);
-    tray.setContextMenu(contextMenu);
+    updateTrayMenu([]);
     tray.on('double-click', () => showMainWindow(true));
   } catch (error) {
     console.warn('Yap Yap could not create the system tray', error);
@@ -1162,6 +1175,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('shortcuts:update', (event, shortcuts: ShortcutGroup, transforms: TransformShortcut[] = []) => {
     if (!fromMainFrame(event)) return false;
+    if (isWayland) updateTrayMenu(transforms);
     return registerAppShortcuts(shortcuts, transforms);
   });
 

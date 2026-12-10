@@ -45,5 +45,5 @@ export function readTransforms(value: unknown): TransformPreset[] {
 }
 
 export function transformShortcuts(picker: string[], presets: TransformPreset[]): TransformShortcut[] {
-  return [{ id: null, combo: picker }, ...presets.map(({ id, shortcut }) => ({ id, combo: shortcut }))];
+  return [{ id: null, combo: picker }, ...presets.map(({ id, name, shortcut }) => ({ id, name, combo: shortcut }))];
 }

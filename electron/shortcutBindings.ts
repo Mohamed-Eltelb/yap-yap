@@ -2,7 +2,7 @@ export const shortcutModes = ['dictate', 'translate', 'ask'] as const;
 type ShortcutMode = (typeof shortcutModes)[number];
 export type ShortcutGroup = Record<ShortcutMode, string[][]>;
 export type ShortcutSlot = { mode: ShortcutMode; index: number };
-export type TransformShortcut = { id: string | null; combo: string[] };
+export type TransformShortcut = { id: string | null; combo: string[]; name?: string };
 
 const sidedModifiers = {
   alt: ['left alt', 'right alt'],
