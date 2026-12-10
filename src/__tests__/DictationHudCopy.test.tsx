@@ -46,3 +46,19 @@ it('shows failed paste feedback and copies the rewrite verbatim', () => {
   fireEvent.click(getByRole('button', { name: 'Copy rewrite' }));
   expect(onCopyResult).toHaveBeenCalledWith('It is **noon**.');
 });
+
+it('offers Paste to cursor beside Copy on a dictation result', () => {
+  const onPasteResult = vi.fn();
+  const noop = vi.fn();
+  const { getByRole } = render(
+    <DictationHud hud={{ status: 'result', mode: 'dictate', levels: [], resultText: 'Dictated text' }}
+      onStop={noop} onCancel={noop} onPause={noop} onResume={noop} onUndo={noop} onRetry={noop}
+      onSelectTarget={noop} onEditTargets={noop} onCopyResult={noop} onPasteResult={onPasteResult}
+      onDismissResult={noop} />,
+  );
+  const copy = getByRole('button', { name: 'Copy result' });
+  const paste = getByRole('button', { name: 'Paste to cursor' });
+  expect(copy.nextElementSibling).toBe(paste);
+  fireEvent.click(paste);
+  expect(onPasteResult).toHaveBeenCalledOnce();
+});

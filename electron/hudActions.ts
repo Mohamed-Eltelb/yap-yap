@@ -7,6 +7,7 @@ export type HudAction =
       | 'resume'
       | 'undo'
       | 'dismiss'
+      | 'paste-result'
       | 'edit-targets'
       | 'retry'
       | 'update-download'

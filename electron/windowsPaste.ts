@@ -180,7 +180,7 @@ export function prepareWindowsPaste(): void {
   warm = startHelper();
 }
 
-export function pasteIntoWindowsField(sendPaste: () => void): Promise<boolean> {
+export function pasteIntoWindowsField(sendPaste: () => boolean | void): Promise<boolean> {
   const child = warm ?? startHelper();
   warm = undefined;
   if (child.pid === undefined || child.exitCode !== null) return Promise.resolve(false);
@@ -193,8 +193,8 @@ export function pasteIntoWindowsField(sendPaste: () => void): Promise<boolean> {
     });
     child.stdout.once('data', () => {
       try {
-        sendPaste();
-        child.stdin.write('\n');
+        if (sendPaste() === false) child.kill();
+        else child.stdin.write('\n');
       } catch {
         child.kill();
       }

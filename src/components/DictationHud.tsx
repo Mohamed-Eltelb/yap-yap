@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type AnimationEvent } from 'react';
-import { Check, ChevronsUpDown, Copy, Globe, Mic, Pause, Play, Sparkles, X } from 'lucide-react';
+import { Check, ChevronsUpDown, ClipboardPaste, Copy, Globe, Mic, Pause, Play, Sparkles, X } from 'lucide-react';
 import type { AppearanceMode, DictationMode } from '../types/app';
 import { hudUpdateKey, type HudUpdateBanner } from '../services/hudUpdate';
 import { AnswerMarkdown } from './AnswerMarkdown';
@@ -14,6 +14,7 @@ export interface HudState {
   /** Shown when status is `update`. */
   update?: HudUpdateBanner;
   resultText?: string;
+  resultPasteFailed?: boolean;
   /** Windows rewrite whose paste could not be sent. */
   rewritePaste?: 'not-sent';
   questionText?: string;
@@ -52,6 +53,7 @@ interface Props {
   onSelectTarget: (target: string) => void;
   onEditTargets: () => void;
   onCopyResult: (text: string) => void;
+  onPasteResult?: () => void;
   onDismissResult: () => void;
   onUpdateDownload?: () => void;
   onUpdateInstall?: () => void;
@@ -201,6 +203,7 @@ export function DictationHud({
   onSelectTarget,
   onEditTargets,
   onCopyResult,
+  onPasteResult,
   onDismissResult,
   onUpdateDownload,
   onUpdateInstall,
@@ -492,11 +495,22 @@ export function DictationHud({
           <header>
             <span>{hud.mode === 'translate' ? 'Translate' : hud.mode === 'ask' ? 'Ask anything' : 'Dictate'}</span>
             {hud.status === 'result' && resultText && (
-              <CopyButton label="Copy result" onCopy={() => onCopyResult(resultText)} />
+              <>
+                <CopyButton label="Copy result" onCopy={() => onCopyResult(resultText)} />
+                {onPasteResult && (
+                  <button type="button" className="yy-hud-icon" aria-label="Paste to cursor" title="Paste to cursor"
+                    onMouseDown={(event) => event.preventDefault()} onClick={onPasteResult}>
+                    <ClipboardPaste size={15} aria-hidden="true" />
+                  </button>
+                )}
+              </>
             )}
             <button type="button" className="yy-hud-icon" aria-label="Dismiss" onClick={onDismissResult}><X size={16} /></button>
           </header>
           <p dir="auto" role={hud.status === 'error' ? 'alert' : undefined}>{hud.status === 'error' ? hud.errorText : resultText}</p>
+          {hud.status === 'result' && hud.resultPasteFailed && (
+            <div role="status" className="yy-hud-result-status">Couldn’t confirm the paste. Click a text field and try again.</div>
+          )}
           {hud.status === 'error' && (
             <button type="button" className="yy-hud-retry" onClick={onRetry}>Try again</button>
           )}

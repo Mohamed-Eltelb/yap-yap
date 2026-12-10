@@ -174,6 +174,7 @@ export function App() {
   const pauseTipShown = useRef(false);
   const pauseTipTimer = useRef<number | undefined>(undefined);
   const hudRef = useRef<HudState>(hud);
+  const resultPastingRef = useRef(false);
   const openedTargetsDuringRecording = useRef(false);
   hudRef.current = hud;
 
@@ -1415,6 +1416,26 @@ export function App() {
     setHud((current) => ({ ...current, status: 'idle' }));
   }, []);
 
+  const pasteHudResult = useCallback(async () => {
+    const result = hudRef.current;
+    const desktop = window.yapyap;
+    if (resultPastingRef.current || !desktop || result.status !== 'result'
+      || result.mode === 'ask' || !result.resultText) return;
+
+    resultPastingRef.current = true;
+    let pasted = false;
+    try {
+      pasted = await desktop.pasteText(result.resultText, appState.settings.keepOnClipboard, true);
+    } catch {
+      // Keep the result available if the native paste fails.
+    } finally {
+      resultPastingRef.current = false;
+    }
+    setHud((current) => current !== result ? current : pasted
+      ? { ...result, status: 'idle' }
+      : { ...result, resultPasteFailed: true });
+  }, [appState.settings.keepOnClipboard]);
+
   const retryHud = useCallback(() => {
     const current = hudRef.current;
     if (current.status !== 'error') return;
@@ -1485,6 +1506,7 @@ export function App() {
       else if (action.type === 'resume') resumeRecording();
       else if (action.type === 'undo') void undoCancel();
       else if (action.type === 'dismiss') dismissHud();
+      else if (action.type === 'paste-result') void pasteHudResult();
       else if (action.type === 'retry') retryHud();
       else if (action.type === 'select-target') selectHudTarget(action.target);
       else if (action.type === 'edit-targets') editHudTargets();
@@ -1513,7 +1535,7 @@ export function App() {
       unsubPhase?.();
       unsubAction?.();
     };
-  }, [appState.settings, cancelRecording, dismissHud, hydrated, isHudRoute, retryHud, stopAndProcess, triggerDictationMode, selectHudTarget, editHudTargets, undoCancel, pauseRecording, resumeRecording]);
+  }, [appState.settings, cancelRecording, dismissHud, hydrated, isHudRoute, pasteHudResult, retryHud, stopAndProcess, triggerDictationMode, selectHudTarget, editHudTargets, undoCancel, pauseRecording, resumeRecording]);
 
   // In-window keyboard shortcut listener (ignores key repeat)
   useEffect(() => {
@@ -1948,6 +1970,7 @@ export function App() {
         onUndo={() => window.yapyap?.sendHudAction?.({ type: 'undo' })}
         onRetry={() => window.yapyap?.sendHudAction?.({ type: 'retry' })}
         onCopyResult={(t) => window.yapyap?.sendHudAction?.({ type: 'copy', text: t })}
+        onPasteResult={() => window.yapyap?.sendHudAction?.({ type: 'paste-result' })}
         onDismissResult={() => window.yapyap?.sendHudAction?.({ type: 'dismiss' })}
         onUpdateDownload={() => window.yapyap?.sendHudAction?.({ type: 'update-download' })}
         onUpdateInstall={() => window.yapyap?.sendHudAction?.({ type: 'update-install' })}

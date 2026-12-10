@@ -924,9 +924,13 @@ function restoreAfterPaste(backup: ClipboardBackup, text: string, delay: number,
   }, delay);
 }
 
-function pasteIntoFocusedField(): Promise<boolean> {
+function pasteIntoFocusedField(canPaste: () => boolean = () => true): Promise<boolean> {
+  if (!canPaste()) return Promise.resolve(false);
   if (process.platform === 'win32') {
-    return pasteIntoWindowsField(pasteWithKeyboard);
+    return pasteIntoWindowsField(() => {
+      if (!canPaste()) return false;
+      pasteWithKeyboard();
+    });
   }
 
   // These commands can send the shortcut but cannot confirm insertion, so a
@@ -1133,13 +1137,14 @@ app.whenReady().then(() => {
 
   async function pasteViaClipboard(
     text: string, keepOnClipboard: boolean, html?: string, verifyTarget?: () => Promise<boolean>,
+    canPaste?: () => boolean,
   ): Promise<boolean> {
     // On Linux, the target check reads the accessibility tree, so take the clipboard snapshot meanwhile.
     const [target, previous] = await Promise.all([
       process.platform === 'linux' ? linuxPasteTarget() : undefined,
-      keepOnClipboard && !verifyTarget ? undefined : saveClipboardBackup(),
+      keepOnClipboard && !verifyTarget && !canPaste ? undefined : saveClipboardBackup(),
     ]);
-    if (target === 'blocked') {
+    if (target === 'blocked' || canPaste?.() === false) {
       if (previous) discardClipboardBackup(previous);
       return false;
     }
@@ -1157,7 +1162,7 @@ app.whenReady().then(() => {
       if (verifyTarget && (!await verifyTarget() || await clipboard.readText().catch(() => undefined) !== text)) {
         return false;
       }
-      sent = await pasteIntoFocusedField();
+      sent = await pasteIntoFocusedField(canPaste);
       return sent && target !== 'unconfirmed';
     } finally {
       if (previous && (!sent || !keepOnClipboard)) restoreAfterPaste(previous, text, sent ? 600 : 0, sequence);
@@ -1205,15 +1210,24 @@ app.whenReady().then(() => {
     if (process.platform !== 'win32' || isOwnProcessWindow(foregroundWindow())) return 'not-sent';
     return pasteWindowsRewrite(selection, text, keepOnClipboard === true, allowCopy === true);
   });
-  ipcMain.handle('clipboard:paste', async (event, text: string, keepOnClipboard?: boolean) => {
+  ipcMain.handle('clipboard:paste', async (event, text: string, keepOnClipboard?: boolean, fromResultHud?: boolean) => {
     if (event.sender !== mainWindow?.webContents || typeof text !== 'string' || !text) return false;
     if (isWayland) {
       const inserted = await withWaylandTarget(async () => {
         if (!mainWindow || isMainWindowFocused()) return false;
         return insertWaylandText(text);
       }, (ok) => ok);
-      if (keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
+      if (keepOnClipboard === true && (inserted || fromResultHud !== true)) {
+        await writeClipboardText(text).catch(console.warn);
+      }
       return inserted;
+    }
+    if (fromResultHud === true) {
+      const windowsTarget = win32Available() ? foregroundWindow() : undefined;
+      if (windowsTarget !== undefined && (!windowsTarget || windowsTarget === '0' || isOwnProcessWindow(windowsTarget))) return false;
+      const canPaste = () => !isMainWindowFocused() && !isWindowActuallyFocused(hudWindow)
+        && (windowsTarget === undefined || foregroundWindow() === windowsTarget);
+      return canPaste() && pasteViaClipboard(text, keepOnClipboard === true, undefined, undefined, canPaste);
     }
     return pasteViaClipboard(text, keepOnClipboard === true);
   });

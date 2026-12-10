@@ -144,6 +144,21 @@ afterEach(() => {
   delete (window as unknown as { yapyap?: unknown }).yapyap;
 });
 
+it('lets the floating dictation HUD retry a paste after delivery fails', async () => {
+  seed({ settings: { keepOnClipboard: false } });
+  desktop.api.pasteText.mockResolvedValueOnce(false);
+  await dictate();
+  expect(lastHud()).toMatchObject({ status: 'result' });
+
+  desktop.api.pasteText.mockResolvedValueOnce(false);
+  await act(async () => { desktop.action!({ type: 'paste-result' }); });
+  expect(lastHud()).toMatchObject({ status: 'result', resultPasteFailed: true });
+
+  await act(async () => { desktop.action!({ type: 'paste-result' }); });
+  expect(desktop.api.pasteText).toHaveBeenLastCalledWith('Hey Sam. See you soon.', false, true);
+  expect(lastHud()).toMatchObject({ status: 'idle' });
+});
+
 describe('Startup updates', () => {
   it.each(['retry', 'dismiss'] as const)('keeps offline notes unread until %s', async (action) => {
     seed({ settings: { lastSeenVersion: '0.0.1' } });

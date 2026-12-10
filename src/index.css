@@ -2616,6 +2616,11 @@ html.dark .yy-personalization-options > div {
   margin: 4px 0;
 }
 
+.yy-hud-result-status {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
 .yy-hud-retry {
   min-height: 28px;
   margin-top: 5px;
