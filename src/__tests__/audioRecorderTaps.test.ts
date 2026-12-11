@@ -1,0 +1,303 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { startAudioRecording } from '../utils/audioRecorder';
+
+interface MockWorkletMessageEvent {
+  data: { samples: Float32Array; final?: boolean };
+}
+
+class FakeMessagePort {
+  onmessage: ((event: MockWorkletMessageEvent) => void) | null = null;
+  postMessage = vi.fn((msg: unknown) => {
+    if (msg === 'flush' && this.autoFlush) {
+      queueMicrotask(() => {
+        this.emit(this.flushSamples, true);
+      });
+    }
+  });
+  close = vi.fn();
+  autoFlush = true;
+  flushSamples = new Float32Array(0);
+
+  emit(samples: Float32Array, final = false) {
+    this.onmessage?.({ data: { samples, final } });
+  }
+}
+
+class FakeAudioWorkletNode {
+  channelCount = 2;
+  channelCountMode = 'max';
+  port = new FakeMessagePort();
+  connect = vi.fn();
+  disconnect = vi.fn();
+  constructor(_ctx: AudioContext, _name: string) {
+    lastWorkletNode = this;
+  }
+}
+
+class FakeMediaRecorder {
+  static isTypeSupported = vi.fn((mime: string) => mime === 'audio/webm;codecs=opus');
+  state: 'inactive' | 'recording' | 'paused' = 'inactive';
+  mimeType: string;
+  ondataavailable: ((e: { data: Blob }) => void) | null = null;
+  onstop: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  trailingChunk: Blob | null = new Blob([new Uint8Array([9, 10])], { type: 'audio/webm' });
+
+  constructor(_stream: MediaStream, opts?: { mimeType?: string }) {
+    this.mimeType = opts?.mimeType ?? 'audio/webm';
+    lastRecorder = this;
+  }
+
+  start(_timeslice?: number) {
+    this.state = 'recording';
+  }
+
+  pause() {
+    this.state = 'paused';
+  }
+
+  resume() {
+    this.state = 'recording';
+  }
+
+  stop() {
+    this.state = 'inactive';
+    if (this.trailingChunk) {
+      this.ondataavailable?.({ data: this.trailingChunk });
+    }
+    this.onstop?.();
+  }
+
+  emitChunk(blob: Blob) {
+    this.ondataavailable?.({ data: blob });
+  }
+}
+
+let lastRecorder: FakeMediaRecorder | undefined;
+let lastWorkletNode: FakeAudioWorkletNode | undefined;
+let addModuleMock: ReturnType<typeof vi.fn>;
+let trackStopMock: ReturnType<typeof vi.fn>;
+let audioCtxCloseMock: ReturnType<typeof vi.fn>;
+let sourceConnectMock: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  lastRecorder = undefined;
+  lastWorkletNode = undefined;
+  addModuleMock = vi.fn().mockResolvedValue(undefined);
+  trackStopMock = vi.fn();
+  audioCtxCloseMock = vi.fn().mockResolvedValue(undefined);
+  sourceConnectMock = vi.fn();
+
+  const fakeStream = {
+    getTracks: () => [{ stop: trackStopMock }],
+  } as unknown as MediaStream;
+
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: vi.fn().mockResolvedValue(fakeStream),
+    },
+  });
+
+  const fakeAnalyser = {
+    fftSize: 256,
+    frequencyBinCount: 128,
+    smoothingTimeConstant: 0,
+    minDecibels: -100,
+    maxDecibels: -30,
+    getByteFrequencyData: vi.fn(),
+    getByteTimeDomainData: vi.fn((arr: Uint8Array) => arr.fill(128)),
+  };
+
+  class FakeAudioContext {
+    sampleRate = 48000;
+    audioWorklet = { addModule: addModuleMock };
+    createMediaStreamSource = vi.fn(() => ({ connect: sourceConnectMock }));
+    createAnalyser = vi.fn(() => fakeAnalyser);
+    close = audioCtxCloseMock;
+  }
+
+  vi.stubGlobal('AudioContext', FakeAudioContext);
+  vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
+  vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+
+  if (!URL.createObjectURL) {
+    URL.createObjectURL = vi.fn(() => 'blob:mock-worklet');
+  } else {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-worklet');
+  }
+  if (!URL.revokeObjectURL) {
+    URL.revokeObjectURL = vi.fn();
+  } else {
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  }
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('startAudioRecording taps', () => {
+  it('forwards each chunk to onChunk', async () => {
+    const chunks: Blob[] = [];
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: { onChunk: (chunk) => chunks.push(chunk) },
+    });
+
+    const c1 = new Blob([new Uint8Array([1, 2])], { type: 'audio/webm' });
+    const c2 = new Blob([new Uint8Array([3, 4, 5])], { type: 'audio/webm' });
+    lastRecorder!.trailingChunk = null;
+    lastRecorder!.emitChunk(c1);
+    lastRecorder!.emitChunk(c2);
+
+    expect(chunks).toEqual([c1, c2]);
+    const result = await session.stop();
+    expect(result.blob.size).toBe(5);
+  });
+
+  it('delivers the final chunk before stop resolves', async () => {
+    const events: string[] = [];
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: {
+        onChunk: () => {
+          events.push('chunk');
+        },
+      },
+    });
+
+    await session.stop().then(() => {
+      events.push('resolved');
+    });
+
+    expect(events).toEqual(['chunk', 'resolved']);
+  });
+
+  it('flushes buffered PCM samples before stop resolves', async () => {
+    const frames: Int16Array[] = [];
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: {
+        pcm: {
+          sampleRate: 16000,
+          onFrame: (samples) => frames.push(samples),
+        },
+      },
+    });
+
+    // 480 samples at 48 kHz -> 160 samples at 16 kHz
+    lastWorkletNode!.port.flushSamples = new Float32Array(480).fill(0.5);
+
+    let resolved = false;
+    const stopPromise = session.stop().then(() => {
+      resolved = true;
+    });
+    await stopPromise;
+
+    expect(resolved).toBe(true);
+    expect(lastWorkletNode!.port.postMessage).toHaveBeenCalledWith('flush');
+    expect(frames.length).toBe(1);
+    expect(frames[0].length).toBe(160);
+  });
+
+  it('resolves stop within 150 ms if the worklet never answers flush', async () => {
+    vi.useFakeTimers();
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: {
+        pcm: {
+          sampleRate: 16000,
+          onFrame: () => {},
+        },
+      },
+    });
+
+    lastWorkletNode!.port.autoFlush = false;
+
+    let resolved = false;
+    const stopPromise = session.stop().then(() => {
+      resolved = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(155);
+    await stopPromise;
+
+    expect(resolved).toBe(true);
+  });
+
+  it('drops PCM frames while paused and resets resampler on resume', async () => {
+    const frames: Int16Array[] = [];
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: {
+        pcm: {
+          sampleRate: 16000,
+          onFrame: (samples) => frames.push(samples),
+        },
+      },
+    });
+
+    // First frame while recording: ends with +1.0
+    const first = new Float32Array(481).fill(1.0);
+    lastWorkletNode!.port.emit(first);
+    expect(frames.length).toBe(1);
+
+    session.pause();
+    lastWorkletNode!.port.emit(new Float32Array(480).fill(0.25));
+    expect(frames.length).toBe(1);
+
+    session.resume();
+    // After reset, the first output sample of the resumed chunk must come purely from -1.0,
+    // not interpolated against the pre-pause +1.0 sample.
+    lastWorkletNode!.port.emit(new Float32Array(480).fill(-1.0));
+    expect(frames.length).toBe(2);
+    expect(frames[1][0]).toBe(-32768);
+
+    lastWorkletNode!.port.flushSamples = new Float32Array(0);
+    await session.stop();
+  });
+
+  it('adds no worklet without a pcm tap', async () => {
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: { onChunk: () => {} },
+    });
+    expect(addModuleMock).not.toHaveBeenCalled();
+    await session.stop();
+  });
+
+  it('degrades cleanly if worklet setup fails', async () => {
+    const err = new Error('worklet boom');
+    addModuleMock.mockRejectedValueOnce(err);
+    const onError = vi.fn();
+
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: {
+        pcm: {
+          sampleRate: 16000,
+          onFrame: () => {},
+          onError,
+        },
+      },
+    });
+
+    expect(onError).toHaveBeenCalledWith(err);
+    const result = await session.stop();
+    expect(result.blob.size).toBeGreaterThan(0);
+  });
+
+  it('disconnects the tap on cancel', async () => {
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: {
+        pcm: {
+          sampleRate: 16000,
+          onFrame: () => {},
+        },
+      },
+    });
+
+    session.cancel();
+
+    expect(lastWorkletNode!.disconnect).toHaveBeenCalled();
+    expect(lastWorkletNode!.port.close).toHaveBeenCalled();
+    expect(trackStopMock).toHaveBeenCalled();
+    expect(audioCtxCloseMock).toHaveBeenCalled();
+  });
+});

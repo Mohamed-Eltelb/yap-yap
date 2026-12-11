@@ -1,4 +1,15 @@
+import { createPcmResampler, type PcmResampler } from '../services/live/pcm';
+import { pcmTapWorkletSource } from './pcmTapWorklet';
 import { createRecordingClock } from './recordingClock';
+
+export interface RecorderTaps {
+  onChunk?: (chunk: Blob) => void;
+  pcm?: {
+    sampleRate: number;
+    onFrame: (samples: Int16Array) => void;
+    onError?: (err: unknown) => void;
+  };
+}
 export interface RecorderSession {
   stop: () => Promise<{
     blob: Blob;
@@ -75,6 +86,7 @@ interface OpenMicrophone {
   stream: MediaStream;
   audioCtx: AudioContext;
   analyser: AnalyserNode;
+  tapNode: AudioNode;
   /** What gets recorded: the cleaned stream with strong noise reduction, else the microphone. */
   recorded: MediaStream;
   close: () => void;
@@ -130,12 +142,14 @@ async function openMicrophone(
   // Room noise sits below this, so the bars fall flat between words.
   analyser.minDecibels = -72;
   analyser.maxDecibels = -25;
-  (filtered?.node ?? source).connect(analyser);
+  const tapNode = filtered?.node ?? source;
+  tapNode.connect(analyser);
 
   return {
     stream,
     audioCtx,
     analyser,
+    tapNode,
     recorded: filtered?.stream ?? stream,
     close: () => {
       stream.getTracks().forEach((t) => t.stop());
@@ -188,104 +202,216 @@ export async function startMicrophoneTest(
   };
 }
 
+interface PcmTapHandle {
+  resampler: PcmResampler;
+  flush: () => Promise<void>;
+  close: () => void;
+}
+
+async function attachPcmTap(
+  mic: OpenMicrophone,
+  pcmConfig: NonNullable<RecorderTaps['pcm']>,
+  isPaused: () => boolean,
+  isStopped: () => boolean,
+): Promise<PcmTapHandle | undefined> {
+  try {
+    const workletUrl = URL.createObjectURL(new Blob([pcmTapWorkletSource], { type: 'text/javascript' }));
+    try {
+      await mic.audioCtx.audioWorklet.addModule(workletUrl);
+    } finally {
+      URL.revokeObjectURL(workletUrl);
+    }
+    const node = new AudioWorkletNode(mic.audioCtx, 'yapyap-pcm-tap');
+    node.channelCount = 1;
+    node.channelCountMode = 'explicit';
+    const resampler = createPcmResampler(mic.audioCtx.sampleRate, pcmConfig.sampleRate);
+
+    let resolveFlush: (() => void) | undefined;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finishFlush = () => {
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      if (resolveFlush) {
+        const done = resolveFlush;
+        resolveFlush = undefined;
+        done();
+      }
+    };
+
+    node.port.onmessage = (event: MessageEvent<{ samples?: Float32Array; final?: boolean }>) => {
+      const { samples, final } = event.data ?? {};
+      if (samples && samples.length > 0 && !isPaused() && (!isStopped() || final)) {
+        const resampled = resampler.push(samples);
+        if (resampled.length > 0) pcmConfig.onFrame(resampled);
+      }
+      if (final) finishFlush();
+    };
+
+    mic.tapNode.connect(node);
+
+    return {
+      resampler,
+      flush: () =>
+        new Promise<void>((resolve) => {
+          if (isStopped()) {
+            resolve();
+            return;
+          }
+          resolveFlush = resolve;
+          flushTimer = setTimeout(finishFlush, 150);
+          try {
+            node.port.postMessage('flush');
+          } catch {
+            finishFlush();
+          }
+        }),
+      close: () => {
+        finishFlush();
+        node.port.onmessage = null;
+        try {
+          node.disconnect();
+        } catch {
+          // ignore
+        }
+        try {
+          node.port.close();
+        } catch {
+          // ignore
+        }
+      },
+    };
+  } catch (err) {
+    pcmConfig.onError?.(err);
+    return undefined;
+  }
+}
+
 export async function startAudioRecording(
   deviceId: string | undefined,
   onLevels: (levels: number[]) => void,
-  { strongNoiseReduction = false }: { strongNoiseReduction?: boolean } = {},
+  { strongNoiseReduction = false, taps }: { strongNoiseReduction?: boolean; taps?: RecorderTaps } = {},
 ): Promise<RecorderSession> {
   const mic = await openMicrophone(deviceId, { strongNoiseReduction });
+  let pcmTap: PcmTapHandle | undefined;
 
-  const preferredMimes = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/mp4',
-    'audio/ogg;codecs=opus',
-  ];
-  const mimeType = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+  try {
+    const preferredMimes = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+    ];
+    const mimeType = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
 
-  const recorder = mimeType
-    ? new MediaRecorder(mic.recorded, { mimeType })
-    : new MediaRecorder(mic.recorded);
-  const chunks: BlobPart[] = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
-  };
-
-  const read = createLevelReader(mic.analyser);
-  let frames = 0;
-  let loudFrames = 0;
-  let timerId: ReturnType<typeof setInterval> | undefined;
-  let stopped = false;
-
-  const tick = () => {
-    if (stopped) return;
-    // Nothing is recorded while paused, so the meter lies flat and nothing counts as voice.
-    if (clock.paused) {
-      onLevels(new Array(LEVEL_BANDS).fill(0));
-      return;
-    }
-    const { levels, peak } = read();
-    frames += 1;
-    if (isVoicePeak(peak)) loudFrames += 1;
-    onLevels(levels);
-  };
-
-  const clock = createRecordingClock();
-  recorder.start(100);
-  // A timer, not requestAnimationFrame: animation frames nearly stop while the main
-  // window is minimized or covered, and the HUD meter then crawls at about 1 FPS.
-  timerId = setInterval(tick, 1000 / 60);
-
-  const cleanup = () => {
-    stopped = true;
-    clearInterval(timerId);
-    mic.close();
-  };
-
-  return {
-    stop: () =>
-      new Promise((resolve, reject) => {
-        const finish = async () => {
-          cleanup();
-          const durationMs = Math.max(400, clock.elapsed());
-          const actualMime = recorder.mimeType || mimeType || 'audio/webm';
-          const blob = new Blob(chunks, { type: actualMime });
-          try {
-            const dataUrl = await blobToDataUrl(blob);
-            resolve({ blob, durationMs, dataUrl, mimeType: actualMime, heardSpeech: heardSpeech(loudFrames, frames) });
-          } catch (err) {
-            reject(err);
-          }
-        };
-        recorder.onerror = () => {
-          cleanup();
-          reject(new Error('Audio recording failed'));
-        };
-        recorder.onstop = finish;
-        // A recorder that already stopped on its own (the microphone went away) never fires
-        // onstop again, so hand back what was captured instead of waiting forever.
-        if (recorder.state !== 'inactive') recorder.stop();
-        else void finish();
-      }),
-    pause: () => {
-      if (stopped || clock.paused || recorder.state !== 'recording') return;
-      recorder.pause();
-      clock.pause();
-    },
-    resume: () => {
-      if (stopped || !clock.paused || recorder.state !== 'paused') return;
-      recorder.resume();
-      clock.resume();
-    },
-    cancel: () => {
-      try {
-        if (recorder.state !== 'inactive') recorder.stop();
-      } catch {
-        // ignore
+    const recorder = mimeType
+      ? new MediaRecorder(mic.recorded, { mimeType })
+      : new MediaRecorder(mic.recorded);
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) {
+        chunks.push(e.data);
+        taps?.onChunk?.(e.data);
       }
-      cleanup();
-    },
-  };
+    };
+
+    const read = createLevelReader(mic.analyser);
+    let frames = 0;
+    let loudFrames = 0;
+    let timerId: ReturnType<typeof setInterval> | undefined;
+    let stopped = false;
+
+    const clock = createRecordingClock();
+    if (taps?.pcm) {
+      pcmTap = await attachPcmTap(
+        mic,
+        taps.pcm,
+        () => clock.paused,
+        () => stopped,
+      );
+    }
+
+    const tick = () => {
+      if (stopped) return;
+      // Nothing is recorded while paused, so the meter lies flat and nothing counts as voice.
+      if (clock.paused) {
+        onLevels(new Array(LEVEL_BANDS).fill(0));
+        return;
+      }
+      const { levels, peak } = read();
+      frames += 1;
+      if (isVoicePeak(peak)) loudFrames += 1;
+      onLevels(levels);
+    };
+
+    recorder.start(100);
+    // A timer, not requestAnimationFrame: animation frames nearly stop while the main
+    // window is minimized or covered, and the HUD meter then crawls at about 1 FPS.
+    timerId = setInterval(tick, 1000 / 60);
+
+    const cleanup = () => {
+      stopped = true;
+      clearInterval(timerId);
+      pcmTap?.close();
+      mic.close();
+    };
+
+    return {
+      stop: () =>
+        new Promise((resolve, reject) => {
+          const stopRecorder = new Promise<void>((resRec, rejRec) => {
+            recorder.onerror = () => {
+              rejRec(new Error('Audio recording failed'));
+            };
+            recorder.onstop = () => resRec();
+            // A recorder that already stopped on its own (the microphone went away) never fires
+            // onstop again, so hand back what was captured instead of waiting forever.
+            if (recorder.state !== 'inactive') recorder.stop();
+            else resRec();
+          });
+          const flushPcm = pcmTap ? pcmTap.flush() : Promise.resolve();
+
+          Promise.all([stopRecorder, flushPcm])
+            .then(async () => {
+              cleanup();
+              const durationMs = Math.max(400, clock.elapsed());
+              const actualMime = recorder.mimeType || mimeType || 'audio/webm';
+              const blob = new Blob(chunks, { type: actualMime });
+              const dataUrl = await blobToDataUrl(blob);
+              resolve({ blob, durationMs, dataUrl, mimeType: actualMime, heardSpeech: heardSpeech(loudFrames, frames) });
+            })
+            .catch((err) => {
+              cleanup();
+              reject(err);
+            });
+        }),
+      pause: () => {
+        if (stopped || clock.paused || recorder.state !== 'recording') return;
+        recorder.pause();
+        clock.pause();
+      },
+      resume: () => {
+        if (stopped || !clock.paused || recorder.state !== 'paused') return;
+        pcmTap?.resampler.reset();
+        recorder.resume();
+        clock.resume();
+      },
+      cancel: () => {
+        try {
+          if (recorder.state !== 'inactive') recorder.stop();
+        } catch {
+          // ignore
+        }
+        cleanup();
+      },
+    };
+  } catch (err) {
+    pcmTap?.close();
+    mic.close();
+    throw err;
+  }
 }
 
 export function blobToDataUrl(blob: Blob): Promise<string> {
