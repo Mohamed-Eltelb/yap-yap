@@ -14,6 +14,9 @@ const SAMPLES_PER_TURN = (GEMINI_SAMPLE_RATE * GEMINI_TURN_ROTATE_MS) / 1000;
 const MAX_CUSTOM_VOCABULARY = 1000;
 
 const UNSUPPORTED_LANGUAGES = new Set(['Albanian', 'Urdu']);
+const UNLISTED_LOCALE_VARIANTS = new Set([
+  'English (AU)', 'English (CA)', 'French (Canada)', 'Spanish (Spain)', 'Traditional Chinese (Taiwan)',
+]);
 
 const FIXED_LANGUAGE_CODES: Readonly<Record<string, string>> = {
   Afrikaans: 'af-ZA',
@@ -72,6 +75,8 @@ function resolveGeminiLanguageCode(name: string, dialects: string[]): string | u
 export function geminiLanguageCodes(options: TranscribeOptions): string[] | undefined {
   const { languages, dialects } = speechLanguages(options.spokenLanguages, options.languageVariants);
   if (languages.length === 0) return [];
+  // Keep the user's dialect and script preferences on the batch path.
+  if (dialects.some((variant) => UNLISTED_LOCALE_VARIANTS.has(variant))) return undefined;
 
   const allowedNames = new Set<string>(languages.map((language) => language.name));
   const seen = new Set<string>();
@@ -87,13 +92,13 @@ export function geminiLanguageCodes(options: TranscribeOptions): string[] | unde
   return codes;
 }
 
-function geminiWebSocketUrl(provider: ProviderConfig, apiKey: string): string | undefined {
+function geminiWebSocketUrl(provider: ProviderConfig): string | undefined {
   const fallback =
     PROVIDER_CATALOG.gemini.defaultBaseUrl ?? 'https://generativelanguage.googleapis.com/v1beta';
   const base = cleanBaseUrl(provider.baseUrl, fallback);
   try {
     const wsOrigin = new URL(base).origin.replace(/^http(s?):/i, 'ws$1:');
-    return `${wsOrigin}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
+    return `${wsOrigin}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`;
   } catch {
     return undefined;
   }
@@ -109,7 +114,10 @@ function buildSetupMessage(languageCodes: string[], dictionaryWords: string[] | 
     setup: {
       model: `models/${GEMINI_LIVE_MODEL}`,
       generationConfig: { responseModalities: ['TEXT'] },
-      realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+      realtimeInputConfig: {
+        automaticActivityDetection: { disabled: true },
+        activityHandling: 'NO_INTERRUPTION',
+      },
       inputAudioTranscription: {
         mode: 'VERBATIM',
         languageCodes,
@@ -146,10 +154,12 @@ export function startGeminiLive(
   const languageCodes = geminiLanguageCodes(options);
   if (languageCodes === undefined) return undefined;
 
-  const wsUrl = geminiWebSocketUrl(provider, key);
+  const wsUrl = geminiWebSocketUrl(provider);
   if (!wsUrl) return undefined;
 
-  const socket = openQueuedSocket(wsUrl);
+  const socket = typeof window !== 'undefined' && window.yapyap?.apiWebSocket
+    ? openQueuedSocket(wsUrl, { headers: { 'x-goog-api-key': key } })
+    : openQueuedSocket(`${wsUrl}?key=${encodeURIComponent(key)}`);
 
   let setupComplete = false;
   let bufferedChunks: Array<Int16Array | 'pause'> = [];
@@ -233,6 +243,8 @@ export function startGeminiLive(
       offset += take;
       if (activeTurnSamples >= SAMPLES_PER_TURN) {
         endActiveTurn();
+        if (offset < samples.length) bufferedChunks.unshift(samples.slice(offset));
+        return;
       }
     }
   };
@@ -244,7 +256,7 @@ export function startGeminiLive(
       return;
     }
     if (fatalError) {
-      socket.close();
+      socket.close(true);
       settleReject(fatalError);
       return;
     }
@@ -266,7 +278,7 @@ export function startGeminiLive(
           return;
         }
         if (fatalError) {
-          socket.close();
+          socket.close(true);
           settleReject(fatalError);
           return;
         }
@@ -288,6 +300,7 @@ export function startGeminiLive(
     if (!setupComplete) {
       return;
     }
+    if (bufferedChunks.length > 0) return;
     if (turnOpen && activeTurnSamples > 0) {
       endActiveTurn();
     }
@@ -295,6 +308,16 @@ export function startGeminiLive(
       settleResolve(joinedTranscript());
       socket.close();
     }
+  };
+
+  const drainBufferedAudio = () => {
+    // A new activity can arrive while the server is still processing the previous turn.
+    while (bufferedChunks.length > 0 && completedTurns === pendingTurns) {
+      const chunk = bufferedChunks.shift();
+      if (chunk === 'pause') endActiveTurn();
+      else if (chunk) sendPcmChunk(chunk);
+    }
+    if (finishing) finalizeFinish();
   };
 
   socket.onMessage((raw) => {
@@ -313,7 +336,7 @@ export function startGeminiLive(
       fatalError ??= new Error(payload.error !== undefined
         ? geminiErrorMessage(payload.error)
         : 'Gemini live transcription was interrupted');
-      socket.close();
+      socket.close(true);
       if (finishing) {
         settleReject(fatalError);
       }
@@ -322,7 +345,7 @@ export function startGeminiLive(
 
     if (payload.goAway !== undefined) {
       fatalError = fatalError ?? new Error('Gemini live stream received goAway');
-      socket.close();
+      socket.close(true);
       if (finishing) {
         settleReject(fatalError);
       }
@@ -331,15 +354,7 @@ export function startGeminiLive(
 
     if (payload.setupComplete !== undefined && !setupComplete) {
       setupComplete = true;
-      const pending = bufferedChunks;
-      bufferedChunks = [];
-      for (const chunk of pending) {
-        if (chunk === 'pause') endActiveTurn();
-        else sendPcmChunk(chunk);
-      }
-      if (finishing) {
-        finalizeFinish();
-      }
+      drainBufferedAudio();
       return;
     }
 
@@ -361,10 +376,7 @@ export function startGeminiLive(
         }
         currentTurnText = '';
         completedTurns += 1;
-        if (finishing && allTurnsComplete()) {
-          settleResolve(joinedTranscript());
-          socket.close();
-        }
+        drainBufferedAudio();
       }
     }
   });
@@ -409,7 +421,7 @@ export function startGeminiLive(
     push(audio) {
       if (aborted || finishing || paused || fatalError || closeResult) return;
       if (!(audio instanceof Int16Array) || audio.length === 0) return;
-      if (!setupComplete) {
+      if (!setupComplete || completedTurns < pendingTurns) {
         bufferedChunks.push(new Int16Array(audio));
         return;
       }
@@ -419,7 +431,7 @@ export function startGeminiLive(
     pause() {
       if (aborted || finishing || paused) return;
       paused = true;
-      if (setupComplete) {
+      if (setupComplete && completedTurns === pendingTurns) {
         endActiveTurn();
       } else {
         bufferedChunks.push('pause');

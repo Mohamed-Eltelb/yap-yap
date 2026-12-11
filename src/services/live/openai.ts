@@ -13,6 +13,7 @@ import type { LiveTranscription } from './types';
 export const OPENAI_COMMIT_EVERY_MS = 60_000;
 
 const OPENAI_SAMPLE_RATE = 24_000;
+const MIN_COMMIT_SAMPLES = OPENAI_SAMPLE_RATE / 10;
 const SAMPLES_PER_COMMIT = (OPENAI_SAMPLE_RATE * OPENAI_COMMIT_EVERY_MS) / 1000;
 const MAX_KEYWORDS = 60;
 
@@ -217,7 +218,7 @@ export function startOpenAiLive(
       return;
     }
     if (fatalError) {
-      socket?.close();
+      socket?.close(true);
       settleReject(fatalError);
       return;
     }
@@ -234,6 +235,10 @@ export function startOpenAiLive(
     if (!socket) return;
 
     if (uncommittedSamples > 0) {
+      // Preserve a short tail after a periodic commit. Realtime expects 100 ms per commit.
+      if (uncommittedSamples < MIN_COMMIT_SAMPLES) {
+        sendPcmChunk(new Int16Array(MIN_COMMIT_SAMPLES - uncommittedSamples));
+      }
       sendCommit();
     } else if (allCommitsComplete()) {
       settleResolve(joinedTranscript());
@@ -263,7 +268,7 @@ export function startOpenAiLive(
       ) {
         const err = new Error(openAiErrorMessage(payload, `OpenAI realtime error: ${payload.type}`));
         fatalError = fatalError ?? err;
-        openedSocket.close();
+        openedSocket.close(true);
         if (finishing) {
           settleReject(fatalError);
         }

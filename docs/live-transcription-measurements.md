@@ -21,6 +21,17 @@ Tested the development build in Electron 45.3.1 using synthetic speech. The Engl
 
 The elapsed-time samples are smoke tests. OpenAI had no configured key. The ten-dictation matrix per model, stop-to-paste timing, and the Gemini Manual versus Hybrid VAD comparison remain open. The longer and bilingual requests returned transport failures or timed out on the test connection, so the runs do not establish accuracy or latency for those cases. Provider-wide medians and worst-case estimates require a larger successful sample.
 
+## Gemini retest, 12 December 2026
+
+A direct WebSocket probe authenticated with `x-goog-api-key` and accepted `NO_INTERRUPTION`. Only one of two back-to-back turns completed when the second activity started immediately after the first ended. The adapter now buffers the next turn's audio until the previous turn completes.
+
+| Electron scenario | Gemini Transcribe Live 1 | Gemini 3.5 Flash-Lite upload |
+| --- | ---: | ---: |
+| 7.5 seconds of speech with a 50 ms pause | 433 ms | 2,731 ms |
+| 19 seconds of speech with a 16-second pause | Live deadline exceeded at 8,016 ms | 5,788 ms |
+
+The short run returned matching text from live and upload. The longer paused run still needs a successful live result.
+
 ## Published pricing
 
 | Streaming model | USD per audio minute |
@@ -32,5 +43,7 @@ The elapsed-time samples are smoke tests. OpenAI had no configured key. The ten-
 | Gemini Transcribe Live 1 | Free tier available / about $0.0064 paid |
 
 Prices checked on 11 December 2026. [Deepgram pricing](https://deepgram.com/pricing) · [ElevenLabs API pricing](https://elevenlabs.io/pricing/api) · [GPT-Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe) · [GPT-Live-Transcribe](https://developers.openai.com/api/docs/models/gpt-live-transcribe) · [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-transcribe-live-1)
+
+The ElevenLabs Realtime endpoint lists a 20% premium for keyterm prompting. [ElevenLabs Realtime endpoint](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)
 
 Keep the four registrations and the opt-in default pending the full measurement matrix. Keep Deepgram and ElevenLabs on the strength of the successful short and paused runs. Keep Gemini with the completion fix and repeat the longer pause cases. Verify both OpenAI models on an authenticated account before drawing provider-specific conclusions.

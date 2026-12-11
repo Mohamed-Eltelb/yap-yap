@@ -68,6 +68,8 @@ function buildElevenLabsParams(
   });
 
   const { languages } = speechLanguages(options.spokenLanguages, options.languageVariants);
+  const preference = options.spokenLanguages ?? [];
+  languages.sort((a, b) => preference.indexOf(a.name) - preference.indexOf(b.name));
   if (languages.length === 1) {
     params.append('language_code', languages[0].code);
   } else if (languages.length >= 2) {
@@ -164,17 +166,17 @@ export function startElevenLabsLive(
 
   const sendPcmChunk = (samples: Int16Array) => {
     if (!socket || aborted || settled || samples.length === 0) return;
-    socket.send(
-      JSON.stringify({
+    for (let offset = 0; offset < samples.length;) {
+      const count = Math.min(SAMPLES_PER_COMMIT - uncommittedSamples, samples.length - offset);
+      socket.send(JSON.stringify({
         message_type: 'input_audio_chunk',
-        audio_base_64: pcm16ToBase64(samples),
+        audio_base_64: pcm16ToBase64(samples.subarray(offset, offset + count)),
         commit: false,
         sample_rate: ELEVENLABS_SAMPLE_RATE,
-      }),
-    );
-    uncommittedSamples += samples.length;
-    if (uncommittedSamples >= SAMPLES_PER_COMMIT) {
-      sendCommit();
+      }));
+      offset += count;
+      uncommittedSamples += count;
+      if (uncommittedSamples === SAMPLES_PER_COMMIT) sendCommit();
     }
   };
 
@@ -185,7 +187,7 @@ export function startElevenLabsLive(
       return;
     }
     if (fatalError) {
-      socket?.close();
+      socket?.close(true);
       settleReject(fatalError);
       return;
     }
@@ -228,7 +230,7 @@ export function startElevenLabsLive(
       if (ELEVENLABS_ERROR_TYPES.has(payload.message_type)) {
         const err = new Error(elevenLabsErrorMessage(payload, payload.message_type));
         fatalError = fatalError ?? err;
-        openedSocket.close();
+        openedSocket.close(true);
         if (finishing) {
           settleReject(fatalError);
         }

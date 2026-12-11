@@ -193,7 +193,9 @@ export async function requestOpenAiRealtimeClientSecret(
         type: 'transcription',
         audio: {
           input: {
+            format: { type: 'audio/pcm', rate: 24000 },
             transcription: { model },
+            turn_detection: null,
           },
         },
       },

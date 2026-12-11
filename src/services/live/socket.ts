@@ -31,6 +31,7 @@ export function openQueuedSocket(
   let everOpened = false;
   let opened = false;
   let transportClosed = false;
+  let transportClosing = false;
   let closeRequested = false;
 
   const listeners: Array<(data: string) => void> = [];
@@ -41,6 +42,12 @@ export function openQueuedSocket(
 
   let transport: TransportHandle;
   let cleanupUnload: (() => void) | undefined;
+
+  const closeTransport = () => {
+    if (transportClosed || transportClosing) return;
+    transportClosing = true;
+    transport.close(1000);
+  };
 
   const deliverMessage = (data: string) => {
     for (const cb of [...listeners]) {
@@ -53,9 +60,7 @@ export function openQueuedSocket(
       const head = opQueue[0];
       if (head.kind === 'close') {
         opQueue.shift();
-        if (!transportClosed) {
-          transport.close(1000);
-        }
+        closeTransport();
         return;
       }
       if (!opened || transportClosed) return;
@@ -173,12 +178,11 @@ export function openQueuedSocket(
   }
 
   const closeSocket = (discardPending = false) => {
-    if (closeRequested) return;
+    if (transportClosed || transportClosing || (closeRequested && !discardPending)) return;
     closeRequested = true;
-    if (transportClosed) return;
     if (discardPending || !opened || opQueue.length === 0) {
       opQueue.length = 0;
-      transport.close(1000);
+      closeTransport();
       return;
     }
     opQueue.push({ kind: 'close' });

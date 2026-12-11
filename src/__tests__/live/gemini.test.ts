@@ -46,11 +46,11 @@ describe('gemini live adapter', () => {
       geminiLanguageCodes({
         spokenLanguages: ['English', 'Spanish', 'Chinese', 'Portuguese', 'French'],
         languageVariants: [
-          'English (AU)',
+          'English (US)',
           'Spanish (United States)',
           'Traditional Chinese (Hong Kong)',
           'Portuguese (Brazil)',
-          'French (Canada)',
+          'French (France)',
         ],
       }),
     ).toEqual(['en-US', 'es-US', 'yue-Hant-HK', 'pt-BR', 'fr-FR']);
@@ -58,9 +58,19 @@ describe('gemini live adapter', () => {
     expect(
       geminiLanguageCodes({
         spokenLanguages: ['Spanish', 'Chinese', 'Portuguese'],
-        languageVariants: ['Spanish (Mexico)', 'Traditional Chinese (Taiwan)', 'Portuguese (Portugal)'],
+        languageVariants: ['Spanish (Mexico)', 'Simplified Chinese (Mainland China)', 'Portuguese (Portugal)'],
       }),
     ).toEqual(['es-419', 'cmn-Hans-CN', 'pt-PT']);
+
+    for (const [language, variant] of [
+      ['English', 'English (AU)'],
+      ['English', 'English (CA)'],
+      ['French', 'French (Canada)'],
+      ['Spanish', 'Spanish (Spain)'],
+      ['Chinese', 'Traditional Chinese (Taiwan)'],
+    ]) {
+      expect(geminiLanguageCodes({ spokenLanguages: [language], languageVariants: [variant] })).toBeUndefined();
+    }
 
     expect(
       geminiLanguageCodes({
@@ -115,6 +125,7 @@ describe('gemini live adapter', () => {
     expect(setupMsg.setup.generationConfig).toEqual({ responseModalities: ['TEXT'] });
     expect(setupMsg.setup.realtimeInputConfig).toEqual({
       automaticActivityDetection: { disabled: true },
+      activityHandling: 'NO_INTERRUPTION',
     });
 
     const chunk = Int16Array.of(1, -1);
@@ -140,6 +151,18 @@ describe('gemini live adapter', () => {
     session.abort();
   });
 
+  it('authenticates the Electron socket with a header', () => {
+    const apiWebSocket = vi.fn(() => ({ sendText: vi.fn(), sendBinary: vi.fn(), close: vi.fn() }));
+    vi.stubGlobal('window', { yapyap: { apiWebSocket } });
+
+    const session = startGeminiLive(makeGemini({ apiKey: 'test-key' }), {})!;
+    expect(apiWebSocket).toHaveBeenCalledWith({
+      url: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+      headers: { 'x-goog-api-key': 'test-key' },
+    }, expect.any(Function));
+    session.abort();
+  });
+
   it('includes mode VERBATIM and customVocabulary in setup', () => {
     const words = Array.from({ length: 1005 }, (_, i) => `term_${i}`);
     const session = startGeminiLive(makeGemini(), {
@@ -155,7 +178,10 @@ describe('gemini live adapter', () => {
       setup: {
         model: 'models/gemini-transcribe-live-1',
         generationConfig: { responseModalities: ['TEXT'] },
-        realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+        realtimeInputConfig: {
+          automaticActivityDetection: { disabled: true },
+          activityHandling: 'NO_INTERRUPTION',
+        },
         inputAudioTranscription: {
           mode: 'VERBATIM',
           languageCodes: ['en-GB', 'ar-EG'],
@@ -266,9 +292,9 @@ describe('gemini live adapter', () => {
     expect(ws.sent).toHaveLength(1);
 
     ws.message({ setupComplete: {} });
-    const sentAfterSetup = ws.sent.slice(1).map((raw) => JSON.parse(raw as string));
-    expect(sentAfterSetup.filter((m) => m.realtimeInput?.activityStart)).toHaveLength(2);
-    expect(sentAfterSetup.filter((m) => m.realtimeInput?.activityEnd)).toHaveLength(2);
+    const messages = () => ws.sent.slice(1).map((raw) => JSON.parse(raw as string).realtimeInput);
+    expect(messages().filter((input) => input.activityStart)).toHaveLength(1);
+    expect(messages().filter((input) => input.activityEnd)).toHaveLength(1);
 
     ws.message({
       serverContent: {
@@ -276,6 +302,8 @@ describe('gemini live adapter', () => {
         generationComplete: true,
       },
     });
+    expect(messages().filter((input) => input.activityStart)).toHaveLength(2);
+    expect(messages().filter((input) => input.activityEnd)).toHaveLength(2);
     ws.message({ serverContent: { turnComplete: true } });
     expect(ws.closeCalls).toHaveLength(0);
     ws.message({

@@ -184,8 +184,11 @@ describe('openai live adapter', () => {
     });
 
     const finishPromise = session.finish();
-    expect(stub.sendText).toHaveBeenCalledTimes(3);
-    expect(JSON.parse(stub.sendText.mock.calls[2][0] as string)).toEqual({
+    expect(stub.sendText).toHaveBeenCalledTimes(4);
+    const padding = JSON.parse(stub.sendText.mock.calls[2][0] as string);
+    expect(padding.type).toBe('input_audio_buffer.append');
+    expect(Buffer.from(padding.audio, 'base64')).toEqual(Buffer.alloc((2400 - 2) * 2));
+    expect(JSON.parse(stub.sendText.mock.calls[3][0] as string)).toEqual({
       type: 'input_audio_buffer.commit',
     });
 
@@ -389,7 +392,9 @@ describe('openai live adapter', () => {
         type: 'transcription',
         audio: {
           input: {
+            format: { type: 'audio/pcm', rate: 24000 },
             transcription: { model: 'gpt-live-transcribe' },
+            turn_detection: null,
           },
         },
       },
@@ -411,6 +416,7 @@ describe('openai live adapter', () => {
     const sentTypes = ws.sent.map((raw) => JSON.parse(raw as string).type);
     expect(sentTypes).toEqual([
       'session.update',
+      'input_audio_buffer.append',
       'input_audio_buffer.append',
       'input_audio_buffer.commit',
     ]);

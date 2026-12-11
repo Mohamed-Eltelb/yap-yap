@@ -66,6 +66,8 @@ describe('openQueuedSocket', () => {
     socket.send(new Blob([new Uint8Array([1, 2, 3])]));
     socket.send('CloseStream');
 
+    socket.close();
+    expect(ws.closeCalls).toHaveLength(0);
     socket.close(true);
 
     expect(ws.closeCalls).toHaveLength(1);

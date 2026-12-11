@@ -62,7 +62,8 @@ export function deepgramLiveQuery(
     params.append(name, value);
   }
   const termName = model.startsWith('nova-3') ? 'keyterm' : 'keywords';
-  for (const term of (options.dictionaryWords ?? []).slice(0, MAX_TERMS)) {
+  const terms = (options.dictionaryWords ?? []).map((term) => term.trim()).filter(Boolean);
+  for (const term of terms.slice(0, MAX_TERMS)) {
     params.append(termName, term);
   }
   return params.toString();
@@ -183,7 +184,7 @@ export function startDeepgramLive(
     },
 
     pause() {
-      if (aborted || finishing || keepAliveTimer !== undefined) return;
+      if (aborted || finishing || closeResult || keepAliveTimer !== undefined) return;
       keepAliveTimer = setInterval(() => {
         if (aborted || finishing) {
           stopKeepAlive();

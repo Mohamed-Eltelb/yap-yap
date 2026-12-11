@@ -210,8 +210,8 @@ describe('elevenlabs live adapter', () => {
       spokenLanguages: ['English', 'Arabic', 'Urdu'],
     });
     const v3MultiParams = new URL(stub.apiWebSocket.mock.calls[1][0].url).searchParams;
-    expect(v3MultiParams.get('language_code')).toBe('ar');
-    expect(v3MultiParams.getAll('secondary_languages')).toEqual(['en', 'ur']);
+    expect(v3MultiParams.get('language_code')).toBe('en');
+    expect(v3MultiParams.getAll('secondary_languages')).toEqual(['ar', 'ur']);
     expect(v3MultiParams.get('multilang_mode')).toBe('true');
     v3Multi?.abort();
 
@@ -285,10 +285,12 @@ describe('elevenlabs live adapter', () => {
     const session = startElevenLabsLive(makeElevenLabs(), {})!;
     stub.emit({ type: 'open' });
 
-    // 25 s = 400_000 samples triggers an intermediate commit
-    session.push(new Int16Array(400_000));
-    expect(stub.sendText).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(stub.sendText.mock.calls[0][0] as string).commit).toBe(false);
+    // One 26 s input chunk is split at the 25 s intermediate commit.
+    session.push(new Int16Array(416_000));
+    expect(stub.sendText).toHaveBeenCalledTimes(3);
+    const prefix = JSON.parse(stub.sendText.mock.calls[0][0] as string);
+    expect(prefix.commit).toBe(false);
+    expect(Buffer.from(prefix.audio_base_64, 'base64')).toHaveLength(400_000 * 2);
     expect(JSON.parse(stub.sendText.mock.calls[1][0] as string)).toEqual({
       message_type: 'input_audio_chunk',
       audio_base_64: '',
@@ -296,9 +298,9 @@ describe('elevenlabs live adapter', () => {
       sample_rate: 16000,
     });
 
-    // + 1 s (total 26 s = 416_000 samples)
-    session.push(new Int16Array(16_000));
-    expect(stub.sendText).toHaveBeenCalledTimes(3);
+    const tail = JSON.parse(stub.sendText.mock.calls[2][0] as string);
+    expect(tail.commit).toBe(false);
+    expect(Buffer.from(tail.audio_base_64, 'base64')).toHaveLength(16_000 * 2);
 
     // Partial transcripts are ignored
     stub.emit({
