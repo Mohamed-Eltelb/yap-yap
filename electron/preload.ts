@@ -1,5 +1,6 @@
 import type { SelectedText } from './dictationContext';
 import type { HudAction, ShortcutPhase } from './hudActions';
+import type { LiveSocketEvent } from './liveSocket';
 import type { ShortcutGroup, TransformShortcut } from './shortcutBindings';
 import { contextBridge, ipcRenderer } from 'electron';
 
@@ -130,4 +131,22 @@ contextBridge.exposeInMainWorld('yapyap', {
     mimeType: string;
     fields: Record<string, string | string[]>;
   }) => ipcRenderer.invoke('api:multipart', req),
+  apiWebSocket: (
+    req: { url: string; headers?: Record<string, string>; protocols?: string[] },
+    onEvent: (event: LiveSocketEvent) => void
+  ) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const handler = (_e: Electron.IpcRendererEvent, eventId: string, event: LiveSocketEvent) => {
+      if (eventId !== id) return;
+      if (event.type === 'close') ipcRenderer.removeListener('api:ws-event', handler);
+      onEvent(event);
+    };
+    ipcRenderer.on('api:ws-event', handler);
+    ipcRenderer.send('api:ws-open', { ...req, id });
+    return {
+      sendText: (text: string) => ipcRenderer.send('api:ws-send-text', { id, text }),
+      sendBinary: (data: Uint8Array) => ipcRenderer.send('api:ws-send-binary', { id, data }),
+      close: (code?: number) => ipcRenderer.send('api:ws-close', { id, code }),
+    };
+  },
 });

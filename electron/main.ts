@@ -78,6 +78,7 @@ import { plainTextFromClipboardSnapshot, writeLinuxClipboardText } from './linux
 import { writeX11Clipboard } from './linuxRichClipboard';
 import { preventSwayHudActivation, SWAY_HUD_TITLE } from './swayFocus';
 import { watchPasteCorrections } from './pasteCorrections';
+import { createLiveSocketManager } from './liveSocket';
 import { appExecutables, readOtherApps, type OtherAppData } from './otherApps';
 import { isAudioId, markSavedAudio } from './audioStore';
 
@@ -1684,9 +1685,57 @@ app.whenReady().then(() => {
       return { ok: res.ok, status: res.status, text };
     }
   );
+
+  ipcMain.on(
+    'api:ws-open',
+    (
+      e,
+      req: { id: string; url: string; headers?: Record<string, string>; protocols?: string[] }
+    ) => {
+      if (e.sender.isDestroyed() || typeof req?.id !== 'string' || typeof req?.url !== 'string') return;
+      getLiveSocketManager(e.sender).open(req.id, req.url, req.headers, req.protocols);
+    }
+  );
+
+  ipcMain.on('api:ws-send-text', (e, req: { id: string; text: string }) => {
+    if (typeof req?.id !== 'string' || typeof req?.text !== 'string') return;
+    liveSocketsBySender.get(e.sender.id)?.sendText(req.id, req.text);
+  });
+
+  ipcMain.on('api:ws-send-binary', (e, req: { id: string; data: Uint8Array }) => {
+    if (typeof req?.id !== 'string' || !req?.data) return;
+    const bytes = req.data instanceof Uint8Array ? req.data : new Uint8Array(req.data);
+    liveSocketsBySender.get(e.sender.id)?.sendBinary(req.id, bytes);
+  });
+
+  ipcMain.on('api:ws-close', (e, req: { id: string; code?: number }) => {
+    if (typeof req?.id !== 'string') return;
+    liveSocketsBySender.get(e.sender.id)?.close(req.id, req.code);
+  });
 });
 
+const liveSocketsBySender = new Map<number, ReturnType<typeof createLiveSocketManager>>();
+
+function getLiveSocketManager(sender: Electron.WebContents) {
+  const senderId = sender.id;
+  const existing = liveSocketsBySender.get(senderId);
+  if (existing) return existing;
+  const manager = createLiveSocketManager((id, event) => {
+    if (!sender.isDestroyed()) sender.send('api:ws-event', id, event);
+  });
+  liveSocketsBySender.set(senderId, manager);
+  sender.once('destroyed', () => {
+    liveSocketsBySender.delete(senderId);
+    manager.closeAll();
+  });
+  return manager;
+}
+
 app.on('will-quit', () => {
+  for (const manager of liveSocketsBySender.values()) {
+    manager.closeAll();
+  }
+  liveSocketsBySender.clear();
   stopHudMouseTracking();
   clearHudTimer();
   stopDictationContext();

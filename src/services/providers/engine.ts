@@ -2,6 +2,7 @@ import type { UpdateState } from '../../../electron/updateController';
 import type { ReleaseNotes } from '../../../electron/releaseNotes';
 import { speechLanguages } from '../../data/spokenLanguages';
 import type { HudAction } from '../../../electron/hudActions';
+import type { LiveSocketEvent } from '../../../electron/liveSocket';
 import type { DictationContext, SelectedText } from '../../../electron/dictationContext';
 import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
@@ -98,6 +99,14 @@ declare global {
         mimeType: string;
         fields: Record<string, string | string[]>;
       }) => Promise<HttpResponsePayload>;
+      apiWebSocket?: (
+        req: { url: string; headers?: Record<string, string>; protocols?: string[] },
+        onEvent: (event: LiveSocketEvent) => void,
+      ) => {
+        sendText: (text: string) => void;
+        sendBinary: (data: Uint8Array) => void;
+        close: (code?: number) => void;
+      };
     };
   }
 }
