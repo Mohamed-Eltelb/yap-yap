@@ -33,6 +33,8 @@ export interface SelectedText {
   focusedWindowId?: string;
   /** UI Automation identity for fields that may share a native window handle. */
   windowsFieldId?: string;
+  /** Windows selection offset when the field exposes one at capture. */
+  windowsSelectionStart?: number;
   /** The native in-cell editor must still have focus before an Excel rewrite can paste. */
   excelCellEditor?: string;
   /** Windows foreground process name (without .exe). */
@@ -109,6 +111,14 @@ if ($process.ProcessName -match '^(chrome|msedge|firefox|brave|vivaldi|opera|arc
 
 if ($element.Current.Name -notmatch 'address.*bar|search or enter address' -and
     $element.Current.AutomationId -notin @('addressEditBox', 'urlbar-input')) {
+  $value = $null
+  if ($element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value) -and
+      !$value.Current.IsReadOnly -and $value.Current.Value -ceq '') {
+    # An empty control can still expose its label through a Chromium text range.
+    $context.textBefore = ''
+    $context.textAfter = ''
+    return ($context | ConvertTo-Json -Compress)
+  }
   $pattern = $null
   if ($element.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
     $selection = $pattern.GetSelection() | Select-Object -First 1
@@ -118,18 +128,28 @@ if ($element.Current.Name -notmatch 'address.*bar|search or enter address' -and
       $start = [Windows.Automation.Text.TextPatternRangeEndpoint]::Start
       $end = [Windows.Automation.Text.TextPatternRangeEndpoint]::End
       $character = [Windows.Automation.Text.TextUnit]::Character
+      $field = $pattern.DocumentRange
+      if ($selection.CompareEndpoints($start, $field, $start) -lt 0 -or $selection.CompareEndpoints($end, $field, $end) -gt 0) {
+        return ($context | ConvertTo-Json -Compress)
+      }
       $before = $selection.Clone()
       [void]$before.MoveEndpointByUnit($start, $character, -240)
+      # Chromium ranges can move past the focused control into the rest of the page.
+      if ($before.CompareEndpoints($start, $field, $start) -lt 0) {
+        $before.MoveEndpointByRange($start, $field, $start)
+      }
       $after = $selection.Clone()
       [void]$after.MoveEndpointByUnit($end, $character, 120)
+      if ($after.CompareEndpoints($end, $field, $end) -gt 0) {
+        $after.MoveEndpointByRange($end, $field, $end)
+      }
       $textBefore = $before.GetText(240)
       $textAfter = $after.GetText(120)
       # Chromium editors expose their placeholder as content. Treat that as an empty field.
       $labels = @($element.Current.Name, $element.Current.HelpText) | Where-Object { $_ }
-      if (($textBefore + $textAfter).Trim() -notin $labels) {
-        $context.textBefore = $textBefore
-        $context.textAfter = $textAfter
-      }
+      if (($textBefore + $textAfter).Trim() -in $labels) { $textBefore = ''; $textAfter = '' }
+      $context.textBefore = $textBefore
+      $context.textAfter = $textAfter
     }
   }
 }
@@ -293,12 +313,19 @@ function askWindowsHelper(command = '', timeoutMs = 1500): Promise<string> {
 
 export const isWayland = process.platform === 'linux' && (process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY));
 
-async function linuxForegroundPid(): Promise<string | undefined> {
+export async function x11ActiveWindow(): Promise<string | undefined> {
+  const id = await runContextProbe('xdotool', ['getactivewindow']);
+  return /^[1-9]\d*$/.test(id) ? id : undefined;
+}
+
+async function linuxForegroundPid(x11Window?: string): Promise<string | undefined> {
   if (isWayland) {
     const { pid } = await linuxProbe('0', 'pid');
     return typeof pid === 'number' && pid > 0 && pid !== process.pid ? String(pid) : undefined;
   }
-  const pid = await runContextProbe('xdotool', ['getactivewindow', 'getwindowpid']);
+  const pid = await runContextProbe('xdotool', x11Window
+    ? ['getwindowpid', x11Window]
+    : ['getactivewindow', 'getwindowpid']);
   return /^\d+$/.test(pid) ? pid : undefined;
 }
 
@@ -350,8 +377,8 @@ const linuxBrowser = /^(chromium|chromium-browse|chrome|google-chrome|firefox|fi
 // Paste is still sent when it can't be confirmed, but the result card stays available
 // because a keypress alone does not prove the text arrived. That covers browsers that
 // expose no accessibility tree, and Wayland windows, which X11 tools cannot see.
-export async function linuxPasteTarget(): Promise<'field' | 'blocked' | 'unconfirmed' | undefined> {
-  const pid = await linuxForegroundPid();
+export async function linuxPasteTarget(x11Window?: string): Promise<'field' | 'blocked' | 'unconfirmed' | undefined> {
+  const pid = await linuxForegroundPid(x11Window);
   if (!pid) return 'unconfirmed';
   const [probe, processName] = await Promise.all([
     linuxProbe(pid, 'paste'),
@@ -448,8 +475,8 @@ export async function captureDictationContext(): Promise<DictationContext | unde
         application: data.application.trim().slice(0, 100),
         domain: browserDomain(data.address),
         // Not trimmed: whitespace at the caret decides spacing.
-        textBefore: typeof data.textBefore === 'string' ? nearbyText(data.textBefore, 'before') : undefined,
-        textAfter: typeof data.textAfter === 'string' ? nearbyText(data.textAfter, 'after') : undefined,
+        textBefore: typeof data.textBefore === 'string' ? nearbyText(data.textBefore, 'before') ?? '' : undefined,
+        textAfter: typeof data.textAfter === 'string' ? nearbyText(data.textAfter, 'after') ?? '' : undefined,
       };
     } catch {
       return undefined;

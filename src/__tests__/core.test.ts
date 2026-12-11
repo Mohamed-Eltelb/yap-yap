@@ -1510,6 +1510,21 @@ describe('apps and sites list cleanup', () => {
 });
 
 describe('what goes to the AI provider', () => {
+  it('asks cleanup to preserve the sentence on both sides of the caret', async () => {
+    vi.stubGlobal('window', undefined);
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: 'polishing' } }] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const provider = { ...createDefaultProviders().groq, apiKey: 'test' };
+    const destination = { textBefore: 'It does not open for ', textAfter: ' if it pasted.' };
+    await processTranscriptWithLlm('Polishing.', 'dictate', provider, {
+      targetLanguages: [], dictionaryWords: [], smartCleanup: true, destination,
+    });
+
+    const system = JSON.parse(fetchMock.mock.calls[0][1].body).messages[0].content;
+    expect(system).toContain(JSON.stringify(destination));
+    expect(system).toContain('If textAfter continues the same sentence or already provides its closing punctuation, omit inferred final punctuation');
+  });
+
   it('sends hand-edited examples for the two most-used categories when the place is unknown', async () => {
     vi.stubGlobal('window', undefined);
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: 'Hi.' } }] }) });

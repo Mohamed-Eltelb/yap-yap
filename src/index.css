@@ -2532,6 +2532,19 @@ html.dark .yy-personalization-options > div {
   white-space: pre-wrap;
 }
 
+.yy-hud-transform-picker {
+  position: static;
+  width: min(235px, calc(100vw - 16px));
+  max-height: min(220px, calc(100vh - 20px));
+  color: #f5f5f5;
+  font-size: 12px;
+}
+
+.yy-hud-transform-picker > button {
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+
 .yy-hud-rewrite-status {
   margin: 0;
   padding: 8px 13px 0;
@@ -2616,8 +2629,29 @@ html.dark .yy-personalization-options > div {
   margin: 4px 0;
 }
 
+.yy-hud-transform-result {
+  width: min(460px, calc(100vw - 16px));
+}
+
+.yy-hud-transform-result p {
+  max-height: min(148px, calc(100vh - 98px));
+  margin: 8px 0;
+  line-height: 1.5;
+}
+
+.yy-hud-transform-status,
 .yy-hud-result-status {
   color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.yy-hud-copy-text {
+  display: inline-flex;
+  gap: 6px;
+  width: auto;
+  padding-inline: 8px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
   font-size: 12px;
 }
 

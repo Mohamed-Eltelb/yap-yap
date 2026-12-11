@@ -12,11 +12,11 @@ import {
   shell,
   Tray,
 } from 'electron';
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
-import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator } from './shortcutBindings';
+import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator, transformAccelerator, usableTransformShortcuts, type TransformShortcut } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
 import {
   launchedHiddenAtLogin,
@@ -73,9 +73,9 @@ import {
   reconcileWindowsMinimizeFocus,
   reconcileWindowsShowFocus,
 } from './windowFocus';
-import { captureDictationContext, captureSelection, insertWaylandText, isWayland, linuxPasteTarget, linuxPrimaryStamp, readFocusedField, stopDictationContext, warmDictationContext, type SelectedText } from './dictationContext';
+import { captureDictationContext, captureSelection, insertWaylandText, isWayland, linuxPasteTarget, linuxPrimaryStamp, readFocusedField, stopDictationContext, warmDictationContext, x11ActiveWindow, type SelectedText } from './dictationContext';
 import { plainTextFromClipboardSnapshot, writeLinuxClipboardText } from './linuxClipboard';
-import { writeX11RichClipboard } from './linuxRichClipboard';
+import { writeX11Clipboard } from './linuxRichClipboard';
 import { watchPasteCorrections } from './pasteCorrections';
 import { appExecutables, readOtherApps, type OtherAppData } from './otherApps';
 import { isAudioId, markSavedAudio } from './audioStore';
@@ -85,13 +85,18 @@ let hudWindow: BrowserWindow | null = null;
 let hudReady = false;
 let hudPayload: {
   show: boolean;
-  state?: { status?: string; mode?: string; paused?: boolean; busyNotice?: boolean; shortcutList?: unknown[] };
+  state?: { status?: string; mode?: string; paused?: boolean; busyNotice?: boolean; shortcutList?: unknown[]; transformName?: string };
 } = { show: false };
 let hudDisplayId: number | undefined;
 let tray: Tray | null = null;
 let isQuitting = false;
 let quitAfterAudioRestore = false;
 let shortcutEditorOpen = false;
+
+if (isWayland) {
+  const features = app.commandLine.getSwitchValue('enable-features');
+  app.commandLine.appendSwitch('enable-features', [features, 'GlobalShortcutsPortal'].filter(Boolean).join(','));
+}
 
 const isDev = !app.isPackaged;
 const iconsPath = path.join(__dirname, isDev ? '../public/icons' : '../dist/icons');
@@ -152,7 +157,7 @@ let escapeRegistered = false;
 function syncEscapeCancel() {
   const state = hudPayload.state;
   // Esc also cancels a dictation still processing.
-  const recording = state?.status === 'recording' || state?.status === 'processing';
+  const recording = state?.status === 'recording' || state?.status === 'processing' || state?.status === 'transform-picker';
   if (recording === escapeRegistered) return;
   if (recording) {
     escapeRegistered = globalShortcut.register('Escape', () => {
@@ -528,6 +533,12 @@ function updateHudWindow(): void {
   clearHudTimer();
 
   const state = hudPayload.state;
+  // Processing is passive. On Wayland an overlay can take focus away from
+  // the editor and prevent a verified replacement, even with showInactive().
+  if (isWayland && state?.transformName && state.status === 'processing') {
+    hudWindow.hide();
+    return;
+  }
   const shapedUpdate = shapeX11UpdateHud && state?.status === 'update';
   if (shapedUpdate && hudShownStatus !== 'update') {
     // Keep the overlay unmapped until the pill is measured.
@@ -563,47 +574,64 @@ function updateHudWindow(): void {
   if (hudHitRects.length > 0) startHudMouseTracking();
 }
 
+function updateTrayMenu(transforms: TransformShortcut[]): void {
+  if (!tray) return;
+  const presets = transforms.flatMap(({ id, name }) => id && name ? [{ id, name }] : []);
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Open Yap Yap',
+      click: () => showMainWindow(true),
+    },
+    { type: 'separator' },
+    {
+      label: 'Dictate',
+      click: () => mainWindow?.webContents.send('trigger-mode', 'dictate'),
+    },
+    {
+      label: 'Translate',
+      click: () => mainWindow?.webContents.send('trigger-mode', 'translate'),
+    },
+    {
+      label: 'Ask anything',
+      click: () => mainWindow?.webContents.send('trigger-mode', 'ask'),
+    },
+    isWayland ? {
+      label: 'Transforms',
+      enabled: presets.length > 0,
+      submenu: presets.map(({ id, name }) => ({
+        label: name,
+        click: () => mainWindow?.webContents.send('trigger-transform', id),
+      })),
+    } : {
+      label: 'Transforms…',
+      click: () => mainWindow?.webContents.send('trigger-transform', null),
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit Yap Yap',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+}
+
 function createTray(): void {
   const trayIcon = process.platform === 'win32' ? 'tray.ico' : 'tray.png';
 
   try {
     tray = new Tray(path.join(iconsPath, trayIcon));
     tray.setToolTip('Yap Yap — A little yap goes a long way');
-    const contextMenu = Menu.buildFromTemplate([
-      {
-        label: 'Open Yap Yap',
-        click: () => showMainWindow(true),
-      },
-      { type: 'separator' },
-      {
-        label: 'Dictate',
-        click: () => mainWindow?.webContents.send('trigger-mode', 'dictate'),
-      },
-      {
-        label: 'Translate',
-        click: () => mainWindow?.webContents.send('trigger-mode', 'translate'),
-      },
-      {
-        label: 'Ask anything',
-        click: () => mainWindow?.webContents.send('trigger-mode', 'ask'),
-      },
-      { type: 'separator' },
-      {
-        label: 'Quit Yap Yap',
-        click: () => {
-          isQuitting = true;
-          app.quit();
-        },
-      },
-    ]);
-    tray.setContextMenu(contextMenu);
+    updateTrayMenu([]);
     tray.on('double-click', () => showMainWindow(true));
   } catch (error) {
     console.warn('Yap Yap could not create the system tray', error);
   }
 }
 
-function registerAppShortcuts(shortcuts: ShortcutGroup): boolean {
+function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformShortcut[]): boolean {
   const unique = removeDuplicateShortcuts(shortcuts, process.platform);
   globalShortcut.unregisterAll();
   escapeRegistered = false;
@@ -631,6 +659,22 @@ function registerAppShortcuts(shortcuts: ShortcutGroup): boolean {
       }
     }
   }
+  const usable = usableTransformShortcuts(unique, transforms, process.platform);
+  const unavailable = transforms.filter((binding) => binding.combo.length > 0 && !usable.includes(binding))
+    .map(({ id }) => id);
+  for (const { id, combo } of usable) {
+    const accelerator = transformAccelerator(combo);
+    try {
+      if (accelerator && globalShortcut.register(accelerator, () => mainWindow?.webContents.send('trigger-transform', id))) {
+        maskCombos.push(combo);
+        continue;
+      }
+    } catch {
+      // The current desktop can reject an otherwise valid accelerator.
+    }
+    unavailable.push(id);
+  }
+  mainWindow?.webContents.send('transform-shortcuts:unavailable', unavailable);
   try {
     registerModifierShortcuts(modifierShortcuts, {
       appStatus: () => {
@@ -685,7 +729,7 @@ async function writeClipboardText(text: string): Promise<void> {
     return;
   }
   if (process.platform === 'linux') {
-    if (await writeLinuxClipboardText(text, false)) return;
+    if (await writeLinuxClipboardText(text, false) || await writeX11Clipboard(text)) return;
     await clipboard.writeText(text);
     await syncLinuxPrimaryAfterClipboardWrite();
     return;
@@ -714,7 +758,7 @@ async function restoreClipboard(previous: ClipboardSnapshot): Promise<void> {
   }
   if (process.platform === 'linux' && !isWayland) {
     const plain = await plainTextFromClipboardSnapshot(previous);
-    if (plain !== undefined && await writeLinuxClipboardText(plain, false)) return;
+    if (plain !== undefined && (await writeLinuxClipboardText(plain, false) || await writeX11Clipboard(plain))) return;
   }
   await clipboard.write(items);
   if (process.platform === 'linux' && !isWayland) await syncLinuxPrimaryAfterClipboardWrite();
@@ -793,7 +837,7 @@ async function copyWindowsSelection(
 }
 
 async function captureWindowsSelection(
-  window: string, allowCopy: boolean, original?: SelectedText, retryEditorCopy = false,
+  window: string, allowCopy: boolean, original?: SelectedText, retryEditorCopy = false, trackSelectionStart = false,
 ): Promise<SelectedText | undefined> {
   const excelEditor = nativeExcelCellEditor(window);
   const focus = nativeFocusedWindow(window);
@@ -813,6 +857,11 @@ async function captureWindowsSelection(
     selectionLog().info(`capture missed (native=${nativeSelectionAvailable()}, allowCopy=${allowCopy}, rewrite=${!!original}, focus=${focus !== 0n})`);
     return;
   }
+  const field = trackSelectionStart && selection.editable && !selection.truncated
+    ? await readNativeRewriteField(window, true, 180) : undefined;
+  const windowsSelectionStart = field && field.selectionStart >= 0 && field.id === selection.windowsFieldId
+    && normalizeSelectionText(field.text.slice(field.selectionStart)).startsWith(normalizeSelectionText(selection.text))
+    ? field.selectionStart : undefined;
   if (foregroundWindow() !== window || nativeExcelCellEditor(window) !== excelEditor
     || (focus && nativeFocusedWindow(window) !== focus)) {
     selectionLog().info(`capture dropped: target changed (process=${selection.process ?? '?'}, viaCopy=${!!selection.viaCopy})`);
@@ -825,6 +874,7 @@ async function captureWindowsSelection(
     windowId: window,
     focusedWindowId,
     excelCellEditor,
+    windowsSelectionStart,
   };
 }
 
@@ -868,7 +918,9 @@ async function pasteWindowsRewrite(
     saveClipboardBackup(),
     readNativeRewriteField(window, true, 180),
   ]);
-  if (!await waitForModifiersRelease(window, 250) || clipboardSequence() !== before) {
+  const moved = selection.windowsSelectionStart !== undefined
+    && (field?.selectionStart !== selection.windowsSelectionStart || field.id !== selection.windowsFieldId);
+  if (moved || !await waitForModifiersRelease(window, 250) || clipboardSequence() !== before) {
     discardClipboardBackup(backup);
     return 'not-sent';
   }
@@ -924,26 +976,39 @@ function restoreAfterPaste(backup: ClipboardBackup, text: string, delay: number,
   }, delay);
 }
 
-function pasteIntoFocusedField(canPaste: () => boolean = () => true): Promise<boolean> {
-  if (!canPaste()) return Promise.resolve(false);
+type HudPasteTarget = { windows?: string; x11?: string };
+
+const canPasteHudResult = () => !isMainWindowFocused() && !isWindowActuallyFocused(hudWindow);
+
+function pasteIntoFocusedField(hudTarget?: HudPasteTarget, sequence?: number): Promise<RewritePasteResult> {
+  if (hudTarget && !canPasteHudResult()) return Promise.resolve('not-sent');
   if (process.platform === 'win32') {
     return pasteIntoWindowsField(() => {
-      if (!canPaste()) return false;
+      if (hudTarget) {
+        return hudTarget.windows !== undefined && sequence !== undefined
+          && sendNativeClipboardShortcut(hudTarget.windows, sequence, 'ctrl+v');
+      }
       pasteWithKeyboard();
     });
   }
 
-  // These commands can send the shortcut but cannot confirm insertion, so a
-  // shortcut that was sent counts as pasted.
   return new Promise((resolve) => {
     if (process.platform === 'darwin') {
       exec(
         'osascript -e \'tell application "System Events" to keystroke "v" using command down\'',
         { timeout: 5000 },
-        (err) => resolve(!err)
+        (err) => resolve(err ? 'not-sent' : hudTarget ? 'unverified' : 'confirmed')
       );
+    } else if (hudTarget?.x11) {
+      // Check in the same process that launches the shortcut so async clipboard
+      // and accessibility work can't silently retarget it to a different window.
+      execFile('/bin/sh', ['-c',
+        '[ "$(xdotool getactivewindow)" = "$1" ] && exec xdotool key --clearmodifiers ctrl+v',
+        'yap-yap', hudTarget.x11,
+      ], { timeout: 5000 }, (err) => resolve(err ? 'not-sent' : 'confirmed'));
     } else {
-      exec('xdotool key --clearmodifiers ctrl+v', { timeout: 5000 }, (err) => resolve(!err));
+      exec('xdotool key --clearmodifiers ctrl+v', { timeout: 5000 },
+        (err) => resolve(err ? 'not-sent' : 'confirmed'));
     }
   });
 }
@@ -1125,8 +1190,10 @@ app.whenReady().then(() => {
     fromMainFrame(event) && typeof version === 'string' ? getReleaseNotes(version, releaseNotesCachePath()) : null);
   ipcMain.handle('window:is-visible', (event) => fromMainFrame(event) ? Boolean(mainWindow?.isVisible()) : false);
 
-  ipcMain.handle('shortcuts:update', (_e, shortcuts) => {
-    return registerAppShortcuts(shortcuts);
+  ipcMain.handle('shortcuts:update', (event, shortcuts: ShortcutGroup, transforms: TransformShortcut[] = []) => {
+    if (!fromMainFrame(event)) return false;
+    if (isWayland) updateTrayMenu(transforms);
+    return registerAppShortcuts(shortcuts, transforms);
   });
 
   ipcMain.on('shortcuts:editor', (event, open: boolean) => {
@@ -1137,36 +1204,54 @@ app.whenReady().then(() => {
 
   async function pasteViaClipboard(
     text: string, keepOnClipboard: boolean, html?: string, verifyTarget?: () => Promise<boolean>,
-    canPaste?: () => boolean,
-  ): Promise<boolean> {
+    hudTarget?: HudPasteTarget,
+  ): Promise<RewritePasteResult> {
     // On Linux, the target check reads the accessibility tree, so take the clipboard snapshot meanwhile.
     const [target, previous] = await Promise.all([
-      process.platform === 'linux' ? linuxPasteTarget() : undefined,
-      keepOnClipboard && !verifyTarget && !canPaste ? undefined : saveClipboardBackup(),
+      process.platform === 'linux' ? linuxPasteTarget(hudTarget?.x11) : undefined,
+      keepOnClipboard && !verifyTarget && !hudTarget ? undefined : saveClipboardBackup(),
     ]);
-    if (target === 'blocked' || canPaste?.() === false) {
+    if (target === 'blocked' || (hudTarget && !canPasteHudResult())) {
       if (previous) discardClipboardBackup(previous);
-      return false;
+      return 'not-sent';
     }
     let sequence: number | undefined;
-    if (process.platform === 'win32' && nativeSelectionAvailable()) {
-      sequence = nativeWriteClipboardText(text, !keepOnClipboard)
-        || (await clipboard.writeText(text), clipboardSequence());
-    } else if (!html || !await writeX11RichClipboard(text, html)) {
-      await writeClipboardText(text);
-    }
-    let sent = false;
+    let outcome: RewritePasteResult = 'not-sent';
+    let wroteClipboard = false;
     try {
+      if (process.platform === 'win32' && nativeSelectionAvailable()) {
+        sequence = nativeWriteClipboardText(text, !keepOnClipboard);
+        if (!sequence) {
+          if (hudTarget) return 'not-sent';
+          await clipboard.writeText(text);
+          sequence = clipboardSequence();
+        }
+      } else if (process.platform === 'linux' && verifyTarget) {
+        // Electron's clipboard write also takes PRIMARY on X11, invalidating the
+        // selection we still need to verify. Use a CLIPBOARD-only owner.
+        const written = (html && await writeX11Clipboard(text, html))
+          || await writeLinuxClipboardText(text, false)
+          || await writeX11Clipboard(text);
+        if (!written) return 'not-sent';
+      } else {
+        await writeClipboardText(text);
+      }
+      wroteClipboard = true;
       // Recheck the selection after clipboard setup, then make sure another application
       // has not replaced the clipboard while the accessibility probe was running.
-      if (verifyTarget && (!await verifyTarget() || await clipboard.readText().catch(() => undefined) !== text)) {
-        return false;
+      if (verifyTarget && !await verifyTarget()) return 'not-sent';
+      if ((verifyTarget || hudTarget) && await clipboard.readText().catch(() => undefined) !== text) {
+        return 'not-sent';
       }
-      sent = await pasteIntoFocusedField(canPaste);
-      return sent && target !== 'unconfirmed';
+      outcome = await pasteIntoFocusedField(hudTarget, sequence);
+      if (outcome === 'confirmed' && target === 'unconfirmed') outcome = 'unverified';
+      return outcome;
     } finally {
-      if (previous && (!sent || !keepOnClipboard)) restoreAfterPaste(previous, text, sent ? 600 : 0, sequence);
-      else if (previous) discardClipboardBackup(previous);
+      if (previous) {
+        const sent = outcome !== 'not-sent';
+        if (wroteClipboard && (!sent || !keepOnClipboard)) restoreAfterPaste(previous, text, sent ? 600 : 0, sequence);
+        else discardClipboardBackup(previous);
+      }
     }
   }
 
@@ -1193,7 +1278,7 @@ app.whenReady().then(() => {
       };
       if (!await verifyTarget()) return 'not-sent';
       const sent = await pasteViaClipboard(text, keepOnClipboard === true, undefined, verifyTarget);
-      return sent ? 'unverified' : 'not-sent';
+      return sent === 'confirmed' ? 'unverified' : 'not-sent';
     }
     if (process.platform === 'linux') {
       const target = selection.linuxTarget;
@@ -1205,31 +1290,45 @@ app.whenReady().then(() => {
       };
       if (!await verifyTarget()) return 'not-sent';
       const sent = await pasteViaClipboard(text, keepOnClipboard === true, markdownToClipboardHtml(text)?.html, verifyTarget);
-      return sent ? 'unverified' : 'not-sent';
+      return sent === 'confirmed' ? 'unverified' : 'not-sent';
     }
     if (process.platform !== 'win32' || isOwnProcessWindow(foregroundWindow())) return 'not-sent';
     return pasteWindowsRewrite(selection, text, keepOnClipboard === true, allowCopy === true);
   });
-  ipcMain.handle('clipboard:paste', async (event, text: string, keepOnClipboard?: boolean, fromResultHud?: boolean) => {
+  ipcMain.handle('clipboard:paste', async (event, text: string, keepOnClipboard?: boolean) => {
     if (event.sender !== mainWindow?.webContents || typeof text !== 'string' || !text) return false;
     if (isWayland) {
       const inserted = await withWaylandTarget(async () => {
         if (!mainWindow || isMainWindowFocused()) return false;
         return insertWaylandText(text);
       }, (ok) => ok);
-      if (keepOnClipboard === true && (inserted || fromResultHud !== true)) {
-        await writeClipboardText(text).catch(console.warn);
-      }
+      if (keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
       return inserted;
     }
-    if (fromResultHud === true) {
-      const windowsTarget = win32Available() ? foregroundWindow() : undefined;
-      if (windowsTarget !== undefined && (!windowsTarget || windowsTarget === '0' || isOwnProcessWindow(windowsTarget))) return false;
-      const canPaste = () => !isMainWindowFocused() && !isWindowActuallyFocused(hudWindow)
-        && (windowsTarget === undefined || foregroundWindow() === windowsTarget);
-      return canPaste() && pasteViaClipboard(text, keepOnClipboard === true, undefined, undefined, canPaste);
+    return await pasteViaClipboard(text, keepOnClipboard === true) === 'confirmed';
+  });
+  ipcMain.handle('clipboard:paste-hud-result', async (event, text: string, keepOnClipboard: boolean): Promise<RewritePasteResult> => {
+    if (event.sender !== mainWindow?.webContents || typeof text !== 'string' || !text) return 'not-sent';
+    if (isWayland) {
+      const inserted = await withWaylandTarget(async () => {
+        if (!mainWindow || isMainWindowFocused()) return false;
+        return insertWaylandText(text);
+      }, (ok) => ok);
+      if (inserted && keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
+      return inserted ? 'confirmed' : 'not-sent';
     }
-    return pasteViaClipboard(text, keepOnClipboard === true);
+    if (!canPasteHudResult()) return 'not-sent';
+    const target: HudPasteTarget = {};
+    if (process.platform === 'win32') {
+      if (!win32Available() || !nativeSelectionAvailable()) return 'not-sent';
+      const window = foregroundWindow();
+      if (!window || window === '0' || isOwnProcessWindow(window)) return 'not-sent';
+      target.windows = window;
+    } else if (process.platform === 'linux') {
+      target.x11 = await x11ActiveWindow();
+      if (!target.x11) return 'not-sent';
+    }
+    return pasteViaClipboard(text, keepOnClipboard === true, undefined, undefined, target);
   });
   ipcMain.on('clipboard:prepare-paste', (event) => {
     if (event.sender === mainWindow?.webContents && process.platform === 'win32') prepareWindowsPaste();
@@ -1239,8 +1338,8 @@ app.whenReady().then(() => {
     if (win32Available() && isOwnProcessWindow(foregroundWindow())) return;
     return withWaylandTarget(captureDictationContext);
   });
-  // Text selected in another app, for Ask anything. Text selected in Yap Yap's own window is not read.
-  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean, retryEditorCopy?: boolean) => {
+  // Text selected in another app, for Ask anything and Transforms.
+  ipcMain.handle('selection:capture', async (event, allowCopy?: boolean, retryEditorCopy?: boolean, trackSelectionStart?: boolean) => {
     if (event.sender !== mainWindow?.webContents) return;
     if (isMainWindowFocused()) {
       selectionLog().info('capture skipped: mainWindow is focused');
@@ -1263,7 +1362,7 @@ app.whenReady().then(() => {
       selectionLog().info('capture skipped: own process is foreground');
       return;
     }
-    return captureWindowsSelection(windowId, allowCopy === true, undefined, retryEditorCopy === true);
+    return captureWindowsSelection(windowId, allowCopy === true, undefined, retryEditorCopy === true, trackSelectionStart === true);
   });
   // A website the user asked Ask anything to open. Only web addresses: see webUrl.
   ipcMain.handle('ask:open-url', async (event, address: unknown) => {

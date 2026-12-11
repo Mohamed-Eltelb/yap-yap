@@ -48,6 +48,35 @@ function setPlatform(value: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', { value, configurable: true });
 }
 
+it('checks the X11 paste target using the captured window ID', async () => {
+  vi.resetModules();
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+  vi.stubEnv('WAYLAND_DISPLAY', '');
+  setPlatform('linux');
+  const commands: string[][] = [];
+  try {
+    mocks.execFile.mockImplementation((file, args, _options, callback) => {
+      commands.push([file, ...args]);
+      if (args[0] === 'getactivewindow') callback(null, '42\n');
+      else if (file === 'xdotool') callback(null, '1234\n');
+      else if (file === 'ps') callback(null, 'chrome\n');
+      else callback(null, '{"editable":true}');
+    });
+    const { x11ActiveWindow, linuxPasteTarget } = await import('../../electron/dictationContext');
+    const window = await x11ActiveWindow();
+    expect(window).toBe('42');
+    await expect(linuxPasteTarget(window)).resolves.toBe('field');
+    expect(commands.slice(0, 2)).toEqual([
+      ['xdotool', 'getactivewindow'],
+      ['xdotool', 'getwindowpid', '42'],
+    ]);
+  } finally {
+    mocks.execFile.mockReset();
+    vi.unstubAllEnvs();
+    Object.defineProperty(process, 'platform', originalPlatform);
+  }
+});
+
 describe('dictationContext Windows helper recovery and selection routing', () => {
   let children: FakeChild[];
 
@@ -90,6 +119,16 @@ describe('dictationContext Windows helper recovery and selection routing', () =>
 
     mod.stopDictationContext();
     expect(children[0].kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves empty text from a successful Windows field read', async () => {
+    const mod = await import('../../electron/dictationContext');
+
+    const context = mod.captureDictationContext();
+    children[0].reply(1, { application: 'Google Chrome', textBefore: '', textAfter: '' });
+
+    await expect(context).resolves.toMatchObject({ textBefore: '', textAfter: '' });
+    mod.stopDictationContext();
   });
 
   it('recycles a cold-start PowerShell helper after two consecutive timeouts and recovers on the next call', async () => {

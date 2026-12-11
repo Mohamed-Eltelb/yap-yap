@@ -15,7 +15,9 @@ from gi.repository import Gdk, GdkX11, Gtk
 if not isinstance(Gdk.Display.get_default(), GdkX11.X11Display):
     sys.exit(1)
 
-text, html = (part.encode('utf-8') for part in json.load(sys.stdin))
+plain, rich = json.load(sys.stdin)
+text = plain.encode('utf-8')
+html = rich.encode('utf-8') if rich is not None else None
 gtk = c.CDLL('libgtk-3.so.0')
 gdk = c.CDLL('libgdk-3.so.0')
 ptr = c.c_void_p
@@ -34,7 +36,9 @@ gtk.gtk_clipboard_set_with_data.restype = c.c_int
 gtk.gtk_selection_data_set.argtypes = [ptr, ptr, c.c_int, c.c_char_p, c.c_int]
 gtk.gtk_selection_data_set.restype = None
 
-names = [b'UTF8_STRING', b'text/plain', b'text/plain;charset=utf-8', b'text/html']
+names = [b'UTF8_STRING', b'text/plain', b'text/plain;charset=utf-8']
+if html is not None:
+    names.append(b'text/html')
 targets = (Target * len(names))(*(Target(name, 0, i) for i, name in enumerate(names)))
 
 @get_data
@@ -55,7 +59,7 @@ sys.stdout.close()
 Gtk.main()
 `;
 
-export function writeX11RichClipboard(text: string, html: string): Promise<boolean> {
+export function writeX11Clipboard(text: string, html?: string): Promise<boolean> {
   return new Promise((resolve) => {
     const child = spawn('/usr/bin/python3', ['-c', clipboardOwner], {
       detached: true,

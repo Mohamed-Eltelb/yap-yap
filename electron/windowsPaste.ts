@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { RewritePasteResult } from './rewriteVerification';
 
 // Decides whether the focused control can take a paste and, where the control
 // exposes its text, confirms that the paste changed it.
@@ -180,20 +181,22 @@ export function prepareWindowsPaste(): void {
   warm = startHelper();
 }
 
-export function pasteIntoWindowsField(sendPaste: () => boolean | void): Promise<boolean> {
+export function pasteIntoWindowsField(sendPaste: () => boolean | void): Promise<RewritePasteResult> {
   const child = warm ?? startHelper();
   warm = undefined;
-  if (child.pid === undefined || child.exitCode !== null) return Promise.resolve(false);
+  if (child.pid === undefined || child.exitCode !== null) return Promise.resolve('not-sent');
   return new Promise((resolve) => {
+    let sent = false;
     const timeout = setTimeout(() => child.kill(), 6000);
-    child.on('error', () => resolve(false));
+    child.on('error', () => resolve(sent ? 'unverified' : 'not-sent'));
     child.on('close', (code) => {
       clearTimeout(timeout);
-      resolve(code === 0);
+      resolve(!sent ? 'not-sent' : code === 0 ? 'confirmed' : 'unverified');
     });
     child.stdout.once('data', () => {
       try {
-        if (sendPaste() === false) child.kill();
+        sent = sendPaste() !== false;
+        if (!sent) child.kill();
         else child.stdin.write('\n');
       } catch {
         child.kill();

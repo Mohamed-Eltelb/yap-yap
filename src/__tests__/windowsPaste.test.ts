@@ -68,7 +68,7 @@ describe('pasteIntoWindowsField lifecycle', () => {
 
     children[0].exitCode = 0;
     children[0].emit('close', 0);
-    await expect(pending).resolves.toBe(true);
+    await expect(pending).resolves.toBe('confirmed');
   });
 
   it('resolves false without sending paste when the helper rejects the target', async () => {
@@ -78,20 +78,31 @@ describe('pasteIntoWindowsField lifecycle', () => {
 
     children[0].exitCode = 1;
     children[0].emit('close', 1);
-    await expect(pending).resolves.toBe(false);
+    await expect(pending).resolves.toBe('not-sent');
     expect(sendPaste).not.toHaveBeenCalled();
   });
 
-  it('sends paste and resolves false when the helper reports an unconfirmed target (exit 2)', async () => {
+  it.each([1, 2, null])('reports an unverified delivery when a sent paste ends with exit %s', async (code) => {
     const mod = await import('../../electron/windowsPaste');
     const sendPaste = vi.fn();
     const pending = mod.pasteIntoWindowsField(sendPaste);
 
     children[0].stdout.emit('data', 'paste\n');
     expect(sendPaste).toHaveBeenCalledTimes(1);
-    children[0].exitCode = 2;
-    children[0].emit('close', 2);
-    await expect(pending).resolves.toBe(false);
+    children[0].exitCode = code;
+    children[0].emit('close', code);
+    await expect(pending).resolves.toBe('unverified');
+  });
+
+  it('aborts when the foreground window or clipboard no longer matches', async () => {
+    const mod = await import('../../electron/windowsPaste');
+    const sendPaste = vi.fn(() => false);
+    const pending = mod.pasteIntoWindowsField(sendPaste);
+    children[0].stdout.emit('data', 'paste\n');
+    expect(sendPaste).toHaveBeenCalledOnce();
+    expect(children[0].kill).toHaveBeenCalledOnce();
+    expect(children[0].written).toEqual(['\n']);
+    await expect(pending).resolves.toBe('not-sent');
   });
 
   it('kills a hung helper after 6 seconds and resolves false', async () => {
@@ -102,7 +113,7 @@ describe('pasteIntoWindowsField lifecycle', () => {
 
     vi.advanceTimersByTime(6000);
     expect(children[0].kill).toHaveBeenCalledTimes(1);
-    await expect(pending).resolves.toBe(false);
+    await expect(pending).resolves.toBe('not-sent');
     expect(sendPaste).not.toHaveBeenCalled();
   });
 });
@@ -119,6 +130,10 @@ interface PsElementSpec {
   valuePattern?: { isReadOnly: boolean; initial: string; afterPaste?: string; throwOnRead?: boolean };
   textPattern?: { isReadOnly: boolean; initial: string; afterPaste?: string; throwOnRead?: boolean };
 }
+
+const POWERSHELL_TIMEOUT_MS = 15_000;
+// Allow the subprocess its full timeout plus time for test setup and assertions.
+const POWERSHELL_TEST_TIMEOUT_MS = POWERSHELL_TIMEOUT_MS + 5_000;
 
 function captureVerifyPasteScript(): Promise<{ script: string; encodedLength: number }> {
   return (async () => {
@@ -252,7 +267,7 @@ $results | ConvertTo-Json -Compress
   const out = execFileSync(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-STA', '-Command', '-'],
-    { input: harness, encoding: 'utf8', timeout: 15000, windowsHide: true },
+    { input: harness, encoding: 'utf8', timeout: POWERSHELL_TIMEOUT_MS, windowsHide: true },
   );
   return JSON.parse(out.trim());
 }
@@ -325,7 +340,7 @@ describe.runIf(process.platform === 'win32')('windowsPaste real PowerShell targe
     expect(results.normalEditable).toEqual({ exitCode: 0, pasted: true, error: '' });
     expect(results.normalReadOnly).toEqual({ exitCode: 1, pasted: false, error: '' });
     expect(results.buttonControl).toEqual({ exitCode: 1, pasted: false, error: '' });
-  });
+  }, POWERSHELL_TEST_TIMEOUT_MS);
 
   it('pastes into browser/custom overlay popups (like Comet AI box) while still rejecting File Explorer containers and read-only documents', async () => {
     const { script } = await captureVerifyPasteScript();
@@ -397,5 +412,5 @@ describe.runIf(process.platform === 'win32')('windowsPaste real PowerShell targe
     // File Explorer containers and read-only web documents without a caret are still rejected safely.
     expect(results.explorerContainerPane).toEqual({ exitCode: 1, pasted: false, error: '' });
     expect(results.readOnlyDocumentNoCaret).toEqual({ exitCode: 1, pasted: false, error: '' });
-  });
+  }, POWERSHELL_TEST_TIMEOUT_MS);
 });

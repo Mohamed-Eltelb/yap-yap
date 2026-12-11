@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { COPIED_MS, DictationHud } from '../components/DictationHud';
+import { COPIED_MS, DictationHud, type HudState } from '../components/DictationHud';
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => {
@@ -47,18 +47,43 @@ it('shows failed paste feedback and copies the rewrite verbatim', () => {
   expect(onCopyResult).toHaveBeenCalledWith('It is **noon**.');
 });
 
-it('offers Paste to cursor beside Copy on a dictation result', () => {
+function renderResult(overrides: Partial<HudState> = {}) {
   const onPasteResult = vi.fn();
   const noop = vi.fn();
-  const { getByRole } = render(
-    <DictationHud hud={{ status: 'result', mode: 'dictate', levels: [], resultText: 'Dictated text' }}
+  return {
+    onPasteResult,
+    ...render(<DictationHud hud={{ status: 'result', mode: 'dictate', levels: [], resultText: 'Dictated text', ...overrides }}
       onStop={noop} onCancel={noop} onPause={noop} onResume={noop} onUndo={noop} onRetry={noop}
       onSelectTarget={noop} onEditTargets={noop} onCopyResult={noop} onPasteResult={onPasteResult}
-      onDismissResult={noop} />,
-  );
+      onDismissResult={noop} />),
+  };
+}
+
+it('offers Paste to cursor beside Copy on a dictation result', () => {
+  const { getByRole, onPasteResult } = renderResult();
   const copy = getByRole('button', { name: 'Copy result' });
   const paste = getByRole('button', { name: 'Paste to cursor' });
   expect(copy.nextElementSibling).toBe(paste);
   fireEvent.click(paste);
   expect(onPasteResult).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['pending', 'Pasting…'],
+  ['not-sent', 'Couldn’t send the paste. Click a text field and try again.'],
+  ['unverified', 'Paste sent. Check the text field before pasting again.'],
+] as const)('shows the %s paste status', (resultPaste, message) => {
+  const { getByRole } = renderResult({ resultPaste });
+  expect(getByRole('status').textContent).toBe(message);
+  expect((getByRole('button', { name: 'Paste to cursor' }) as HTMLButtonElement).disabled).toBe(resultPaste === 'pending');
+});
+
+it('keeps a copy-only Transform result copy-only', () => {
+  const { getByRole, queryByRole } = renderResult({
+    transformName: 'Polish',
+    transformMessage: 'Copy the rewrite to use it elsewhere.',
+  });
+  expect(getByRole('button', { name: 'Copy result' })).toBeTruthy();
+  expect(queryByRole('button', { name: 'Paste to cursor' })).toBeNull();
+  expect(getByRole('status').textContent).toBe('Copy the rewrite to use it elsewhere.');
 });

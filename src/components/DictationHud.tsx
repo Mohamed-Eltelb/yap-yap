@@ -8,13 +8,16 @@ import { YapLogo } from './YapLogo';
 import { SelectionQuote } from './SelectionQuote';
 
 export interface HudState {
-  status: 'idle' | 'armed' | 'recording' | 'processing' | 'cancelled' | 'notice' | 'result' | 'error' | 'update';
+  status: 'idle' | 'armed' | 'recording' | 'processing' | 'cancelled' | 'notice' | 'result' | 'error' | 'update' | 'transform-picker';
   mode: DictationMode;
   levels: number[];
   /** Shown when status is `update`. */
   update?: HudUpdateBanner;
   resultText?: string;
-  resultPasteFailed?: boolean;
+  resultPaste?: 'pending' | 'not-sent' | 'unverified';
+  transformName?: string;
+  transformChoices?: { id: string; name: string }[];
+  transformMessage?: string;
   /** Windows rewrite whose paste could not be sent. */
   rewritePaste?: 'not-sent';
   questionText?: string;
@@ -41,6 +44,11 @@ export interface HudState {
 }
 
 const modeLabels: Record<DictationMode, string> = { dictate: 'Dictate', translate: 'Translate', ask: 'Ask anything' };
+const resultPasteMessages = {
+  pending: 'Pasting…',
+  'not-sent': 'Couldn’t send the paste. Click a text field and try again.',
+  unverified: 'Paste sent. Check the text field before pasting again.',
+};
 
 interface Props {
   hud: HudState;
@@ -54,6 +62,7 @@ interface Props {
   onEditTargets: () => void;
   onCopyResult: (text: string) => void;
   onPasteResult?: () => void;
+  onApplyTransform?: (id: string) => void;
   onDismissResult: () => void;
   onUpdateDownload?: () => void;
   onUpdateInstall?: () => void;
@@ -171,7 +180,7 @@ export function barHeight(levels: number[], index: number, loud: number): number
 export const COPIED_MS = 1500;
 
 /** A copy button that briefly turns into a check mark to confirm the copy. */
-function CopyButton({ label, onCopy }: { label: string; onCopy: () => void }) {
+function CopyButton({ label, onCopy, showText }: { label: string; onCopy: () => void; showText?: boolean }) {
   // Counts copies, so clicking again while the check mark shows restarts its timer.
   const [copies, setCopies] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -182,12 +191,14 @@ function CopyButton({ label, onCopy }: { label: string; onCopy: () => void }) {
     return () => window.clearTimeout(timer);
   }, [copies]);
   return (
-    <button type="button" className="yy-hud-icon" aria-label={copied ? 'Copied' : label} data-copied={copied || undefined}
+    <button type="button" className={showText ? 'yy-hud-icon yy-hud-copy-text' : 'yy-hud-icon'}
+      aria-label={copied ? 'Copied' : label} data-copied={copied || undefined}
       onClick={() => {
         onCopy();
         setCopies((count) => count + 1);
       }}>
       {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+      {showText && (copied ? 'Copied' : 'Copy')}
     </button>
   );
 }
@@ -204,6 +215,7 @@ export function DictationHud({
   onEditTargets,
   onCopyResult,
   onPasteResult,
+  onApplyTransform,
   onDismissResult,
   onUpdateDownload,
   onUpdateInstall,
@@ -316,6 +328,23 @@ export function DictationHud({
             </div>
           ))}
         </section>
+      )}
+      {hud.status === 'transform-picker' && (
+        <section className="yy-hud-targets yy-hud-transform-picker" aria-label="Choose a transform">
+          <header className="flex items-center justify-between gap-2 px-1.5 font-semibold">
+            Transforms
+            <button type="button" className="yy-hud-icon" aria-label="Close transforms" onClick={onDismissResult}><X size={14} /></button>
+          </header>
+          {hud.transformChoices?.map(({ id, name }) => (
+            <button key={id} type="button" onClick={() => onApplyTransform?.(id)}>{name}</button>
+          ))}
+        </section>
+      )}
+      {hud.status === 'processing' && hud.transformName && (
+        <div className="yy-hud-mode yy-hud-translate">
+          <span className="min-w-0 truncate">{hud.transformName}</span>
+          <button type="button" className="yy-hud-target" aria-label="Cancel transform" onClick={onCancel}><X size={12} /></button>
+        </div>
       )}
       {hud.status === 'processing' && hud.busyNotice && (
         <section className="yy-hud-busy" role="alert">
@@ -491,15 +520,17 @@ export function DictationHud({
         </section>
       )}
       {(hud.status === 'error' || (hud.status === 'result' && hud.mode !== 'ask')) && (
-        <section className="yy-hud-message" aria-label={hud.status === 'error' ? 'Recording error' : 'Recording result'}>
+        <section className={hud.transformName && hud.status === 'result' ? 'yy-hud-message yy-hud-transform-result' : 'yy-hud-message'}
+          aria-label={hud.transformName ? 'Transform result' : hud.status === 'error' ? 'Recording error' : 'Recording result'}>
           <header>
-            <span>{hud.mode === 'translate' ? 'Translate' : hud.mode === 'ask' ? 'Ask anything' : 'Dictate'}</span>
+            <span className="min-w-0 truncate">{hud.transformName ?? modeLabels[hud.mode]}</span>
             {hud.status === 'result' && resultText && (
               <>
-                <CopyButton label="Copy result" onCopy={() => onCopyResult(resultText)} />
-                {onPasteResult && (
+                <CopyButton label="Copy result" showText={Boolean(hud.transformName)} onCopy={() => onCopyResult(resultText)} />
+                {onPasteResult && !hud.transformName && (
                   <button type="button" className="yy-hud-icon" aria-label="Paste to cursor" title="Paste to cursor"
-                    onMouseDown={(event) => event.preventDefault()} onClick={onPasteResult}>
+                    disabled={hud.resultPaste === 'pending'} onMouseDown={(event) => event.preventDefault()}
+                    onClick={onPasteResult}>
                     <ClipboardPaste size={15} aria-hidden="true" />
                   </button>
                 )}
@@ -508,10 +539,11 @@ export function DictationHud({
             <button type="button" className="yy-hud-icon" aria-label="Dismiss" onClick={onDismissResult}><X size={16} /></button>
           </header>
           <p dir="auto" role={hud.status === 'error' ? 'alert' : undefined}>{hud.status === 'error' ? hud.errorText : resultText}</p>
-          {hud.status === 'result' && hud.resultPasteFailed && (
-            <div role="status" className="yy-hud-result-status">Couldn’t confirm the paste. Click a text field and try again.</div>
+          {hud.status === 'result' && hud.resultPaste && (
+            <div role="status" className="yy-hud-result-status">{resultPasteMessages[hud.resultPaste]}</div>
           )}
-          {hud.status === 'error' && (
+          {hud.transformMessage && <div role="status" className="yy-hud-transform-status">{hud.transformMessage}</div>}
+          {hud.status === 'error' && !hud.transformName && (
             <button type="button" className="yy-hud-retry" onClick={onRetry}>Try again</button>
           )}
         </section>

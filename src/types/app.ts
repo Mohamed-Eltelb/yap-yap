@@ -1,4 +1,5 @@
 import type { ShortcutGroup } from '../../electron/shortcutBindings';
+import type { TransformPreset } from '../services/transforms';
 
 export type ProviderId =
   | 'openai'
@@ -154,6 +155,8 @@ export type StyleCorrections = Record<string, {
 
 export interface SettingsState {
   shortcuts: ShortcutGroup;
+  transforms: TransformPreset[];
+  transformPickerShortcut: string[];
   interfaceLanguage: string;
   translationTargets: string[];
   languageVariants: string[];
@@ -206,7 +209,7 @@ export interface SettingsState {
   lastSeenVersion?: string;
 }
 
-export type ActiveNav = 'home' | 'history' | 'dictionary' | 'snippets';
+export type ActiveNav = 'home' | 'history' | 'dictionary' | 'snippets' | 'transforms';
 
 export type SettingsModalTab =
   | 'providers'

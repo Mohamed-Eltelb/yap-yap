@@ -5,6 +5,8 @@ import type { DictationContext, SelectedText } from '../electron/dictationContex
 import type { RewritePasteResult } from '../electron/rewriteVerification';
 import { DictionaryView, type ImportedWord } from './components/DictionaryView';
 import { SnippetsView } from './components/SnippetsView';
+import { TransformsView } from './components/TransformsView';
+import { transformShortcuts } from './services/transforms';
 import { Onboarding } from './components/Onboarding';
 import { shouldShowOnboarding } from './services/onboarding';
 import { whatsNewAction } from './services/releaseNotes';
@@ -29,6 +31,7 @@ import { applyDictionaryReplacements, expandSnippets, snippetsSaidIn, snippetsFr
 import {
   detectWritingStyle,
   processTranscriptWithLlm,
+  transformSelectedText,
   transcribeAudio,
 } from './services/providers/engine';
 import {
@@ -156,6 +159,7 @@ export function App() {
   const lastImportRef = useRef<{ receipt: ImportReceipt; after: Pick<PersistedAppState, 'dictionary' | 'snippets'> } | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
   const [globalModifiers, setGlobalModifiers] = useState(false);
+  const [unavailableTransforms, setUnavailableTransforms] = useState<(string | null)[]>([]);
 
   const [hud, setHud] = useState<HudState>({
     status: 'idle',
@@ -175,12 +179,16 @@ export function App() {
   const pauseTipTimer = useRef<number | undefined>(undefined);
   const hudRef = useRef<HudState>(hud);
   const resultPastingRef = useRef(false);
+  const transformSelectionRef = useRef<SelectedText | undefined>(undefined);
+  const transformRunRef = useRef(0);
+  const transformPastingRef = useRef(false);
   const openedTargetsDuringRecording = useRef(false);
   hudRef.current = hud;
 
   const isHudRoute =
     typeof window !== 'undefined' && window.location.hash === '#/hud';
   const useFloatingHud = Boolean(window.yapyap?.isElectron && appState.settings.floatingHud);
+  const showFloatingHud = useFloatingHud || Boolean(window.yapyap?.isElectron && hud.transformName);
 
   const updateState = useAppUpdate(!isHudRoute);
   const [hudTrackingDownload, setHudTrackingDownload] = useState(false);
@@ -223,7 +231,7 @@ export function App() {
   useEffect(() => {
     if (isHudRoute || hud.status !== 'notice') return;
     const timer = window.setTimeout(() => {
-      setHud((current) => current === hud ? { ...current, status: 'idle', noticeText: undefined } : current);
+      setHud((current) => current === hud ? { ...current, status: 'idle', noticeText: undefined, transformName: undefined } : current);
     }, 2000);
     return () => window.clearTimeout(timer);
   }, [hud, isHudRoute]);
@@ -427,9 +435,12 @@ export function App() {
   // Sync Electron global shortcuts + login item
   useEffect(() => {
     if (!hydrated || isHudRoute) return;
-    void window.yapyap?.updateShortcuts?.(appState.settings.shortcuts)
+    const { shortcuts, transformPickerShortcut, transforms } = appState.settings;
+    const unsubscribe = window.yapyap?.onUnavailableTransformShortcuts?.(setUnavailableTransforms);
+    void window.yapyap?.updateShortcuts?.(shortcuts, transformShortcuts(transformPickerShortcut, transforms))
       .then(setGlobalModifiers, () => setGlobalModifiers(false));
-  }, [appState.settings.shortcuts, hydrated, isHudRoute]);
+    return unsubscribe;
+  }, [appState.settings.shortcuts, appState.settings.transformPickerShortcut, appState.settings.transforms, hydrated, isHudRoute]);
 
   useEffect(() => {
     if (!hydrated || isHudRoute) return;
@@ -453,13 +464,13 @@ export function App() {
   useEffect(() => {
     if (isHudRoute) return;
     const mirroredBySetup = setupOpen && setupTrying && SETUP_MIRRORED_STATUSES.has(effectiveHud.status);
-    const visible = effectiveHud.status !== 'idle' && useFloatingHud && !mirroredBySetup;
+    const visible = effectiveHud.status !== 'idle' && showFloatingHud && !mirroredBySetup;
     window.yapyap?.toggleHud?.(visible, {
       ...effectiveHud,
       targets: appState.settings.translationTargets,
       appearance: appState.settings.appearance,
     });
-  }, [effectiveHud, isHudRoute, useFloatingHud, setupOpen, setupTrying, appState.settings.translationTargets, appState.settings.appearance]);
+  }, [effectiveHud, isHudRoute, showFloatingHud, setupOpen, setupTrying, appState.settings.translationTargets, appState.settings.appearance]);
 
   /** Forgets the learned style for some categories, or all, and returns what it removed. */
   const forgetLearnedStyle = useCallback((categories?: string[]): ForgottenStyles => {
@@ -618,6 +629,11 @@ export function App() {
       /** Ask anything: the text selected when the shortcut was pressed. Read once, so a retry asks about the same text. */
       selectionProbe?: Promise<SelectedText | undefined>,
     ) => {
+      if (hudRef.current.transformName && hudRef.current.status === 'processing') {
+        showToast('Wait for the transform to finish before retrying.');
+        return;
+      }
+      transformSelectionRef.current = undefined;
       retryAudioRef.current = null;
       const autoPaste = mode !== 'ask' && allowAutoPaste && appState.settings.autoPaste;
       const keepOnClipboard = appState.settings.keepOnClipboard;
@@ -645,11 +661,13 @@ export function App() {
       // Kept so a dictation cancelled while it is processing can be brought back with Undo.
       processingAudioRef.current = Promise.resolve([audioBlob, durationMs, mode, audioDataUrl, audioMimeType, existingItemId, targetLanguage, allowAutoPaste, undefined, selectionProbe]);
 
-      setHud({
+      const processingHud: HudState = {
         status: 'processing',
         mode,
         levels: Array(20).fill(0.1),
-      });
+      };
+      hudRef.current = processingHud;
+      setHud(processingHud);
 
       try {
         const dictWords = dictionaryWordsFor(appState.dictionary, appState.settings.personalizationEnabled);
@@ -811,8 +829,8 @@ export function App() {
                 // the text near the caret goes only with context awareness on.
                 destination: location && {
                   ...location,
-                  textBefore: shareText ? destination.textBefore || undefined : undefined,
-                  textAfter: shareText ? destination.textAfter || undefined : undefined,
+                  textBefore: shareText ? destination.textBefore : undefined,
+                  textAfter: shareText ? destination.textAfter : undefined,
                 },
                 // Snippet phrases must survive cleanup to expand. Their saved text is never sent.
                 // Spaced out ("my address 12"), so cleanup writes the words, not "address12".
@@ -1005,7 +1023,7 @@ export function App() {
         // A snippet at the start keeps its text exactly; fitting would lowercase its first letter.
         // An Ask answer is copied without the Markdown its card renders.
         // A rewrite pastes as the model wrote it: the selection may itself be Markdown.
-        const delivered = mode === 'dictate' && !startsWithSnippet
+        const delivered = mode === 'dictate' && appState.settings.smartCleanup && !startsWithSnippet
           ? fitToSurroundingText(finalText, destination?.textBefore, dictWords)
           : mode === 'ask' && !replaceSelection ? answerAsPlainText(finalText) : finalText;
         if (dropped()) return;
@@ -1089,7 +1107,7 @@ export function App() {
         });
       }
     },
-    [appState.dictionary, appState.history, appState.providers, appState.settings, appState.snippets, learnedSources, stats.categoryBreakdown]
+    [appState.dictionary, appState.history, appState.providers, appState.settings, appState.snippets, learnedSources, showToast, stats.categoryBreakdown]
   );
 
   const retryAudioRef = useRef<Parameters<typeof processAudioPipeline> | null>(null);
@@ -1167,7 +1185,20 @@ export function App() {
     window.clearTimeout(cancelTimerRef.current);
   }, []);
 
+  const closeTransform = useCallback(() => {
+    if (transformPastingRef.current) return;
+    transformRunRef.current += 1;
+    transformSelectionRef.current = undefined;
+    const next: HudState = { status: 'idle', mode: 'dictate', levels: [] };
+    hudRef.current = next;
+    setHud(next);
+  }, []);
+
   const cancelRecording = useCallback(() => {
+    if (hudRef.current.transformName) {
+      closeTransform();
+      return;
+    }
     // Cancelling a dictation still being processed stops it before it pastes; Undo picks it up again.
     if (hudRef.current.status === 'processing') {
       processingRunRef.current += 1;
@@ -1227,7 +1258,7 @@ export function App() {
     }).catch(() => null);
     setHud({ status: 'cancelled', mode, levels: Array(20).fill(0.1) });
     scheduleCancelBackstop();
-  }, [appState.settings.activeSttProvider, appState.settings.translationTargets, restoreAudioMute, scheduleCancelBackstop]);
+  }, [appState.settings.activeSttProvider, appState.settings.translationTargets, closeTransform, restoreAudioMute, scheduleCancelBackstop]);
 
   /** Pauses the recording: nothing is captured until it resumes. */
   const pauseRecording = useCallback(() => {
@@ -1279,6 +1310,7 @@ export function App() {
         return;
       }
       if (hudRef.current.status === 'processing') return;
+      transformSelectionRef.current = undefined;
       retryAudioRef.current = null;
       cancelledRef.current = null;
 
@@ -1407,6 +1439,10 @@ export function App() {
   );
 
   const dismissHud = useCallback(() => {
+    if (hudRef.current.transformName) {
+      closeTransform();
+      return;
+    }
     retryAudioRef.current = null;
     // A Transcript cancelled notice that ran out can't be undone any more.
     if (hudRef.current.status === 'cancelled') {
@@ -1414,26 +1450,107 @@ export function App() {
       window.clearTimeout(cancelTimerRef.current);
     }
     setHud((current) => ({ ...current, status: 'idle' }));
-  }, []);
+  }, [closeTransform]);
+
+  const runTransform = useCallback(async (id: string | null, fromPicker = false) => {
+    const { status } = hudRef.current;
+    if (recorderStartRef.current || status === 'recording' || status === 'processing' || setupOpenRef.current) return;
+    if (fromPicker && status !== 'transform-picker') return;
+    const desktop = window.yapyap;
+    if (!desktop?.captureSelection) return;
+
+    const { settings, providers } = appState;
+    const preset = settings.transforms.find((item) => item.id === id);
+    if (id !== null && !preset) return;
+    const transformName = preset?.name ?? 'Transforms';
+    const run = ++transformRunRef.current;
+    const publish = (next: Omit<HudState, 'mode' | 'levels' | 'transformName'>) => {
+      const state: HudState = { ...next, transformName, mode: 'dictate', levels: [] };
+      hudRef.current = state;
+      setHud(state);
+    };
+    const original = fromPicker ? transformSelectionRef.current : undefined;
+    transformSelectionRef.current = undefined;
+    publish({ status: 'processing' });
+
+    try {
+      const selection = fromPicker ? original : await desktop.captureSelection(true, settings.retryEditorCopy, true);
+      if (run !== transformRunRef.current) return;
+      if (!selection?.text.trim()) throw new Error('Select text in another app and try again.');
+      if (selection.truncated) throw new Error('Select a shorter passage and try again.');
+      if (!preset) {
+        transformSelectionRef.current = selection;
+        publish({
+          status: 'transform-picker',
+          transformChoices: settings.transforms.map(({ id, name }) => ({ id, name })),
+        });
+        return;
+      }
+
+      const configured = (provider: ProviderConfig) => PROVIDER_CATALOG[provider.id].supportsLlm && isProviderConfigured(provider);
+      const active = settings.activeLlmProvider;
+      const provider = active === 'none' ? undefined : configured(providers[active])
+        ? providers[active]
+        : Object.values(providers).find(configured);
+      if (!provider) throw new Error('Set up an AI provider in Yap Yap to use Transforms.');
+
+      const resultText = await transformSelectedText(provider, preset.prompt, selection.text);
+      if (run !== transformRunRef.current) return;
+      if (resultText === selection.text.trim()) {
+        publish({ status: 'notice', noticeText: 'No changes needed.' });
+        return;
+      }
+
+      let delivery: RewritePasteResult = 'not-sent';
+      const canAutoPaste = settings.autoPaste && selection.editable === true;
+      if (canAutoPaste) {
+        transformPastingRef.current = true;
+        try {
+          delivery = await replaceSelectedText(selection, resultText, desktop, settings.keepOnClipboard);
+        } finally {
+          transformPastingRef.current = false;
+        }
+      }
+      if (delivery !== 'not-sent') {
+        closeTransform();
+      } else {
+        publish({
+          status: 'result',
+          resultText,
+          transformMessage: canAutoPaste ? 'The selection couldn’t be replaced.'
+            : settings.autoPaste ? 'Copy the rewrite to use it elsewhere.' : undefined,
+        });
+      }
+    } catch (error) {
+      if (run === transformRunRef.current) {
+        publish({ status: 'error', errorText: error instanceof Error ? error.message : 'Couldn’t transform the selection.' });
+      }
+    }
+  }, [appState.providers, appState.settings, closeTransform]);
 
   const pasteHudResult = useCallback(async () => {
     const result = hudRef.current;
     const desktop = window.yapyap;
     if (resultPastingRef.current || !desktop || result.status !== 'result'
-      || result.mode === 'ask' || !result.resultText) return;
+      || result.mode === 'ask' || result.transformName || !result.resultText) return;
 
+    const pending: HudState = { ...result, resultPaste: 'pending' };
     resultPastingRef.current = true;
-    let pasted = false;
+    setHud((current) => current === result ? pending : current);
+    let outcome: 'confirmed' | 'unverified' | 'not-sent' = 'not-sent';
     try {
-      pasted = await desktop.pasteText(result.resultText, appState.settings.keepOnClipboard, true);
+      outcome = await desktop.pasteHudText(result.resultText, appState.settings.keepOnClipboard);
+      if (outcome !== 'not-sent') {
+        ownDeliveriesRef.current = [result.resultText, ...ownDeliveriesRef.current].slice(0, 30);
+      }
     } catch {
       // Keep the result available if the native paste fails.
     } finally {
       resultPastingRef.current = false;
     }
-    setHud((current) => current !== result ? current : pasted
-      ? { ...result, status: 'idle' }
-      : { ...result, resultPasteFailed: true });
+    setHud((current) => current !== pending ? current : outcome === 'confirmed'
+      ? { status: 'idle', mode: result.mode, levels: Array(20).fill(0.1) }
+      : { ...result, resultPaste: outcome });
   }, [appState.settings.keepOnClipboard]);
 
   const retryHud = useCallback(() => {
@@ -1475,6 +1592,9 @@ export function App() {
       }
       void triggerDictationMode(mode);
     });
+    const unsubTransform = window.yapyap?.onTriggerTransform?.((id) => {
+      if (!capturingShortcut.current || !document.hasFocus()) void runTransform(id);
+    });
     const unsubPhase = window.yapyap?.onShortcutPhase?.((phase) => {
       if (capturingShortcut.current && document.hasFocus()) return;
       const { status } = hudRef.current;
@@ -1491,7 +1611,7 @@ export function App() {
       } else if (phase === 'closed') {
         setHud((current) => current.status === 'armed' ? { status: 'idle', mode: 'dictate', levels: Array(20).fill(0.1) } : current);
       } else if (phase === 'busy') {
-        if (status !== 'processing') return;
+        if (status !== 'processing' || hudRef.current.transformName) return;
         setHud((current) => current.status === 'processing' ? { ...current, busyNotice: true } : current);
         window.clearTimeout(busyNoticeTimer.current);
         busyNoticeTimer.current = window.setTimeout(() => {
@@ -1510,6 +1630,7 @@ export function App() {
       else if (action.type === 'retry') retryHud();
       else if (action.type === 'select-target') selectHudTarget(action.target);
       else if (action.type === 'edit-targets') editHudTargets();
+      else if (action.type === 'apply-transform') void runTransform(action.id, true);
       else if (action.type === 'update-download') {
         const current = updateStateRef.current;
         if (current.status === 'available' && current.method === 'page') {
@@ -1532,10 +1653,11 @@ export function App() {
     });
     return () => {
       unsubTrigger?.();
+      unsubTransform?.();
       unsubPhase?.();
       unsubAction?.();
     };
-  }, [appState.settings, cancelRecording, dismissHud, hydrated, isHudRoute, pasteHudResult, retryHud, stopAndProcess, triggerDictationMode, selectHudTarget, editHudTargets, undoCancel, pauseRecording, resumeRecording]);
+  }, [appState.settings, cancelRecording, dismissHud, hydrated, isHudRoute, pasteHudResult, retryHud, runTransform, stopAndProcess, triggerDictationMode, selectHudTarget, editHudTargets, undoCancel, pauseRecording, resumeRecording]);
 
   // In-window keyboard shortcut listener (ignores key repeat)
   useEffect(() => {
@@ -1543,6 +1665,11 @@ export function App() {
     const pressed = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
+      if (e.key === 'Escape' && hudRef.current.transformName && !capturingShortcut.current) {
+        e.preventDefault();
+        closeTransform();
+        return;
+      }
       // The desktop app handles Esc globally; this covers the browser build.
       if (e.key === 'Escape' && !window.yapyap && hudRef.current.status === 'recording') {
         e.preventDefault();
@@ -1587,7 +1714,7 @@ export function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [appState.settings.shortcuts, cancelRecording, globalModifiers, isHudRoute, modalOpen, triggerDictationMode]);
+  }, [appState.settings.shortcuts, cancelRecording, closeTransform, globalModifiers, isHudRoute, modalOpen, triggerDictationMode]);
 
   const handleCopyText = async (text: string) => {
     try {
@@ -1963,6 +2090,7 @@ export function App() {
         hud={hud}
         onSelectTarget={(target) => window.yapyap?.sendHudAction?.({ type: 'select-target', target })}
         onEditTargets={() => window.yapyap?.sendHudAction?.({ type: 'edit-targets' })}
+        onApplyTransform={(id) => window.yapyap?.sendHudAction?.({ type: 'apply-transform', id })}
         onStop={() => window.yapyap?.sendHudAction?.({ type: 'stop' })}
         onCancel={() => window.yapyap?.sendHudAction?.({ type: 'cancel' })}
         onPause={() => window.yapyap?.sendHudAction?.({ type: 'pause' })}
@@ -2060,6 +2188,15 @@ export function App() {
             }}
             onExportJson={handleExportHistory}
             onImportJson={handleImportHistory}
+          />
+        )}
+
+        {activeNav === 'transforms' && (
+          <TransformsView
+            settings={appState.settings}
+            onUpdateSettings={updateSettings}
+            onCapturingShortcutChange={setCapturingShortcut}
+            unavailableShortcuts={unavailableTransforms}
           />
         )}
 
@@ -2183,11 +2320,12 @@ export function App() {
         />
       )}
 
-      {!useFloatingHud && (
+      {!showFloatingHud && (
         <DictationHud
           hud={{ ...hud, targets: appState.settings.translationTargets }}
           onSelectTarget={selectHudTarget}
           onEditTargets={editHudTargets}
+          onApplyTransform={(id) => void runTransform(id, true)}
           onStop={() => void stopAndProcess()}
           onCancel={cancelRecording}
           onPause={pauseRecording}
