@@ -869,6 +869,34 @@ describe('Live transcription flow', () => {
     expect(lastHud()?.status).toBe('cancelled');
   });
 
+  it('aborts the socket immediately when cancelled while the recorder is still flushing', async () => {
+    seed({ settings: { liveTranscription: true } });
+    const live = makeLive();
+    liveService.startLiveTranscription.mockReturnValueOnce(live);
+    type Recorder = Awaited<ReturnType<typeof startAudioRecording>>;
+    let finishStop!: (value: Awaited<ReturnType<Recorder['stop']>>) => void;
+    const stop = vi.fn(() => new Promise<Awaited<ReturnType<Recorder['stop']>>>((resolve) => {
+      finishStop = resolve;
+    }));
+    vi.mocked(startAudioRecording).mockResolvedValueOnce({ stop, cancel: vi.fn(), pause: vi.fn(), resume: vi.fn() });
+    render(<App />);
+    await waitFor(() => expect(desktop.trigger).toBeDefined());
+    await act(async () => { desktop.trigger!('dictate'); });
+    await act(async () => { desktop.action!({ type: 'stop' }); });
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    await act(async () => { desktop.action!({ type: 'cancel' }); });
+    expect(live.abort).toHaveBeenCalledTimes(1);
+    await act(async () => finishStop({
+      blob: new Blob(['recording']),
+      durationMs: 2000,
+      dataUrl: 'data:audio/webm;base64,YQ==',
+      mimeType: 'audio/webm',
+    }));
+    expect(live.finish).not.toHaveBeenCalled();
+    expect(engine.transcribeAudio).not.toHaveBeenCalled();
+  });
+
   it('wires pcm16 tap and aborts live when taps.pcm.onError fires', async () => {
     seed({ settings: { liveTranscription: true, smartCleanup: false } });
     const live = makeLive({ input: { kind: 'pcm16', sampleRate: 16000 } });

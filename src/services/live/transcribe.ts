@@ -19,14 +19,22 @@ function isLiveCompareEnabled(): boolean {
   }
 }
 
-function runCompareUpload(
+async function measureUpload(
   blob: Blob,
   provider: ProviderConfig,
   options: TranscribeOptions,
+  stoppedAt: number,
+): Promise<{ text: string; ms: number }> {
+  const text = await transcribeAudio(blob, provider, options);
+  return { text, ms: Date.now() - stoppedAt };
+}
+
+function logComparison(
+  upload: ReturnType<typeof measureUpload>,
+  provider: ProviderConfig,
   liveText: string,
   liveMs: number,
 ): void {
-  const uploadStart = Date.now();
   const logFailure = (err: unknown) => {
     console.warn('[live] compare upload failed', {
       providerId: provider.id,
@@ -35,22 +43,18 @@ function runCompareUpload(
     });
   };
 
-  try {
-    transcribeAudio(blob, provider, options)
-      .then((uploaded) => {
-        console.info('[live] compare', {
-          providerId: provider.id,
-          model: provider.sttModel,
-          liveMs,
-          uploadMs: Date.now() - uploadStart,
-          liveText,
-          uploadText: uploaded.trim(),
-        });
-      })
-      .catch(logFailure);
-  } catch (err) {
-    logFailure(err);
-  }
+  void upload
+    .then(({ text, ms }) => {
+      console.info('[live] compare', {
+        providerId: provider.id,
+        model: provider.sttModel,
+        liveMs,
+        uploadMs: ms,
+        liveText,
+        uploadText: text.trim(),
+      });
+    })
+    .catch(logFailure);
 }
 
 function finishWithTimeout(
@@ -124,6 +128,7 @@ export async function transcribeRecording(
   provider: ProviderConfig,
   options: TranscribeOptions = {},
   signal?: AbortSignal,
+  stoppedAt = Date.now(),
 ): Promise<{ text: string; live: boolean }> {
   let abortedLive = false;
   const abortLive = () => {
@@ -138,18 +143,24 @@ export async function transcribeRecording(
     return { text: '', live: false };
   }
 
-  const start = Date.now();
+  let compareUpload: ReturnType<typeof measureUpload> | undefined;
   if (live) {
     if (live.providerId === provider.id) {
       try {
-        const text = (await finishWithTimeout(live, LIVE_FINISH_TIMEOUT_MS, signal, abortLive)).trim();
+        const result = finishWithTimeout(live, LIVE_FINISH_TIMEOUT_MS, signal, abortLive);
+        if (isLiveCompareEnabled()) {
+          compareUpload = measureUpload(blob, provider, options, stoppedAt);
+          // It may reject before the live result arrives. The comparison or fallback handles it below.
+          void compareUpload.catch(() => {});
+        }
+        const text = (await result).trim();
         if (signal?.aborted) {
           abortLive();
           return { text: '', live: false };
         }
         if (text) {
-          if (isLiveCompareEnabled()) {
-            runCompareUpload(blob, provider, options, text, Date.now() - start);
+          if (compareUpload) {
+            logComparison(compareUpload, provider, text, Date.now() - stoppedAt);
           }
           return { text, live: true };
         }
@@ -165,7 +176,7 @@ export async function transcribeRecording(
   }
 
   return {
-    text: await transcribeAudio(blob, provider, options),
+    text: compareUpload ? (await compareUpload).text : await transcribeAudio(blob, provider, options),
     live: false,
   };
 }

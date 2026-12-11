@@ -7,6 +7,8 @@ export interface RecorderTaps {
   pcm?: {
     sampleRate: number;
     onFrame: (samples: Int16Array) => void;
+    onPause?: () => void;
+    onResume?: () => void;
     onError?: (err: unknown) => void;
   };
 }
@@ -129,33 +131,31 @@ async function openMicrophone(
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  // RNNoise works on 48 kHz audio.
-  const audioCtx = strongNoiseReduction ? new AudioCtx({ sampleRate: 48000 }) : new AudioCtx();
-  const source = audioCtx.createMediaStreamSource(stream);
-  const filtered = strongNoiseReduction ? await rnnoiseStream(audioCtx, source) : undefined;
-  const analyser = audioCtx.createAnalyser();
-  // 256 points give ~190 Hz bins, so the bars can follow the voice range (up to ~4 kHz)
-  // instead of mostly showing quiet high frequencies.
-  analyser.fftSize = 256;
-  // Little smoothing so the bars react at once, like a live meter.
-  analyser.smoothingTimeConstant = 0.35;
-  // Room noise sits below this, so the bars fall flat between words.
-  analyser.minDecibels = -72;
-  analyser.maxDecibels = -25;
-  const tapNode = filtered?.node ?? source;
-  tapNode.connect(analyser);
-
-  return {
-    stream,
-    audioCtx,
-    analyser,
-    tapNode,
-    recorded: filtered?.stream ?? stream,
-    close: () => {
-      stream.getTracks().forEach((t) => t.stop());
-      void audioCtx.close().catch(() => {});
-    },
+  let audioCtx: AudioContext | undefined;
+  const close = () => {
+    stream.getTracks().forEach((track) => track.stop());
+    void audioCtx?.close().catch(() => {});
   };
+  try {
+    // RNNoise works on 48 kHz audio.
+    audioCtx = strongNoiseReduction ? new AudioCtx({ sampleRate: 48000 }) : new AudioCtx();
+    const source = audioCtx.createMediaStreamSource(stream);
+    const filtered = strongNoiseReduction ? await rnnoiseStream(audioCtx, source) : undefined;
+    const analyser = audioCtx.createAnalyser();
+    // 256 points give ~190 Hz bins so the bars follow the voice range up to ~4 kHz.
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.35;
+    // Room noise sits below this, so the bars fall flat between words.
+    analyser.minDecibels = -72;
+    analyser.maxDecibels = -25;
+    const tapNode = filtered?.node ?? source;
+    tapNode.connect(analyser);
+
+    return { stream, audioCtx, analyser, tapNode, recorded: filtered?.stream ?? stream, close };
+  } catch (err) {
+    close();
+    throw err;
+  }
 }
 
 /** Reads one frame: the voice level per band, and how far the waveform swings (0–128). */
@@ -203,7 +203,8 @@ export async function startMicrophoneTest(
 }
 
 interface PcmTapHandle {
-  reset: () => void;
+  pause: () => void;
+  resume: () => void;
   flush: () => Promise<void>;
   close: () => void;
 }
@@ -211,14 +212,13 @@ interface PcmTapHandle {
 async function attachPcmTap(
   mic: OpenMicrophone,
   pcmConfig: NonNullable<RecorderTaps['pcm']>,
-  isPaused: () => boolean,
-  isStopped: () => boolean,
 ): Promise<PcmTapHandle | undefined> {
   let node: AudioWorkletNode | undefined;
   let sink: GainNode | undefined;
   const disconnectTap = () => {
     if (node) {
       node.port.onmessage = null;
+      node.onprocessorerror = null;
       try {
         node.disconnect();
       } catch {
@@ -256,6 +256,8 @@ async function attachPcmTap(
 
     let resolveFlush: (() => void) | undefined;
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let paused = false;
+    let closed = false;
 
     const finishFlush = () => {
       if (flushTimer !== undefined) {
@@ -269,13 +271,35 @@ async function attachPcmTap(
       }
     };
 
-    node.port.onmessage = (event: MessageEvent<{ samples?: Float32Array; final?: boolean }>) => {
-      const { samples, final } = event.data ?? {};
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      finishFlush();
+      disconnectTap();
+    };
+    const fail = (err: unknown) => {
+      close();
+      pcmConfig.onError?.(err);
+    };
+    node.onprocessorerror = () => fail(new Error('Live audio processor stopped unexpectedly'));
+    node.port.onmessage = (event: MessageEvent<{ samples?: Float32Array; final?: boolean; paused?: boolean }>) => {
+      const { samples, final, paused: pausedMessage } = event.data ?? {};
       try {
-        if (samples && samples.length > 0 && !isPaused() && (!isStopped() || final)) {
+        // Frames posted before pause must reach the adapter before it closes its turn.
+        if (samples?.length && !paused) {
           const resampled = resampler.push(samples);
           if (resampled.length > 0) pcmConfig.onFrame(resampled);
         }
+        if (pausedMessage === true) {
+          paused = true;
+          pcmConfig.onPause?.();
+        } else if (pausedMessage === false) {
+          paused = false;
+          resampler.reset();
+          pcmConfig.onResume?.();
+        }
+      } catch (err) {
+        fail(err);
       } finally {
         if (final) finishFlush();
       }
@@ -290,33 +314,28 @@ async function attachPcmTap(
     sink.connect(mic.audioCtx.destination);
 
     const activeNode = node;
+    const sendCommand = (command: 'pause' | 'resume' | 'flush') => {
+      if (closed) return;
+      try {
+        activeNode.port.postMessage(command);
+      } catch (err) {
+        fail(err);
+      }
+    };
     return {
-      reset: () => {
-        resampler.reset();
-        try {
-          activeNode.port.postMessage('reset');
-        } catch {
-          // ignore
-        }
-      },
+      pause: () => sendCommand('pause'),
+      resume: () => sendCommand('resume'),
       flush: () =>
         new Promise<void>((resolve) => {
-          if (isStopped()) {
+          if (closed) {
             resolve();
             return;
           }
           resolveFlush = resolve;
-          flushTimer = setTimeout(finishFlush, 150);
-          try {
-            activeNode.port.postMessage('flush');
-          } catch {
-            finishFlush();
-          }
+          flushTimer = setTimeout(() => fail(new Error('Live audio did not finish flushing')), 150);
+          sendCommand('flush');
         }),
-      close: () => {
-        finishFlush();
-        disconnectTap();
-      },
+      close,
     };
   } catch (err) {
     disconnectTap();
@@ -359,15 +378,10 @@ export async function startAudioRecording(
     let timerId: ReturnType<typeof setInterval> | undefined;
     let stopped = false;
 
-    const clock = createRecordingClock();
     if (taps?.pcm) {
-      pcmTap = await attachPcmTap(
-        mic,
-        taps.pcm,
-        () => clock.paused,
-        () => stopped,
-      );
+      pcmTap = await attachPcmTap(mic, taps.pcm);
     }
+    const clock = createRecordingClock();
 
     const tick = () => {
       if (stopped) return;
@@ -397,26 +411,29 @@ export async function startAudioRecording(
     return {
       stop: () =>
         new Promise((resolve, reject) => {
-          const stopRecorder = new Promise<void>((resRec, rejRec) => {
+          const stopRecorder = new Promise<{ durationMs: number; heardSpeech?: boolean }>((resRec, rejRec) => {
             recorder.onerror = () => {
               rejRec(new Error('Audio recording failed'));
             };
-            recorder.onstop = () => resRec();
+            const finishRecorder = () => {
+              clearInterval(timerId);
+              resRec({ durationMs: Math.max(400, clock.elapsed()), heardSpeech: heardSpeech(loudFrames, frames) });
+            };
+            recorder.onstop = finishRecorder;
             // A recorder that already stopped on its own (the microphone went away) never fires
             // onstop again, so hand back what was captured instead of waiting forever.
             if (recorder.state !== 'inactive') recorder.stop();
-            else resRec();
+            else finishRecorder();
           });
           const flushPcm = pcmTap ? pcmTap.flush() : Promise.resolve();
 
           Promise.all([stopRecorder, flushPcm])
-            .then(async () => {
+            .then(async ([recorded]) => {
               cleanup();
-              const durationMs = Math.max(400, clock.elapsed());
               const actualMime = recorder.mimeType || mimeType || 'audio/webm';
               const blob = new Blob(chunks, { type: actualMime });
               const dataUrl = await blobToDataUrl(blob);
-              resolve({ blob, durationMs, dataUrl, mimeType: actualMime, heardSpeech: heardSpeech(loudFrames, frames) });
+              resolve({ blob, ...recorded, dataUrl, mimeType: actualMime });
             })
             .catch((err) => {
               cleanup();
@@ -427,12 +444,13 @@ export async function startAudioRecording(
         if (stopped || clock.paused || recorder.state !== 'recording') return;
         recorder.pause();
         clock.pause();
+        pcmTap?.pause();
       },
       resume: () => {
         if (stopped || !clock.paused || recorder.state !== 'paused') return;
-        pcmTap?.reset();
         recorder.resume();
         clock.resume();
+        pcmTap?.resume();
       },
       cancel: () => {
         try {

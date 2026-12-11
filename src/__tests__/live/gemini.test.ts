@@ -219,7 +219,7 @@ describe('gemini live adapter', () => {
     expect(ws.closeCalls).toContainEqual({ code: 1000, reason: undefined });
   });
 
-  it('finish sends activityEnd and resolves once turnComplete arrives including binary frames', async () => {
+  it('finishes on generationComplete alone and decodes binary transcript frames', async () => {
     const session = startGeminiLive(makeGemini(), {})!;
     const ws = FakeWebSocket.instances[0];
     ws.open();
@@ -233,12 +233,10 @@ describe('gemini live adapter', () => {
     });
 
     const encodeBinary = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj)).buffer;
-    // generationComplete before turnComplete must not double-count or resolve early
     ws.message(
       encodeBinary({
         serverContent: {
           inputTranscription: { text: 'Hello ' },
-          generationComplete: true,
         },
       }),
     );
@@ -246,10 +244,10 @@ describe('gemini live adapter', () => {
       encodeBinary({
         serverContent: {
           inputTranscription: { text: 'Gemini' },
-          turnComplete: true,
         },
       }),
     );
+    ws.message({ serverContent: { generationComplete: true } });
 
     await expect(finishPromise).resolves.toBe('Hello Gemini');
     expect(ws.closeCalls).toContainEqual({ code: 1000, reason: undefined });
@@ -275,13 +273,15 @@ describe('gemini live adapter', () => {
     ws.message({
       serverContent: {
         inputTranscription: { text: 'part one' },
-        turnComplete: true,
+        generationComplete: true,
       },
     });
+    ws.message({ serverContent: { turnComplete: true } });
+    expect(ws.closeCalls).toHaveLength(0);
     ws.message({
       serverContent: {
         inputTranscription: { text: 'part two' },
-        turnComplete: true,
+        generationComplete: true,
       },
     });
 

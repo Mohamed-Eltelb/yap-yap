@@ -151,7 +151,7 @@ export function startGeminiLive(
   const socket = openQueuedSocket(wsUrl);
 
   let setupComplete = false;
-  let bufferedChunks: Int16Array[] = [];
+  let bufferedChunks: Array<Int16Array | 'pause'> = [];
   const turnTranscripts: string[] = [];
   let currentTurnText = '';
   let everSentAudio = false;
@@ -159,6 +159,7 @@ export function startGeminiLive(
   let activeTurnSamples = 0;
   let pendingTurns = 0;
   let completedTurns = 0;
+  let completesOnGeneration = false;
   let paused = false;
   let finishing = false;
   let aborted = false;
@@ -329,10 +330,8 @@ export function startGeminiLive(
       const pending = bufferedChunks;
       bufferedChunks = [];
       for (const chunk of pending) {
-        sendPcmChunk(chunk);
-      }
-      if (paused && turnOpen && activeTurnSamples > 0) {
-        endActiveTurn();
+        if (chunk === 'pause') endActiveTurn();
+        else sendPcmChunk(chunk);
       }
       if (finishing) {
         finalizeFinish();
@@ -346,7 +345,12 @@ export function startGeminiLive(
       if (typeof text === 'string' && text.length > 0) {
         currentTurnText += text;
       }
-      if (serverContent.turnComplete === true) {
+      // The transcription model can emit generationComplete without turnComplete.
+      // When both are sent, generationComplete precedes turnComplete for that turn.
+      if (serverContent.generationComplete === true) completesOnGeneration = true;
+      const turnFinished = serverContent.generationComplete === true ||
+        (!completesOnGeneration && serverContent.turnComplete === true);
+      if (turnFinished && completedTurns < pendingTurns) {
         const trimmed = currentTurnText.trim();
         if (trimmed) {
           turnTranscripts.push(trimmed);
@@ -413,6 +417,8 @@ export function startGeminiLive(
       paused = true;
       if (setupComplete) {
         endActiveTurn();
+      } else {
+        bufferedChunks.push('pause');
       }
     },
 

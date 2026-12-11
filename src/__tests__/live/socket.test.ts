@@ -58,6 +58,21 @@ describe('openQueuedSocket', () => {
     expect(closed).toEqual({ code: 1000, opened: true });
   });
 
+  it('discards unread audio when cancelling an open socket', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
+    const socket = openQueuedSocket('wss://example.com/listen');
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    socket.send(new Blob([new Uint8Array([1, 2, 3])]));
+    socket.send('CloseStream');
+
+    socket.close(true);
+
+    expect(ws.closeCalls).toHaveLength(1);
+    await socket.closed;
+    expect(ws.sent).toEqual([]);
+  });
+
   it('uses window.yapyap.apiWebSocket with headers when available', async () => {
     const sendText = vi.fn();
     const sendBinary = vi.fn();

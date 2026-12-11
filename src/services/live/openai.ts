@@ -29,6 +29,7 @@ const PLURAL_LANGUAGES_MODELS = new Set(['gpt-live-transcribe', 'gpt-transcribe'
 interface OpenAiRealtimeMessage {
   type?: unknown;
   item_id?: unknown;
+  previous_item_id?: unknown;
   transcript?: unknown;
   error?: unknown;
   message?: unknown;
@@ -126,7 +127,7 @@ export function startOpenAiLive(
 
   let socket: QueuedSocket | undefined;
   let bufferedChunks: Int16Array[] = [];
-  const committedOrder: string[] = [];
+  const committedItems = new Map<string, string | undefined>();
   const transcriptByItem = new Map<string, string>();
   let uncommittedSamples = 0;
   let sentCommits = 0;
@@ -140,8 +141,25 @@ export function startOpenAiLive(
   let resolveFinish!: (text: string) => void;
   let rejectFinish!: (err: Error) => void;
 
+  const orderedItemIds = () => {
+    const receivedOrder = [...committedItems.keys()];
+    const successor = new Map<string, string>();
+    for (const [id, previous] of committedItems) {
+      if (previous === undefined || successor.has(previous)) return receivedOrder;
+      successor.set(previous, id);
+    }
+
+    let id = receivedOrder.find((item) => !committedItems.has(committedItems.get(item) ?? ''));
+    const order: string[] = [];
+    while (id && order.length < receivedOrder.length) {
+      order.push(id);
+      id = successor.get(id);
+    }
+    return order.length === receivedOrder.length ? order : receivedOrder;
+  };
+
   const joinedTranscript = () =>
-    committedOrder
+    orderedItemIds()
       .map((id) => transcriptByItem.get(id) ?? '')
       .filter(Boolean)
       .join(' ')
@@ -149,8 +167,8 @@ export function startOpenAiLive(
 
   const allCommitsComplete = () =>
     uncommittedSamples === 0 &&
-    committedOrder.length >= sentCommits &&
-    committedOrder.every((id) => transcriptByItem.has(id));
+    committedItems.size >= sentCommits &&
+    [...committedItems.keys()].every((id) => transcriptByItem.has(id));
 
   const settleResolve = (text: string) => {
     if (settled) return;
@@ -254,8 +272,9 @@ export function startOpenAiLive(
 
       if (payload.type === 'input_audio_buffer.committed') {
         const itemId = typeof payload.item_id === 'string' ? payload.item_id : '';
-        if (itemId && !committedOrder.includes(itemId)) {
-          committedOrder.push(itemId);
+        if (itemId && !committedItems.has(itemId)) {
+          const previous = payload.previous_item_id;
+          committedItems.set(itemId, previous === null ? '' : typeof previous === 'string' ? previous : undefined);
         }
         if (finishing && allCommitsComplete()) {
           settleResolve(joinedTranscript());

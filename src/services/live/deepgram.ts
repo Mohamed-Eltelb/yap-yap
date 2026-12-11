@@ -10,6 +10,7 @@ const MAX_TERMS = 20;
 
 interface DeepgramStreamMessage {
   type?: unknown;
+  sha256?: unknown;
   is_final?: unknown;
   channel?: {
     alternatives?: Array<{
@@ -145,7 +146,7 @@ export function startDeepgramLive(
       return;
     }
 
-    if (payload.type === 'Metadata' && finishing) {
+    if (payload.type === 'Metadata' && finishing && payload.sha256 !== 'incomplete') {
       settleResolve(joinedTranscript());
       socket.close();
     }
@@ -230,7 +231,7 @@ export function startDeepgramLive(
       if (aborted) return;
       aborted = true;
       stopKeepAlive();
-      socket.close();
+      socket.close(true);
       if (finishing && !settled) {
         settleReject(new Error('Deepgram live stream aborted'));
       }

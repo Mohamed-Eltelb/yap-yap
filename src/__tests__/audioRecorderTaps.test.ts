@@ -4,7 +4,7 @@ import { startAudioRecording } from '../utils/audioRecorder';
 import { pcmTapWorkletSource } from '../utils/pcmTapWorklet';
 
 interface MockWorkletMessageEvent {
-  data: { samples: Float32Array; final?: boolean };
+  data: { samples?: Float32Array; final?: boolean; paused?: boolean };
 }
 
 class FakeMessagePort {
@@ -160,6 +160,19 @@ afterEach(() => {
 });
 
 describe('startAudioRecording taps', () => {
+  it('releases the microphone if building the audio graph fails', async () => {
+    vi.stubGlobal('AudioContext', class {
+      close = audioCtxCloseMock;
+      createMediaStreamSource() {
+        throw new Error('Audio graph failed');
+      }
+    });
+
+    await expect(startAudioRecording(undefined, () => {})).rejects.toThrow('Audio graph failed');
+    expect(trackStopMock).toHaveBeenCalledTimes(1);
+    expect(audioCtxCloseMock).toHaveBeenCalledTimes(1);
+  });
+
   it('forwards each chunk to onChunk', async () => {
     const chunks: Blob[] = [];
     const session = await startAudioRecording(undefined, () => {}, {
@@ -221,6 +234,7 @@ describe('startAudioRecording taps', () => {
   });
 
   it('still resolves stop immediately if onFrame throws during final flush', async () => {
+    const onError = vi.fn();
     const session = await startAudioRecording(undefined, () => {}, {
       taps: {
         pcm: {
@@ -228,6 +242,7 @@ describe('startAudioRecording taps', () => {
           onFrame: () => {
             throw new Error('onFrame boom');
           },
+          onError,
         },
       },
     });
@@ -236,46 +251,58 @@ describe('startAudioRecording taps', () => {
     lastWorkletNode!.port.postMessage.mockImplementation((msg: unknown) => {
       if (msg === 'flush') {
         queueMicrotask(() => {
-          expect(() => lastWorkletNode!.port.emit(new Float32Array(480).fill(0.5), true)).toThrow('onFrame boom');
+          lastWorkletNode!.port.emit(new Float32Array(480).fill(0.5), true);
         });
       }
     });
 
     const result = await session.stop();
     expect(result.blob.size).toBeGreaterThan(0);
+    expect(onError).toHaveBeenCalledWith(new Error('onFrame boom'));
   });
 
   it('resolves stop within 150 ms if the worklet never answers flush', async () => {
     vi.useFakeTimers();
+    const onError = vi.fn();
     const session = await startAudioRecording(undefined, () => {}, {
       taps: {
         pcm: {
           sampleRate: 16000,
           onFrame: () => {},
+          onError,
         },
       },
     });
 
     lastWorkletNode!.port.autoFlush = false;
+    await vi.advanceTimersByTimeAsync(700);
 
     let resolved = false;
-    const stopPromise = session.stop().then(() => {
+    const stopPromise = session.stop().then((recording) => {
       resolved = true;
+      return recording;
     });
 
     await vi.advanceTimersByTimeAsync(155);
-    await stopPromise;
+    await expect(stopPromise).resolves.toMatchObject({ durationMs: 700 });
 
     expect(resolved).toBe(true);
+    expect(onError).toHaveBeenCalledWith(new Error('Live audio did not finish flushing'));
   });
 
   it('drops PCM frames while paused and resets resampler on resume', async () => {
     const frames: Int16Array[] = [];
+    const events: string[] = [];
     const session = await startAudioRecording(undefined, () => {}, {
       taps: {
         pcm: {
           sampleRate: 16000,
-          onFrame: (samples) => frames.push(samples),
+          onFrame: (samples) => {
+            frames.push(samples);
+            events.push('audio');
+          },
+          onPause: () => { events.push('pause'); },
+          onResume: () => { events.push('resume'); },
         },
       },
     });
@@ -286,16 +313,21 @@ describe('startAudioRecording taps', () => {
     expect(frames.length).toBe(1);
 
     session.pause();
+    expect(lastWorkletNode!.port.postMessage).toHaveBeenCalledWith('pause');
+    lastWorkletNode!.port.emit(new Float32Array(32).fill(1.0));
+    lastWorkletNode!.port.onmessage?.({ data: { paused: true } });
     lastWorkletNode!.port.emit(new Float32Array(480).fill(0.25));
-    expect(frames.length).toBe(1);
+    expect(frames.length).toBe(2);
 
     session.resume();
-    expect(lastWorkletNode!.port.postMessage).toHaveBeenCalledWith('reset');
+    expect(lastWorkletNode!.port.postMessage).toHaveBeenCalledWith('resume');
+    lastWorkletNode!.port.onmessage?.({ data: { paused: false } });
     // After reset, the first output sample of the resumed chunk must come purely from -1.0,
     // not interpolated against the pre-pause +1.0 sample.
     lastWorkletNode!.port.emit(new Float32Array(480).fill(-1.0));
-    expect(frames.length).toBe(2);
-    expect(frames[1][0]).toBe(-32768);
+    expect(frames.length).toBe(3);
+    expect(frames[2][0]).toBe(-32768);
+    expect(events).toEqual(['audio', 'audio', 'pause', 'resume', 'audio']);
 
     lastWorkletNode!.port.flushSamples = new Float32Array(0);
     await session.stop();
@@ -376,7 +408,7 @@ describe('startAudioRecording taps', () => {
 });
 
 describe('pcmTapWorkletSource', () => {
-  it('clears buffered samples on reset so pre-reset audio is discarded', () => {
+  it('flushes the pre-pause tail, skips paused audio, and buffers resumed samples', () => {
     let RegisteredProcessor:
       | (new () => {
           port: { onmessage: ((e: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn> };
@@ -407,12 +439,20 @@ describe('pcmTapWorkletSource', () => {
 
     const processor = new RegisteredProcessor!();
     processor.process([[new Float32Array(256).fill(0.5)]]);
-    processor.port.onmessage?.({ data: 'reset' });
+    processor.port.onmessage?.({ data: 'pause' });
+    processor.process([[new Float32Array(512).fill(0.75)]]);
+    processor.port.onmessage?.({ data: 'resume' });
     processor.process([[new Float32Array(128).fill(-0.25)]]);
     processor.port.onmessage?.({ data: 'flush' });
 
-    expect(processor.port.postMessage).toHaveBeenCalledTimes(1);
-    const [payload] = processor.port.postMessage.mock.calls[0] as [{ samples: Float32Array; final: boolean }];
+    expect(processor.port.postMessage).toHaveBeenCalledTimes(4);
+    expect(processor.port.postMessage.mock.calls[0][0]).toEqual({
+      samples: new Float32Array(256).fill(0.5),
+      final: false,
+    });
+    expect(processor.port.postMessage.mock.calls[1][0]).toEqual({ paused: true });
+    expect(processor.port.postMessage.mock.calls[2][0]).toEqual({ paused: false });
+    const [payload] = processor.port.postMessage.mock.calls[3] as [{ samples: Float32Array; final: boolean }];
     expect(payload.final).toBe(true);
     expect(payload.samples.length).toBe(128);
     expect(payload.samples[0]).toBe(-0.25);

@@ -207,4 +207,16 @@ describe('transcribeRecording', () => {
       );
     });
   });
+
+  it('starts the comparison upload while live is pending and reuses it on fallback', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => '1' });
+    let rejectLive!: (error: Error) => void;
+    const live = fakeLive(new Promise((_resolve, reject) => { rejectLive = reject; }));
+    const transcription = transcribeRecording(live, blob, makeProvider('deepgram'), options);
+
+    expect(mockedTranscribeAudio).toHaveBeenCalledTimes(1);
+    rejectLive(new Error('socket closed'));
+    await expect(transcription).resolves.toEqual({ text: 'uploaded', live: false });
+    expect(mockedTranscribeAudio).toHaveBeenCalledTimes(1);
+  });
 });

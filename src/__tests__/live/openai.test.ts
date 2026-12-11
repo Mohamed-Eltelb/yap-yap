@@ -226,15 +226,15 @@ describe('openai live adapter', () => {
     const sentTypes = stub.sendText.mock.calls.map(([raw]) => JSON.parse(raw as string).type);
     expect(sentTypes.filter((t) => t === 'input_audio_buffer.commit')).toHaveLength(2);
 
+    // The predecessor establishes order even when both acknowledgements and results arrive out of order.
     stub.emit({
       type: 'message',
-      data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_1' }),
+      data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_2', previous_item_id: 'item_1' }),
     });
     stub.emit({
       type: 'message',
-      data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_2' }),
+      data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_1', previous_item_id: null }),
     });
-    // Out-of-order completion: item_2 arrives before item_1
     stub.emit({
       type: 'message',
       data: JSON.stringify({

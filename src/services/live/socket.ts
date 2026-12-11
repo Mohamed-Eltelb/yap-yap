@@ -4,7 +4,7 @@ export interface QueuedSocket {
   send(data: string | Uint8Array | Blob): void;
   onMessage(cb: (data: string) => void): void;
   closed: Promise<{ code: number; opened: boolean }>;
-  close(): void;
+  close(discardPending?: boolean): void;
 }
 
 type QueueItem =
@@ -172,11 +172,11 @@ export function openQueuedSocket(
     });
   }
 
-  const closeSocket = () => {
+  const closeSocket = (discardPending = false) => {
     if (closeRequested) return;
     closeRequested = true;
     if (transportClosed) return;
-    if (!opened || opQueue.length === 0) {
+    if (discardPending || !opened || opQueue.length === 0) {
       opQueue.length = 0;
       transport.close(1000);
       return;
@@ -185,7 +185,7 @@ export function openQueuedSocket(
   };
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    const onBeforeUnload = () => closeSocket();
+    const onBeforeUnload = () => closeSocket(true);
     window.addEventListener('beforeunload', onBeforeUnload);
     cleanupUnload = () => {
       if (typeof window.removeEventListener === 'function') {

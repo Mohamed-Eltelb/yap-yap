@@ -238,6 +238,8 @@ describe('deepgram live adapter', () => {
     const ws1 = FakeWebSocket.instances[0];
     ws1.open();
     const p1 = s1.finish();
+    ws1.message({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript: 'partial capture' }] } });
+    ws1.message({ type: 'Metadata', sha256: 'incomplete' });
     ws1.close(1011);
     await expect(p1).rejects.toThrow();
 
