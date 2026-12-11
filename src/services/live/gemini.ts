@@ -1,0 +1,445 @@
+import { speechLanguages } from '../../data/spokenLanguages';
+import type { ProviderConfig } from '../../types/app';
+import { PROVIDER_CATALOG } from '../providers/catalog';
+import { cleanBaseUrl, type TranscribeOptions } from '../providers/engine';
+import { pcm16ToBase64 } from './pcm';
+import { openQueuedSocket } from './socket';
+import type { LiveTranscription } from './types';
+
+export const GEMINI_LIVE_MODEL = 'gemini-transcribe-live-1';
+export const GEMINI_TURN_ROTATE_MS = 60_000;
+
+const GEMINI_SAMPLE_RATE = 16_000;
+const SAMPLES_PER_TURN = (GEMINI_SAMPLE_RATE * GEMINI_TURN_ROTATE_MS) / 1000;
+const MAX_CUSTOM_VOCABULARY = 1000;
+
+const UNSUPPORTED_LANGUAGES = new Set(['Albanian', 'Urdu']);
+
+const FIXED_LANGUAGE_CODES: Readonly<Record<string, string>> = {
+  Afrikaans: 'af-ZA',
+  Amharic: 'am-ET',
+  Arabic: 'ar-EG',
+  Dutch: 'nl-NL',
+  French: 'fr-FR',
+  German: 'de-DE',
+  Hindi: 'hi-IN',
+  Indonesian: 'id-ID',
+  Italian: 'it-IT',
+  Japanese: 'ja-JP',
+  Korean: 'ko-KR',
+  Persian: 'fa-IR',
+  Polish: 'pl-PL',
+  Russian: 'ru-RU',
+  Turkish: 'tr-TR',
+  Ukrainian: 'uk-UA',
+  Vietnamese: 'vi-VN',
+};
+
+interface GeminiServerMessage {
+  setupComplete?: unknown;
+  goAway?: unknown;
+  error?: unknown;
+  serverContent?: {
+    inputTranscription?: { text?: unknown };
+    interimInputTranscription?: unknown;
+    generationComplete?: unknown;
+    turnComplete?: unknown;
+  };
+}
+
+function resolveGeminiLanguageCode(name: string, dialects: string[]): string | undefined {
+  if (UNSUPPORTED_LANGUAGES.has(name)) return undefined;
+  if (name === 'English') {
+    return dialects.includes('English (UK)') ? 'en-GB' : 'en-US';
+  }
+  if (name === 'Spanish') {
+    return dialects.includes('Spanish (United States)') ? 'es-US' : 'es-419';
+  }
+  if (name === 'Chinese') {
+    return dialects.includes('Traditional Chinese (Hong Kong)') ? 'yue-Hant-HK' : 'cmn-Hans-CN';
+  }
+  if (name === 'Portuguese') {
+    return dialects.includes('Portuguese (Brazil)') ? 'pt-BR' : 'pt-PT';
+  }
+  return FIXED_LANGUAGE_CODES[name];
+}
+
+/**
+ * Maps selected spoken languages and dialect variants to Gemini Live BCP-47 codes.
+ * Returns `[]` for auto-detect, or `undefined` if an unsupported language is selected.
+ */
+export function geminiLanguageCodes(options: TranscribeOptions): string[] | undefined {
+  const { languages, dialects } = speechLanguages(options.spokenLanguages, options.languageVariants);
+  if (languages.length === 0) return [];
+
+  const allowedNames = new Set<string>(languages.map((language) => language.name));
+  const seen = new Set<string>();
+  const codes: string[] = [];
+
+  for (const requested of options.spokenLanguages ?? []) {
+    if (seen.has(requested) || !allowedNames.has(requested)) continue;
+    seen.add(requested);
+    const code = resolveGeminiLanguageCode(requested, dialects);
+    if (!code) return undefined;
+    codes.push(code);
+  }
+  return codes;
+}
+
+function geminiWebSocketUrl(provider: ProviderConfig, apiKey: string): string | undefined {
+  const fallback =
+    PROVIDER_CATALOG.gemini.defaultBaseUrl ?? 'https://generativelanguage.googleapis.com/v1beta';
+  const base = cleanBaseUrl(provider.baseUrl, fallback);
+  try {
+    const wsOrigin = new URL(base).origin.replace(/^http(s?):/i, 'ws$1:');
+    return `${wsOrigin}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function buildSetupMessage(languageCodes: string[], dictionaryWords: string[] | undefined) {
+  const customVocabulary = (dictionaryWords ?? [])
+    .map((word) => word.trim())
+    .filter(Boolean)
+    .slice(0, MAX_CUSTOM_VOCABULARY);
+
+  return {
+    setup: {
+      model: `models/${GEMINI_LIVE_MODEL}`,
+      generationConfig: { responseModalities: ['TEXT'] },
+      realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+      inputAudioTranscription: {
+        mode: 'VERBATIM',
+        languageCodes,
+        ...(customVocabulary.length > 0 ? { customVocabulary } : {}),
+      },
+    },
+  };
+}
+
+function geminiErrorMessage(error: unknown): string {
+  if (typeof error === 'string' && error.trim()) return error.trim();
+  if (error && typeof error === 'object') {
+    const errObj = error as { message?: unknown; status?: unknown };
+    if (typeof errObj.message === 'string' && errObj.message.trim()) {
+      return errObj.message.trim();
+    }
+    if (typeof errObj.status === 'string' && errObj.status.trim()) {
+      return errObj.status.trim();
+    }
+  }
+  return 'Gemini live stream error';
+}
+
+/** Starts a live PCM16 WebSocket transcription session against Gemini Live (`gemini-transcribe-live-1`). */
+export function startGeminiLive(
+  provider: ProviderConfig,
+  options: TranscribeOptions = {},
+): LiveTranscription | undefined {
+  if (provider.id !== 'gemini') return undefined;
+
+  const key = provider.apiKey.trim();
+  if (!key) return undefined;
+
+  const languageCodes = geminiLanguageCodes(options);
+  if (languageCodes === undefined) return undefined;
+
+  const wsUrl = geminiWebSocketUrl(provider, key);
+  if (!wsUrl) return undefined;
+
+  const socket = openQueuedSocket(wsUrl);
+
+  let setupComplete = false;
+  let bufferedChunks: Int16Array[] = [];
+  const turnTranscripts: string[] = [];
+  let currentTurnText = '';
+  let everSentAudio = false;
+  let turnOpen = false;
+  let activeTurnSamples = 0;
+  let pendingTurns = 0;
+  let completedTurns = 0;
+  let paused = false;
+  let finishing = false;
+  let aborted = false;
+  let settled = false;
+  let closeResult: { code: number; opened: boolean } | undefined;
+  let fatalError: Error | undefined;
+  let finishPromise: Promise<string> | undefined;
+  let resolveFinish!: (text: string) => void;
+  let rejectFinish!: (err: Error) => void;
+
+  const joinedTranscript = () => {
+    const trailing = currentTurnText.trim();
+    return (trailing ? [...turnTranscripts, trailing] : turnTranscripts).join(' ').trim();
+  };
+
+  const allTurnsComplete = () =>
+    !turnOpen &&
+    activeTurnSamples === 0 &&
+    bufferedChunks.length === 0 &&
+    completedTurns >= pendingTurns;
+
+  const settleResolve = (text: string) => {
+    if (settled) return;
+    settled = true;
+    resolveFinish(text);
+  };
+
+  const settleReject = (err: Error) => {
+    if (settled) return;
+    settled = true;
+    rejectFinish(err);
+  };
+
+  const startTurnIfNeeded = () => {
+    if (!turnOpen && !aborted && !settled) {
+      socket.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+      turnOpen = true;
+    }
+  };
+
+  const endActiveTurn = () => {
+    if (!turnOpen || activeTurnSamples === 0 || aborted || settled) return;
+    socket.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+    turnOpen = false;
+    activeTurnSamples = 0;
+    pendingTurns += 1;
+  };
+
+  const sendPcmChunk = (samples: Int16Array) => {
+    if (aborted || settled || samples.length === 0) return;
+    everSentAudio = true;
+    let offset = 0;
+    while (offset < samples.length) {
+      startTurnIfNeeded();
+      const space = SAMPLES_PER_TURN - activeTurnSamples;
+      const take = Math.min(space, samples.length - offset);
+      const slice =
+        offset === 0 && take === samples.length ? samples : samples.subarray(offset, offset + take);
+      socket.send(
+        JSON.stringify({
+          realtimeInput: {
+            audio: {
+              data: pcm16ToBase64(slice),
+              mimeType: `audio/pcm;rate=${GEMINI_SAMPLE_RATE}`,
+            },
+          },
+        }),
+      );
+      activeTurnSamples += take;
+      offset += take;
+      if (activeTurnSamples >= SAMPLES_PER_TURN) {
+        endActiveTurn();
+      }
+    }
+  };
+
+  const finalizeFinish = () => {
+    if (settled) return;
+    if (aborted) {
+      settleReject(new Error('Gemini live stream aborted'));
+      return;
+    }
+    if (fatalError) {
+      socket.close();
+      settleReject(fatalError);
+      return;
+    }
+    if (closeResult) {
+      settleReject(
+        new Error(
+          closeResult.opened
+            ? `Gemini live stream closed before finish (${closeResult.code})`
+            : `Gemini live stream failed to connect (${closeResult.code})`,
+        ),
+      );
+      return;
+    }
+    if (!everSentAudio && bufferedChunks.length === 0) {
+      void Promise.resolve().then(() => {
+        if (settled) return;
+        if (aborted) {
+          settleReject(new Error('Gemini live stream aborted'));
+          return;
+        }
+        if (fatalError) {
+          socket.close();
+          settleReject(fatalError);
+          return;
+        }
+        if (closeResult) {
+          settleReject(
+            new Error(
+              closeResult.opened
+                ? `Gemini live stream closed before finish (${closeResult.code})`
+                : `Gemini live stream failed to connect (${closeResult.code})`,
+            ),
+          );
+          return;
+        }
+        settleResolve('');
+        socket.close();
+      });
+      return;
+    }
+    if (!setupComplete) {
+      return;
+    }
+    if (turnOpen && activeTurnSamples > 0) {
+      endActiveTurn();
+    }
+    if (allTurnsComplete()) {
+      settleResolve(joinedTranscript());
+      socket.close();
+    }
+  };
+
+  socket.onMessage((raw) => {
+    if (aborted || settled) return;
+    let payload: GeminiServerMessage;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      payload = parsed as GeminiServerMessage;
+    } catch {
+      return;
+    }
+
+    if (payload.error !== undefined) {
+      fatalError = fatalError ?? new Error(geminiErrorMessage(payload.error));
+      socket.close();
+      if (finishing) {
+        settleReject(fatalError);
+      }
+      return;
+    }
+
+    if (payload.goAway !== undefined) {
+      fatalError = fatalError ?? new Error('Gemini live stream received goAway');
+      socket.close();
+      if (finishing) {
+        settleReject(fatalError);
+      }
+      return;
+    }
+
+    if (payload.setupComplete !== undefined && !setupComplete) {
+      setupComplete = true;
+      const pending = bufferedChunks;
+      bufferedChunks = [];
+      for (const chunk of pending) {
+        sendPcmChunk(chunk);
+      }
+      if (paused && turnOpen && activeTurnSamples > 0) {
+        endActiveTurn();
+      }
+      if (finishing) {
+        finalizeFinish();
+      }
+      return;
+    }
+
+    const serverContent = payload.serverContent;
+    if (serverContent && typeof serverContent === 'object') {
+      const text = serverContent.inputTranscription?.text;
+      if (typeof text === 'string' && text.length > 0) {
+        currentTurnText += text;
+      }
+      if (serverContent.turnComplete === true) {
+        const trimmed = currentTurnText.trim();
+        if (trimmed) {
+          turnTranscripts.push(trimmed);
+        }
+        currentTurnText = '';
+        completedTurns += 1;
+        if (finishing && allTurnsComplete()) {
+          settleResolve(joinedTranscript());
+          socket.close();
+        }
+      }
+    }
+  });
+
+  void socket.closed.then((result) => {
+    closeResult = result;
+    if (aborted || settled) return;
+    if (!setupComplete) {
+      fatalError =
+        fatalError ??
+        new Error(
+          result.opened
+            ? `Gemini live stream closed before setup completed (${result.code})`
+            : `Gemini live stream failed to connect (${result.code})`,
+        );
+      if (finishing) {
+        settleReject(fatalError);
+      }
+      return;
+    }
+    if (!finishing) return;
+    if (!fatalError && allTurnsComplete() && result.opened && result.code === 1000) {
+      settleResolve(joinedTranscript());
+    } else {
+      settleReject(
+        fatalError ??
+          new Error(
+            result.opened
+              ? `Gemini live stream closed unexpectedly (${result.code})`
+              : `Gemini live stream failed to connect (${result.code})`,
+          ),
+      );
+    }
+  });
+
+  socket.send(JSON.stringify(buildSetupMessage(languageCodes, options.dictionaryWords)));
+
+  return {
+    providerId: 'gemini',
+    input: { kind: 'pcm16', sampleRate: GEMINI_SAMPLE_RATE },
+
+    push(audio) {
+      if (aborted || finishing || paused || fatalError || closeResult) return;
+      if (!(audio instanceof Int16Array) || audio.length === 0) return;
+      if (!setupComplete) {
+        bufferedChunks.push(new Int16Array(audio));
+        return;
+      }
+      sendPcmChunk(audio);
+    },
+
+    pause() {
+      if (aborted || finishing || paused) return;
+      paused = true;
+      if (setupComplete) {
+        endActiveTurn();
+      }
+    },
+
+    resume() {
+      if (aborted || finishing) return;
+      paused = false;
+    },
+
+    finish() {
+      if (finishPromise) return finishPromise;
+      finishPromise = new Promise<string>((resolve, reject) => {
+        resolveFinish = resolve;
+        rejectFinish = reject;
+      });
+      finishing = true;
+      finalizeFinish();
+      return finishPromise;
+    },
+
+    abort() {
+      if (aborted) return;
+      aborted = true;
+      bufferedChunks = [];
+      socket.close();
+      if (finishing && !settled) {
+        settleReject(new Error('Gemini live stream aborted'));
+      }
+    },
+  };
+}

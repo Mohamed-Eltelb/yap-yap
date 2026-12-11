@@ -12,7 +12,7 @@ describe('live transcription registry', () => {
     vi.unstubAllGlobals();
   });
 
-  it('reports supportsLiveTranscription for deepgram, elevenlabs, and openai rules and false for unsupported providers', () => {
+  it('reports supportsLiveTranscription for deepgram, elevenlabs, gemini, and openai rules and false for unsupported providers', () => {
     const providers = createDefaultProviders();
     for (const provider of Object.values(providers)) {
       provider.apiKey = 'test-key';
@@ -28,6 +28,11 @@ describe('live transcription registry', () => {
     expect(supportsLiveTranscription({ ...providers.elevenlabs, sttModel: 'scribe_v2' })).toBe(true);
     expect(supportsLiveTranscription({ ...providers.elevenlabs, sttModel: 'scribe_v2_medical' })).toBe(false);
 
+    expect(supportsLiveTranscription(providers.gemini)).toBe(true);
+    expect(supportsLiveTranscription(providers.gemini, { spokenLanguages: ['English'] })).toBe(true);
+    expect(supportsLiveTranscription(providers.gemini, { spokenLanguages: ['Albanian'] })).toBe(false);
+    expect(supportsLiveTranscription(providers.gemini, { spokenLanguages: ['Urdu'] })).toBe(false);
+
     expect(supportsLiveTranscription(providers.openai)).toBe(true);
     expect(supportsLiveTranscription({ ...providers.openai, sttModel: 'gpt-live-transcribe' })).toBe(true);
     expect(supportsLiveTranscription({ ...providers.openai, sttModel: 'gpt-4o-transcribe' })).toBe(true);
@@ -38,11 +43,10 @@ describe('live transcription registry', () => {
     expect(supportsLiveTranscription(providers.groq)).toBe(false);
     expect(supportsLiveTranscription(providers.custom)).toBe(false);
     expect(supportsLiveTranscription({ ...providers.custom, sttModel: 'gpt-transcribe' })).toBe(false);
-    expect(supportsLiveTranscription(providers.gemini)).toBe(false);
     expect(supportsLiveTranscription(providers.anthropic)).toBe(false);
   });
 
-  it('starts deepgram, elevenlabs, and openai when configured and returns undefined for unsupported providers or missing keys', () => {
+  it('starts deepgram, elevenlabs, gemini, and openai when configured and returns undefined for unsupported providers or missing keys', () => {
     vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
     vi.stubGlobal(
       'fetch',
@@ -63,12 +67,23 @@ describe('live transcription registry', () => {
       startLiveTranscription({ ...providers.elevenlabs, apiKey: 'sk_test', sttModel: 'scribe_v2_medical' }, {}),
     ).toBeUndefined();
     expect(
+      startLiveTranscription({ ...providers.gemini, apiKey: 'AIza_test' }, { spokenLanguages: ['Urdu'] }),
+    ).toBeUndefined();
+    expect(
+      startLiveTranscription({ ...providers.gemini, apiKey: 'AIza_test' }, { spokenLanguages: ['Albanian'] }),
+    ).toBeUndefined();
+    expect(
       startLiveTranscription({ ...providers.openai, apiKey: 'sk-test', sttModel: 'whisper-large-v3' }, {}),
     ).toBeUndefined();
 
     for (const provider of Object.values(providers)) {
       expect(startLiveTranscription({ ...provider, apiKey: '   ' }, {})).toBeUndefined();
-      if (provider.id !== 'deepgram' && provider.id !== 'elevenlabs' && provider.id !== 'openai') {
+      if (
+        provider.id !== 'deepgram' &&
+        provider.id !== 'elevenlabs' &&
+        provider.id !== 'gemini' &&
+        provider.id !== 'openai'
+      ) {
         expect(startLiveTranscription({ ...provider, apiKey: 'test-key' }, {})).toBeUndefined();
       }
     }
@@ -84,6 +99,12 @@ describe('live transcription registry', () => {
     expect(elSession?.providerId).toBe('elevenlabs');
     expect(elSession?.input).toEqual({ kind: 'pcm16', sampleRate: 16000 });
     elSession?.abort();
+
+    const geminiSession = startLiveTranscription({ ...providers.gemini, apiKey: 'AIza_test' }, {});
+    expect(geminiSession).toBeDefined();
+    expect(geminiSession?.providerId).toBe('gemini');
+    expect(geminiSession?.input).toEqual({ kind: 'pcm16', sampleRate: 16000 });
+    geminiSession?.abort();
 
     const oaiSession = startLiveTranscription({ ...providers.openai, apiKey: 'sk-test' }, {});
     expect(oaiSession).toBeDefined();
