@@ -1,0 +1,14 @@
+import type { ProviderId } from '../../types/app';
+
+export type LiveInput = { kind: 'container' } | { kind: 'pcm16'; sampleRate: number };
+
+/** Streaming speech-to-text session feeding audio chunks during recording. */
+export interface LiveTranscription {
+  readonly providerId: ProviderId;
+  readonly input: LiveInput;
+  push(audio: Blob | Int16Array): void; // ignored after finish/abort
+  pause(): void;
+  resume(): void;
+  finish(): Promise<string>; // resolves trimmed final transcript
+  abort(): void; // idempotent, closes the socket
+}

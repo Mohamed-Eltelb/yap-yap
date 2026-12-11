@@ -434,15 +434,17 @@ export function mostConfidentTranscript(passes: Array<WhisperPass & { code: stri
   return score(best) === -Infinity ? undefined : best.text ?? '';
 }
 
+export interface TranscribeOptions {
+  dictionaryWords?: string[];
+  /** Languages the user speaks; empty or missing means auto-detect. */
+  spokenLanguages?: string[];
+  languageVariants?: string[];
+}
+
 export async function transcribeAudio(
   audioBlob: Blob,
   provider: ProviderConfig,
-  options: {
-    dictionaryWords?: string[];
-    /** Languages the user speaks; empty or missing means auto-detect. */
-    spokenLanguages?: string[];
-    languageVariants?: string[];
-  } = {}
+  options: TranscribeOptions = {}
 ): Promise<string> {
   const meta = PROVIDER_CATALOG[provider.id];
   const key = provider.apiKey.trim();
