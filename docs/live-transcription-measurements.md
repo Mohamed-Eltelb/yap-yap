@@ -8,6 +8,7 @@ Tested the development build in Electron 45.3.1 using synthetic speech. The Engl
 | --- | ---: | ---: | ---: |
 | 3.5 seconds of speech | 3,288 / 3,290 ms | 2,093 ms / upload request failed | 1,509 / 4,020 ms |
 | 19 seconds of active speech with a 16-second pause | 3,756 / 17,161 ms | 3,509 / 20,042 ms | Live deadline exceeded / 27,301 ms |
+| 19 seconds of active speech with a 16-second pause, Gemini-only retry | — | — | Live deadline exceeded at 8,009 ms / upload deadline exceeded at 30,010 ms |
 | 32 seconds of English and Arabic | Live deadline exceeded / upload request failed | Live deadline exceeded / upload request failed | Live deadline exceeded / upload request failed |
 | 123 seconds of continuous input | Live deadline exceeded / upload request failed | Live deadline exceeded / upload request failed | Live deadline exceeded / upload request failed |
 | 7.5 seconds of active speech with a 16-second pause, Gemini-only diagnostic | — | — | 334 / 3,492 ms |
@@ -15,6 +16,7 @@ Tested the development build in Electron 45.3.1 using synthetic speech. The Engl
 - The unpaused short Deepgram and Gemini results matched their upload text. The ElevenLabs live result preserved the complete first sentence and emitted a fragment from the sentence cut off at stop. The upload request failed.
 - In the longer paused run, both Deepgram and ElevenLabs recognized the final phrase `silver lantern`. Deepgram repeated `Lantern` at the end. ElevenLabs emitted a partial word at the pause where its batch transcript emitted a different word.
 - Gemini's shorter pause trace showed a final transcript and a `generationComplete` event for each turn. The upload transcript repeated a fragment at the pause. The first Gemini implementation waited only for `turnComplete` and missed the completion event the service sent.
+- Both attempts with the longer Gemini pause case used the `generationComplete` fix. The retry also used the recorder's pause and resume callbacks and reached both request deadlines.
 - A separate normal-app run used the dictation shortcut in a test profile and saved Deepgram's raw text to History after 2,047 ms. Auto-paste was off for that run.
 
 The elapsed-time samples are smoke tests. OpenAI had no configured key. The ten-dictation matrix per model, stop-to-paste timing, and the Gemini Manual versus Hybrid VAD comparison remain open. The longer and bilingual requests returned transport failures or timed out on the test connection, so the runs do not establish accuracy or latency for those cases. Provider-wide medians and worst-case estimates require a larger successful sample.

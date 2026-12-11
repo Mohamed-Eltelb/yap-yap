@@ -43,6 +43,7 @@ interface GeminiServerMessage {
     inputTranscription?: { text?: unknown };
     interimInputTranscription?: unknown;
     generationComplete?: unknown;
+    interrupted?: unknown;
     turnComplete?: unknown;
   };
 }
@@ -307,8 +308,11 @@ export function startGeminiLive(
       return;
     }
 
-    if (payload.error !== undefined) {
-      fatalError = fatalError ?? new Error(geminiErrorMessage(payload.error));
+    if (payload.error !== undefined || payload.serverContent?.interrupted === true) {
+      // Resume can interrupt the previous turn. Use the full recording if any turn was interrupted.
+      fatalError ??= new Error(payload.error !== undefined
+        ? geminiErrorMessage(payload.error)
+        : 'Gemini live transcription was interrupted');
       socket.close();
       if (finishing) {
         settleReject(fatalError);
@@ -345,8 +349,8 @@ export function startGeminiLive(
       if (typeof text === 'string' && text.length > 0) {
         currentTurnText += text;
       }
-      // The transcription model can emit generationComplete without turnComplete.
-      // When both are sent, generationComplete precedes turnComplete for that turn.
+      // The transcription model can emit generationComplete without turnComplete. A
+      // trailing turnComplete has no turn ID, so counting it could finish the next turn early.
       if (serverContent.generationComplete === true) completesOnGeneration = true;
       const turnFinished = serverContent.generationComplete === true ||
         (!completesOnGeneration && serverContent.turnComplete === true);
@@ -442,7 +446,7 @@ export function startGeminiLive(
       if (aborted) return;
       aborted = true;
       bufferedChunks = [];
-      socket.close();
+      socket.close(true);
       if (finishing && !settled) {
         settleReject(new Error('Gemini live stream aborted'));
       }

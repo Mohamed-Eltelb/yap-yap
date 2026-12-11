@@ -299,6 +299,21 @@ describe('gemini live adapter', () => {
     expect(ws.closeCalls).toContainEqual({ code: 1000, reason: undefined });
   });
 
+  it('rejects an interrupted turn after an earlier turn completed', async () => {
+    const session = startGeminiLive(makeGemini(), {})!;
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    ws.message({ setupComplete: {} });
+    session.push(new Int16Array(976_000));
+    const finished = session.finish();
+
+    ws.message({ serverContent: { inputTranscription: { text: 'first turn' }, generationComplete: true } });
+    ws.message({ serverContent: { interrupted: true } });
+    ws.message({ serverContent: { turnComplete: true } });
+
+    await expect(finished).rejects.toThrow(/interrupted/i);
+  });
+
   it('rejects on close before setupComplete, on unfinished close, and on goAway before finish', async () => {
     const s1 = startGeminiLive(makeGemini(), {})!;
     const ws1 = FakeWebSocket.instances[0];

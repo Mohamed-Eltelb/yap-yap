@@ -343,7 +343,7 @@ export function startElevenLabsLive(
       if (aborted) return;
       aborted = true;
       bufferedChunks = [];
-      socket?.close();
+      socket?.close(true);
       if (finishing && !settled) {
         settleReject(new Error('ElevenLabs live stream aborted'));
       }

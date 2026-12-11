@@ -393,7 +393,7 @@ export function startOpenAiLive(
       if (aborted) return;
       aborted = true;
       bufferedChunks = [];
-      socket?.close();
+      socket?.close(true);
       if (finishing && !settled) {
         settleReject(new Error('OpenAI live stream aborted'));
       }
