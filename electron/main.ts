@@ -472,26 +472,19 @@ const hudPlacer = new HudPlacer();
 
 // Mapping the HUD can take keyboard focus on Wayland, even with showInactive().
 let readingWaylandTarget = 0;
-async function withWaylandTarget<T>(
-  read: () => Promise<T>, keepHidden?: (result: T) => boolean, preserveEditorFocusOnFailure = false,
-): Promise<T> {
+async function withWaylandTarget<T>(read: () => Promise<T>, keepHidden?: (result: T) => boolean): Promise<T> {
   if (!isWayland) return read();
   readingWaylandTarget++;
   const payloadBefore = hudPayload;
-  const visibleHud = hudWindow?.isVisible() ? hudWindow : undefined;
   let shouldKeepHidden = false;
   try {
-    if (visibleHud) {
-      visibleHud.hide();
+    if (hudWindow?.isVisible()) {
+      hudWindow.hide();
       // Give the compositor a moment to return window and text-input focus to the editor.
       await new Promise((resolve) => setTimeout(resolve, 60));
     }
     const result = await read();
     shouldKeepHidden = keepHidden?.(result) === true;
-    if (swayHud && preserveEditorFocusOnFailure && !shouldKeepHidden && visibleHud && hudPayload.show) {
-      // A compositor reload clears the session rule. Restore it before remapping the failed result.
-      await preventSwayHudActivation();
-    }
     return result;
   } finally {
     readingWaylandTarget--;
@@ -500,6 +493,27 @@ async function withWaylandTarget<T>(
     }
     updateHudWindow();
   }
+}
+
+let pendingSwayHudShow: BrowserWindow | undefined;
+
+function showHudInactive(window: BrowserWindow): void {
+  if (!swayHud) {
+    window.showInactive();
+    return;
+  }
+  if (pendingSwayHudShow === window) return;
+  pendingSwayHudShow = window;
+  // Sway clears the rule on config reload. Register it before each map.
+  void preventSwayHudActivation().then(() => {
+    if (pendingSwayHudShow !== window) return;
+    pendingSwayHudShow = undefined;
+    if (window !== hudWindow || window.isDestroyed() || window.isVisible() || !hudReady
+      || !hudPayload.show || readingWaylandTarget) return;
+    const state = hudPayload.state;
+    if (state?.transformName && state.status === 'processing') return;
+    window.showInactive();
+  });
 }
 
 function updateHudWindow(): void {
@@ -582,7 +596,7 @@ function updateHudWindow(): void {
     applyHudIgnoreMouse(hudWindow, true, true);
     hudWindow.webContents.send('hud:shown');
   }
-  if (!shapedUpdate && !hudWindow.isVisible()) hudWindow.showInactive();
+  if (!shapedUpdate && !hudWindow.isVisible()) showHudInactive(hudWindow);
   if (appearing && win32Available()) {
     // The idle pill can remain on screen without any more renderer updates.
     hudOrderTimer ??= setInterval(checkHudOrder, 1000);
@@ -1167,11 +1181,7 @@ app.whenReady().then(() => {
     loginItem: process.platform === 'darwin' ? app.getLoginItemSettings() : undefined,
   });
   createMainWindow({ startHidden });
-  if (swayHud) {
-    void preventSwayHudActivation().then(() => { if (!isQuitting && !hudWindow) createHudWindow(); });
-  } else {
-    createHudWindow();
-  }
+  createHudWindow();
   if (app.isPackaged) void updates.check(true);
 
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
@@ -1334,7 +1344,7 @@ app.whenReady().then(() => {
       const inserted = await withWaylandTarget(async () => {
         if (!mainWindow || isMainWindowFocused()) return false;
         return insertWaylandText(text);
-      }, (ok) => ok, true);
+      }, (ok) => ok);
       if (inserted && keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
       return inserted ? 'confirmed' : 'not-sent';
     }
