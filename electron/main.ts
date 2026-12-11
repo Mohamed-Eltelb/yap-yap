@@ -76,6 +76,7 @@ import {
 import { captureDictationContext, captureSelection, insertWaylandText, isWayland, linuxPasteTarget, linuxPrimaryStamp, readFocusedField, stopDictationContext, warmDictationContext, x11ActiveWindow, type SelectedText } from './dictationContext';
 import { plainTextFromClipboardSnapshot, writeLinuxClipboardText } from './linuxClipboard';
 import { writeX11Clipboard } from './linuxRichClipboard';
+import { preventSwayHudActivation, SWAY_HUD_TITLE } from './swayFocus';
 import { watchPasteCorrections } from './pasteCorrections';
 import { appExecutables, readOtherApps, type OtherAppData } from './otherApps';
 import { isAudioId, markSavedAudio } from './audioStore';
@@ -99,6 +100,7 @@ if (isWayland) {
 }
 
 const isDev = !app.isPackaged;
+const swayHud = isWayland && Boolean(process.env.SWAYSOCK);
 const iconsPath = path.join(__dirname, isDev ? '../public/icons' : '../dist/icons');
 const appIconPath = path.join(iconsPath, 'app.png');
 
@@ -280,6 +282,7 @@ function newHudWindow(): BrowserWindow {
     resizable: false,
     skipTaskbar: true,
     focusable: false,
+    ...(swayHud ? { title: SWAY_HUD_TITLE } : {}),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -291,6 +294,7 @@ function newHudWindow(): BrowserWindow {
   });
 
   const id = window.id;
+  if (swayHud) window.on('page-title-updated', (event) => event.preventDefault());
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // The window is larger than the HUD it draws; clicks on the transparent part
@@ -468,19 +472,26 @@ const hudPlacer = new HudPlacer();
 
 // Mapping the HUD can take keyboard focus on Wayland, even with showInactive().
 let readingWaylandTarget = 0;
-async function withWaylandTarget<T>(read: () => Promise<T>, keepHidden?: (result: T) => boolean): Promise<T> {
+async function withWaylandTarget<T>(
+  read: () => Promise<T>, keepHidden?: (result: T) => boolean, preserveEditorFocusOnFailure = false,
+): Promise<T> {
   if (!isWayland) return read();
   readingWaylandTarget++;
   const payloadBefore = hudPayload;
+  const visibleHud = hudWindow?.isVisible() ? hudWindow : undefined;
   let shouldKeepHidden = false;
   try {
-    if (hudWindow?.isVisible()) {
-      hudWindow.hide();
+    if (visibleHud) {
+      visibleHud.hide();
       // Give the compositor a moment to return window and text-input focus to the editor.
       await new Promise((resolve) => setTimeout(resolve, 60));
     }
     const result = await read();
     shouldKeepHidden = keepHidden?.(result) === true;
+    if (swayHud && preserveEditorFocusOnFailure && !shouldKeepHidden && visibleHud && hudPayload.show) {
+      // A compositor reload clears the session rule. Restore it before remapping the failed result.
+      await preventSwayHudActivation();
+    }
     return result;
   } finally {
     readingWaylandTarget--;
@@ -1156,7 +1167,11 @@ app.whenReady().then(() => {
     loginItem: process.platform === 'darwin' ? app.getLoginItemSettings() : undefined,
   });
   createMainWindow({ startHidden });
-  createHudWindow();
+  if (swayHud) {
+    void preventSwayHudActivation().then(() => { if (!isQuitting && !hudWindow) createHudWindow(); });
+  } else {
+    createHudWindow();
+  }
   if (app.isPackaged) void updates.check(true);
 
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
@@ -1319,7 +1334,7 @@ app.whenReady().then(() => {
       const inserted = await withWaylandTarget(async () => {
         if (!mainWindow || isMainWindowFocused()) return false;
         return insertWaylandText(text);
-      }, (ok) => ok);
+      }, (ok) => ok, true);
       if (inserted && keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
       return inserted ? 'confirmed' : 'not-sent';
     }
