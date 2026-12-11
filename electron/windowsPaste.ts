@@ -177,6 +177,7 @@ function startHelper(): ChildProcessWithoutNullStreams {
 
 /** Starts the helper ahead of time so the paste itself is not delayed. */
 export function prepareWindowsPaste(): void {
+  if (warm?.pid !== undefined && warm.exitCode === null && !warm.killed) return;
   warm?.kill();
   warm = startHelper();
 }

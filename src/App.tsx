@@ -465,6 +465,10 @@ export function App() {
     if (isHudRoute) return;
     const mirroredBySetup = setupOpen && setupTrying && SETUP_MIRRORED_STATUSES.has(effectiveHud.status);
     const visible = effectiveHud.status !== 'idle' && showFloatingHud && !mirroredBySetup;
+    if (visible && effectiveHud.status === 'result' && effectiveHud.mode !== 'ask'
+      && !effectiveHud.transformName && effectiveHud.resultText && effectiveHud.resultPaste !== 'pending') {
+      window.yapyap?.preparePaste?.();
+    }
     window.yapyap?.toggleHud?.(visible, {
       ...effectiveHud,
       targets: appState.settings.translationTargets,
@@ -637,7 +641,9 @@ export function App() {
       retryAudioRef.current = null;
       const autoPaste = mode !== 'ask' && allowAutoPaste && appState.settings.autoPaste;
       const keepOnClipboard = appState.settings.keepOnClipboard;
-      if (autoPaste) window.yapyap?.preparePaste?.();
+      if (autoPaste || (mode !== 'ask' && useFloatingHud && !setupTryingRef.current)) {
+        window.yapyap?.preparePaste?.();
+      }
       let sttProviderId = appState.settings.activeSttProvider;
       let sttProvider = appState.providers[sttProviderId];
       if (
@@ -1107,7 +1113,7 @@ export function App() {
         });
       }
     },
-    [appState.dictionary, appState.history, appState.providers, appState.settings, appState.snippets, learnedSources, showToast, stats.categoryBreakdown]
+    [appState.dictionary, appState.history, appState.providers, appState.settings, appState.snippets, learnedSources, showToast, stats.categoryBreakdown, useFloatingHud]
   );
 
   const retryAudioRef = useRef<Parameters<typeof processAudioPipeline> | null>(null);

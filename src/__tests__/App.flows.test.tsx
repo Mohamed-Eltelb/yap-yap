@@ -151,18 +151,38 @@ afterEach(() => {
 
 it('lets the floating dictation HUD retry a paste after delivery fails', async () => {
   seed({ settings: { keepOnClipboard: false } });
+  Object.assign(window.yapyap!, { isElectron: true });
   desktop.api.pasteText.mockResolvedValueOnce(false);
   await dictate();
   expect(lastHud()).toMatchObject({ status: 'result' });
+  expect(desktop.api.preparePaste).toHaveBeenCalledTimes(2);
 
   desktop.api.pasteHudText.mockResolvedValueOnce('not-sent');
   await act(async () => { desktop.action!({ type: 'paste-result' }); });
   expect(lastHud()).toMatchObject({ status: 'result', resultPaste: 'not-sent' });
+  expect(desktop.api.preparePaste).toHaveBeenCalledTimes(3);
 
   await act(async () => { desktop.action!({ type: 'paste-result' }); });
   expect(desktop.api.pasteHudText).toHaveBeenLastCalledWith('Hey Sam. See you soon.', false);
   expect(lastHud()).toMatchObject({ status: 'idle' });
   expect(lastHud()).not.toHaveProperty('resultText');
+});
+
+it('warms manual Windows paste while dictation is transcribing with auto-paste off', async () => {
+  seed({ settings: { autoPaste: false } });
+  Object.assign(window.yapyap!, { isElectron: true });
+  let finish!: (transcript: string) => void;
+  engine.transcribeAudio.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  render(<App />);
+  await waitFor(() => expect(desktop.trigger).toBeDefined());
+  await act(async () => { desktop.trigger!('dictate'); });
+  await act(async () => { desktop.action!({ type: 'stop' }); });
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(lastHud()).toMatchObject({ status: 'processing' });
+  expect(desktop.api.preparePaste).toHaveBeenCalledOnce();
+  expect(desktop.api.pasteText).not.toHaveBeenCalled();
+  await act(async () => { finish('hey sam see you soon'); });
+  expect(lastHud()).toMatchObject({ status: 'result' });
 });
 
 it('keeps unverified deliveries available without treating them as failed', async () => {

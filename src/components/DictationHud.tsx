@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type AnimationEvent } from 'react';
-import { Check, ChevronsUpDown, ClipboardPaste, Copy, Globe, Mic, Pause, Play, Sparkles, X } from 'lucide-react';
+import { Check, ChevronsUpDown, ClipboardPaste, Copy, Globe, LoaderCircle, Mic, Pause, Play, Sparkles, X } from 'lucide-react';
 import type { AppearanceMode, DictationMode } from '../types/app';
 import { hudUpdateKey, type HudUpdateBanner } from '../services/hudUpdate';
 import { AnswerMarkdown } from './AnswerMarkdown';
@@ -45,7 +45,6 @@ export interface HudState {
 
 const modeLabels: Record<DictationMode, string> = { dictate: 'Dictate', translate: 'Translate', ask: 'Ask anything' };
 const resultPasteMessages = {
-  pending: 'Pasting…',
   'not-sent': 'Couldn’t send the paste. Click a text field and try again.',
   unverified: 'Paste sent. Check the text field before pasting again.',
 };
@@ -223,6 +222,7 @@ export function DictationHud({
   onUpdateHide,
   targetsOpen = false,
 }: Props) {
+  const resultPasting = hud.resultPaste === 'pending';
   const [hoveredTargets, setShowTargets] = useState(false);
   const showTargets = hoveredTargets || targetsOpen;
   useEffect(() => {
@@ -529,9 +529,11 @@ export function DictationHud({
                 <CopyButton label="Copy result" showText={Boolean(hud.transformName)} onCopy={() => onCopyResult(resultText)} />
                 {onPasteResult && !hud.transformName && (
                   <button type="button" className="yy-hud-icon" aria-label="Paste to cursor" title="Paste to cursor"
-                    disabled={hud.resultPaste === 'pending'} onMouseDown={(event) => event.preventDefault()}
+                    aria-busy={resultPasting} disabled={resultPasting} onMouseDown={(event) => event.preventDefault()}
                     onClick={onPasteResult}>
-                    <ClipboardPaste size={15} aria-hidden="true" />
+                    {resultPasting
+                      ? <LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden="true" />
+                      : <ClipboardPaste size={15} aria-hidden="true" />}
                   </button>
                 )}
               </>
@@ -539,7 +541,7 @@ export function DictationHud({
             <button type="button" className="yy-hud-icon" aria-label="Dismiss" onClick={onDismissResult}><X size={16} /></button>
           </header>
           <p dir="auto" role={hud.status === 'error' ? 'alert' : undefined}>{hud.status === 'error' ? hud.errorText : resultText}</p>
-          {hud.status === 'result' && hud.resultPaste && (
+          {hud.status === 'result' && hud.resultPaste && hud.resultPaste !== 'pending' && (
             <div role="status" className="yy-hud-result-status">{resultPasteMessages[hud.resultPaste]}</div>
           )}
           {hud.transformMessage && <div role="status" className="yy-hud-transform-status">{hud.transformMessage}</div>}

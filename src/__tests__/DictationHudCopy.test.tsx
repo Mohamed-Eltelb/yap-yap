@@ -68,14 +68,24 @@ it('offers Paste to cursor beside Copy on a dictation result', () => {
   expect(onPasteResult).toHaveBeenCalledOnce();
 });
 
+it('replaces the paste icon with a spinner while keeping the result height stable', () => {
+  const { getByRole, queryByRole, onPasteResult } = renderResult({ resultPaste: 'pending' });
+  const button = getByRole('button', { name: 'Paste to cursor', busy: true });
+  expect(button.hasAttribute('disabled')).toBe(true);
+  expect(button.querySelector('.lucide-loader-circle')).not.toBeNull();
+  expect(button.querySelector('.lucide-clipboard-paste')).toBeNull();
+  expect(queryByRole('status')).toBeNull();
+  fireEvent.click(button);
+  expect(onPasteResult).not.toHaveBeenCalled();
+});
+
 it.each([
-  ['pending', 'Pasting…'],
   ['not-sent', 'Couldn’t send the paste. Click a text field and try again.'],
   ['unverified', 'Paste sent. Check the text field before pasting again.'],
 ] as const)('shows the %s paste status', (resultPaste, message) => {
   const { getByRole } = renderResult({ resultPaste });
   expect(getByRole('status').textContent).toBe(message);
-  expect((getByRole('button', { name: 'Paste to cursor' }) as HTMLButtonElement).disabled).toBe(resultPaste === 'pending');
+  expect(getByRole('button', { name: 'Paste to cursor' }).hasAttribute('disabled')).toBe(false);
 });
 
 it('keeps a copy-only Transform result copy-only', () => {

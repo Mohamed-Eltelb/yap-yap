@@ -55,6 +55,7 @@ describe('pasteIntoWindowsField lifecycle', () => {
   it('reuses a warmed helper, sends paste on stdout signal, and resolves true on exit 0', async () => {
     const mod = await import('../../electron/windowsPaste');
     mod.prepareWindowsPaste();
+    mod.prepareWindowsPaste();
     expect(children).toHaveLength(1);
 
     const sendPaste = vi.fn();
