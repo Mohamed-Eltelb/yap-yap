@@ -3,6 +3,55 @@ import { transcribeAudio, type TranscribeOptions } from '../providers/engine';
 import type { LiveTranscription } from './types';
 
 export const LIVE_FINISH_TIMEOUT_MS = 4000;
+const LIVE_COMPARE_STORAGE_KEY = 'yapyap.liveCompare';
+
+function isLiveCompareEnabled(): boolean {
+  if (!import.meta.env.DEV) {
+    return false;
+  }
+  try {
+    return (
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem(LIVE_COMPARE_STORAGE_KEY) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function runCompareUpload(
+  blob: Blob,
+  provider: ProviderConfig,
+  options: TranscribeOptions,
+  liveText: string,
+  liveMs: number,
+): void {
+  const uploadStart = Date.now();
+  const logFailure = (err: unknown) => {
+    console.warn('[live] compare upload failed', {
+      providerId: provider.id,
+      model: provider.sttModel,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  };
+
+  try {
+    transcribeAudio(blob, provider, options)
+      .then((uploaded) => {
+        console.info('[live] compare', {
+          providerId: provider.id,
+          model: provider.sttModel,
+          liveMs,
+          uploadMs: Date.now() - uploadStart,
+          liveText,
+          uploadText: uploaded.trim(),
+        });
+      })
+      .catch(logFailure);
+  } catch (err) {
+    logFailure(err);
+  }
+}
 
 function finishWithTimeout(live: LiveTranscription, timeoutMs: number): Promise<string> {
   return new Promise<string>((resolve, reject) => {
@@ -39,11 +88,15 @@ export async function transcribeRecording(
   provider: ProviderConfig,
   options: TranscribeOptions = {},
 ): Promise<{ text: string; live: boolean }> {
+  const start = Date.now();
   if (live) {
     if (live.providerId === provider.id) {
       try {
         const text = (await finishWithTimeout(live, LIVE_FINISH_TIMEOUT_MS)).trim();
         if (text) {
+          if (isLiveCompareEnabled()) {
+            runCompareUpload(blob, provider, options, text, Date.now() - start);
+          }
           return { text, live: true };
         }
       } catch {

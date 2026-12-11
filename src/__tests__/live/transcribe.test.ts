@@ -47,6 +47,8 @@ describe('transcribeRecording', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('uses live text when it arrives', async () => {
@@ -109,5 +111,72 @@ describe('transcribeRecording', () => {
 
     expect(result).toEqual({ text: 'uploaded', live: false });
     expect(mockedTranscribeAudio).toHaveBeenCalledWith(blob, provider, options);
+  });
+
+  it('compare mode also uploads and logs both', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: vi.fn((key: string) => (key === 'yapyap.liveCompare' ? '1' : null)),
+    });
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    let resolveUpload!: (value: string) => void;
+    mockedTranscribeAudio.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveUpload = resolve;
+        }),
+    );
+
+    const provider = makeProvider('deepgram');
+    const live = fakeLive(Promise.resolve('  hello  '));
+
+    const result = await transcribeRecording(live, blob, provider, options);
+
+    expect(result).toEqual({ text: 'hello', live: true });
+    expect(mockedTranscribeAudio).toHaveBeenCalledTimes(1);
+    expect(mockedTranscribeAudio).toHaveBeenCalledWith(blob, provider, options);
+    expect(infoSpy).not.toHaveBeenCalled();
+
+    resolveUpload('  uploaded text  ');
+    await vi.waitFor(() => {
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+    });
+
+    expect(infoSpy).toHaveBeenCalledWith(
+      '[live] compare',
+      expect.objectContaining({
+        providerId: 'deepgram',
+        model: 'nova-3',
+        liveText: 'hello',
+        uploadText: 'uploaded text',
+        liveMs: expect.any(Number),
+        uploadMs: expect.any(Number),
+      }),
+    );
+  });
+
+  it('compare mode warns without failing if background upload rejects', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: vi.fn((key: string) => (key === 'yapyap.liveCompare' ? '1' : null)),
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedTranscribeAudio.mockRejectedValue(new Error('network down'));
+
+    const provider = makeProvider('deepgram');
+    const live = fakeLive(Promise.resolve('hello'));
+
+    const result = await transcribeRecording(live, blob, provider, options);
+
+    expect(result).toEqual({ text: 'hello', live: true });
+    await vi.waitFor(() => {
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[live] compare upload failed',
+        expect.objectContaining({
+          providerId: 'deepgram',
+          model: 'nova-3',
+          error: 'network down',
+        }),
+      );
+    });
   });
 });
