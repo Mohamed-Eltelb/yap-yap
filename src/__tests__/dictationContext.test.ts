@@ -48,7 +48,11 @@ function setPlatform(value: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', { value, configurable: true });
 }
 
-it('checks the X11 paste target using the captured window ID', async () => {
+it.each([
+  [{ editable: true }, 'field'],
+  [{ editable: false }, 'blocked'],
+  [{}, 'unconfirmed'],
+] as const)('classifies the captured GTK window with probe result %j as %s', async (probe, expected) => {
   vi.resetModules();
   vi.stubEnv('XDG_SESSION_TYPE', 'x11');
   vi.stubEnv('WAYLAND_DISPLAY', '');
@@ -59,13 +63,13 @@ it('checks the X11 paste target using the captured window ID', async () => {
       commands.push([file, ...args]);
       if (args[0] === 'getactivewindow') callback(null, '42\n');
       else if (file === 'xdotool') callback(null, '1234\n');
-      else if (file === 'ps') callback(null, 'chrome\n');
-      else callback(null, '{"editable":true}');
+      else if (file === 'ps') callback(null, 'gtk-target\n');
+      else callback(null, JSON.stringify(probe));
     });
     const { x11ActiveWindow, linuxPasteTarget } = await import('../../electron/dictationContext');
     const window = await x11ActiveWindow();
     expect(window).toBe('42');
-    await expect(linuxPasteTarget(window)).resolves.toBe('field');
+    await expect(linuxPasteTarget(window)).resolves.toBe(expected);
     expect(commands.slice(0, 2)).toEqual([
       ['xdotool', 'getactivewindow'],
       ['xdotool', 'getwindowpid', '42'],

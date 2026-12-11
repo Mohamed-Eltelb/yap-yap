@@ -205,12 +205,18 @@ function createMainWindow(options: { startHidden?: boolean } = {}): void {
     return { action: 'deny' };
   });
 
-  // The page paints its themed splash first, so the window never shows blank.
-  // On OS login launches, keep it tucked in the tray (falling back to showing if tray failed).
-  mainWindow.once('ready-to-show', () => {
+  const startupWindow = mainWindow;
+  let awaitingInitialShow = true;
+  startupWindow.once('show', () => { awaitingInitialShow = false; });
+  const revealOnStartup = () => {
+    if (!awaitingInitialShow || mainWindow !== startupWindow) return;
+    awaitingInitialShow = false;
     if (options.startHidden && tray) return;
     showMainWindow();
-  });
+  };
+  startupWindow.once('ready-to-show', revealOnStartup);
+  // Wayland may load the page without painting the hidden toplevel.
+  if (isWayland) startupWindow.webContents.once('did-finish-load', revealOnStartup);
 
   if (isDev) {
     void mainWindow.loadURL('http://localhost:5173');

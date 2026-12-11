@@ -375,8 +375,8 @@ export async function insertWaylandText(text: string, selection?: SelectedText):
 const linuxBrowser = /^(chromium|chromium-browse|chrome|google-chrome|firefox|firefox-bin|firefox-esr|brave|msedge|vivaldi|opera)$/i;
 
 // Paste is still sent when it can't be confirmed, but the result card stays available
-// because a keypress alone does not prove the text arrived. That covers browsers that
-// expose no accessibility tree, and Wayland windows, which X11 tools cannot see.
+// because a keypress alone does not prove the text arrived. An explicit HUD paste
+// always supplies an X11 window and needs this fallback for any app without a verdict.
 export async function linuxPasteTarget(x11Window?: string): Promise<'field' | 'blocked' | 'unconfirmed' | undefined> {
   const pid = await linuxForegroundPid(x11Window);
   if (!pid) return 'unconfirmed';
@@ -386,7 +386,7 @@ export async function linuxPasteTarget(x11Window?: string): Promise<'field' | 'b
   ]);
   if (probe.editable === true) return 'field';
   if (probe.editable === false) return 'blocked';
-  if (linuxBrowser.test(processName)) return 'unconfirmed';
+  if (x11Window || linuxBrowser.test(processName)) return 'unconfirmed';
 }
 
 export async function readFocusedField(): Promise<FocusedField | undefined> {
