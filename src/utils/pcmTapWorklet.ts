@@ -12,7 +12,9 @@ class YapYapPcmTapProcessor extends AudioWorkletProcessor {
     this._buffer = new Float32Array(this._targetSamples);
     this._offset = 0;
     this.port.onmessage = (event) => {
-      if (event.data === 'flush') {
+      if (event.data === 'reset') {
+        this._offset = 0;
+      } else if (event.data === 'flush') {
         const samples = this._buffer.slice(0, this._offset);
         this._offset = 0;
         this.port.postMessage({ samples, final: true }, [samples.buffer]);

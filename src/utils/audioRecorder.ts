@@ -1,4 +1,4 @@
-import { createPcmResampler, type PcmResampler } from '../services/live/pcm';
+import { createPcmResampler } from '../services/live/pcm';
 import { pcmTapWorkletSource } from './pcmTapWorklet';
 import { createRecordingClock } from './recordingClock';
 
@@ -203,7 +203,7 @@ export async function startMicrophoneTest(
 }
 
 interface PcmTapHandle {
-  resampler: PcmResampler;
+  reset: () => void;
   flush: () => Promise<void>;
   close: () => void;
 }
@@ -214,6 +214,31 @@ async function attachPcmTap(
   isPaused: () => boolean,
   isStopped: () => boolean,
 ): Promise<PcmTapHandle | undefined> {
+  let node: AudioWorkletNode | undefined;
+  let sink: GainNode | undefined;
+  const disconnectTap = () => {
+    if (node) {
+      node.port.onmessage = null;
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        node.port.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (sink) {
+      try {
+        sink.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   try {
     const workletUrl = URL.createObjectURL(new Blob([pcmTapWorkletSource], { type: 'text/javascript' }));
     try {
@@ -221,9 +246,12 @@ async function attachPcmTap(
     } finally {
       URL.revokeObjectURL(workletUrl);
     }
-    const node = new AudioWorkletNode(mic.audioCtx, 'yapyap-pcm-tap');
-    node.channelCount = 1;
-    node.channelCountMode = 'explicit';
+    node = new AudioWorkletNode(mic.audioCtx, 'yapyap-pcm-tap', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      channelCount: 1,
+      channelCountMode: 'explicit',
+    });
     const resampler = createPcmResampler(mic.audioCtx.sampleRate, pcmConfig.sampleRate);
 
     let resolveFlush: (() => void) | undefined;
@@ -250,10 +278,24 @@ async function attachPcmTap(
       if (final) finishFlush();
     };
 
+    // Route through a muted GainNode to destination so Chromium's pull-based audio graph
+    // never prunes the worklet node as an unconnected leaf.
+    sink = mic.audioCtx.createGain();
+    sink.gain.value = 0;
     mic.tapNode.connect(node);
+    node.connect(sink);
+    sink.connect(mic.audioCtx.destination);
 
+    const activeNode = node;
     return {
-      resampler,
+      reset: () => {
+        resampler.reset();
+        try {
+          activeNode.port.postMessage('reset');
+        } catch {
+          // ignore
+        }
+      },
       flush: () =>
         new Promise<void>((resolve) => {
           if (isStopped()) {
@@ -263,27 +305,18 @@ async function attachPcmTap(
           resolveFlush = resolve;
           flushTimer = setTimeout(finishFlush, 150);
           try {
-            node.port.postMessage('flush');
+            activeNode.port.postMessage('flush');
           } catch {
             finishFlush();
           }
         }),
       close: () => {
         finishFlush();
-        node.port.onmessage = null;
-        try {
-          node.disconnect();
-        } catch {
-          // ignore
-        }
-        try {
-          node.port.close();
-        } catch {
-          // ignore
-        }
+        disconnectTap();
       },
     };
   } catch (err) {
+    disconnectTap();
     pcmConfig.onError?.(err);
     return undefined;
   }
@@ -394,7 +427,7 @@ export async function startAudioRecording(
       },
       resume: () => {
         if (stopped || !clock.paused || recorder.state !== 'paused') return;
-        pcmTap?.resampler.reset();
+        pcmTap?.reset();
         recorder.resume();
         clock.resume();
       },

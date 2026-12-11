@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startAudioRecording } from '../utils/audioRecorder';
+import { pcmTapWorkletSource } from '../utils/pcmTapWorklet';
 
 interface MockWorkletMessageEvent {
   data: { samples: Float32Array; final?: boolean };
@@ -25,12 +26,12 @@ class FakeMessagePort {
 }
 
 class FakeAudioWorkletNode {
-  channelCount = 2;
-  channelCountMode = 'max';
+  options: AudioWorkletNodeOptions | undefined;
   port = new FakeMessagePort();
   connect = vi.fn();
   disconnect = vi.fn();
-  constructor(_ctx: AudioContext, _name: string) {
+  constructor(_ctx: AudioContext, _name: string, options?: AudioWorkletNodeOptions) {
+    this.options = options;
     lastWorkletNode = this;
   }
 }
@@ -74,8 +75,16 @@ class FakeMediaRecorder {
   }
 }
 
+interface FakeGainNode {
+  gain: { value: number };
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
 let lastRecorder: FakeMediaRecorder | undefined;
 let lastWorkletNode: FakeAudioWorkletNode | undefined;
+let lastGainNode: FakeGainNode | undefined;
+let fakeDestination: object;
 let addModuleMock: ReturnType<typeof vi.fn>;
 let trackStopMock: ReturnType<typeof vi.fn>;
 let audioCtxCloseMock: ReturnType<typeof vi.fn>;
@@ -84,6 +93,8 @@ let sourceConnectMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   lastRecorder = undefined;
   lastWorkletNode = undefined;
+  lastGainNode = undefined;
+  fakeDestination = {};
   addModuleMock = vi.fn().mockResolvedValue(undefined);
   trackStopMock = vi.fn();
   audioCtxCloseMock = vi.fn().mockResolvedValue(undefined);
@@ -111,9 +122,18 @@ beforeEach(() => {
 
   class FakeAudioContext {
     sampleRate = 48000;
+    destination = fakeDestination;
     audioWorklet = { addModule: addModuleMock };
     createMediaStreamSource = vi.fn(() => ({ connect: sourceConnectMock }));
     createAnalyser = vi.fn(() => fakeAnalyser);
+    createGain = vi.fn(() => {
+      lastGainNode = {
+        gain: { value: 1 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      return lastGainNode;
+    });
     close = audioCtxCloseMock;
   }
 
@@ -245,6 +265,7 @@ describe('startAudioRecording taps', () => {
     expect(frames.length).toBe(1);
 
     session.resume();
+    expect(lastWorkletNode!.port.postMessage).toHaveBeenCalledWith('reset');
     // After reset, the first output sample of the resumed chunk must come purely from -1.0,
     // not interpolated against the pre-pause +1.0 sample.
     lastWorkletNode!.port.emit(new Float32Array(480).fill(-1.0));
@@ -253,6 +274,32 @@ describe('startAudioRecording taps', () => {
 
     lastWorkletNode!.port.flushSamples = new Float32Array(0);
     await session.stop();
+  });
+
+  it('routes the PCM worklet through a muted GainNode to destination and cleans it up', async () => {
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: {
+        pcm: {
+          sampleRate: 16000,
+          onFrame: () => {},
+        },
+      },
+    });
+
+    expect(lastWorkletNode!.options).toEqual({
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      channelCount: 1,
+      channelCountMode: 'explicit',
+    });
+    expect(lastGainNode).toBeDefined();
+    expect(lastGainNode!.gain.value).toBe(0);
+    expect(lastWorkletNode!.connect).toHaveBeenCalledWith(lastGainNode);
+    expect(lastGainNode!.connect).toHaveBeenCalledWith(fakeDestination);
+
+    await session.stop();
+    expect(lastWorkletNode!.disconnect).toHaveBeenCalled();
+    expect(lastGainNode!.disconnect).toHaveBeenCalled();
   });
 
   it('adds no worklet without a pcm tap', async () => {
@@ -296,8 +343,53 @@ describe('startAudioRecording taps', () => {
     session.cancel();
 
     expect(lastWorkletNode!.disconnect).toHaveBeenCalled();
+    expect(lastGainNode!.disconnect).toHaveBeenCalled();
     expect(lastWorkletNode!.port.close).toHaveBeenCalled();
     expect(trackStopMock).toHaveBeenCalled();
     expect(audioCtxCloseMock).toHaveBeenCalled();
+  });
+});
+
+describe('pcmTapWorkletSource', () => {
+  it('clears buffered samples on reset so pre-reset audio is discarded', () => {
+    let RegisteredProcessor:
+      | (new () => {
+          port: { onmessage: ((e: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn> };
+          process: (inputs: Float32Array[][]) => boolean;
+        })
+      | undefined;
+
+    class BaseProcessor {
+      port = {
+        onmessage: null as ((e: { data: unknown }) => void) | null,
+        postMessage: vi.fn(),
+      };
+    }
+
+    const factory = new Function(
+      'AudioWorkletProcessor',
+      'registerProcessor',
+      'sampleRate',
+      pcmTapWorkletSource,
+    );
+    factory(
+      BaseProcessor,
+      (_name: string, ctor: typeof RegisteredProcessor) => {
+        RegisteredProcessor = ctor;
+      },
+      48000,
+    );
+
+    const processor = new RegisteredProcessor!();
+    processor.process([[new Float32Array(256).fill(0.5)]]);
+    processor.port.onmessage?.({ data: 'reset' });
+    processor.process([[new Float32Array(128).fill(-0.25)]]);
+    processor.port.onmessage?.({ data: 'flush' });
+
+    expect(processor.port.postMessage).toHaveBeenCalledTimes(1);
+    const [payload] = processor.port.postMessage.mock.calls[0] as [{ samples: Float32Array; final: boolean }];
+    expect(payload.final).toBe(true);
+    expect(payload.samples.length).toBe(128);
+    expect(payload.samples[0]).toBe(-0.25);
   });
 });
