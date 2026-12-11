@@ -175,6 +175,46 @@ export async function requestElevenLabsRealtimeToken(baseUrl: string, apiKey: st
   return token;
 }
 
+/** Requests an ephemeral OpenAI Realtime client secret for browser fallback transcription sessions. */
+export async function requestOpenAiRealtimeClientSecret(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+): Promise<string> {
+  const res = await performRequest(`${baseUrl}/realtime/client_secrets`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      session: {
+        type: 'transcription',
+        audio: {
+          input: {
+            transcription: { model },
+          },
+        },
+      },
+    }),
+    timeoutMs: providerCheckTimeout,
+  });
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(res.text, res.status));
+  }
+  const json = JSON.parse(res.text) as { value?: unknown; client_secret?: { value?: unknown } };
+  const raw = typeof json.value === 'string'
+    ? json.value
+    : typeof json.client_secret?.value === 'string'
+      ? json.client_secret.value
+      : '';
+  const secret = raw.trim();
+  if (!secret) {
+    throw new Error('OpenAI realtime client secret response did not contain a value');
+  }
+  return secret;
+}
+
 /**
  * A POST whose reply is streamed: `onChunk` gets each piece as it arrives, and the promise
  * resolves with the whole reply. A reply that is not streamed still arrives, in one piece.
@@ -498,8 +538,11 @@ export async function transcribeAudio(
 
   if (provider.id === 'openai' || provider.id === 'groq' || provider.id === 'custom') {
     const base = cleanBaseUrl(provider.baseUrl, meta.defaultBaseUrl ?? 'https://api.openai.com/v1');
+    const configuredModel = provider.sttModel || meta.sttModels[0]?.id || 'gpt-transcribe';
     const fields: Record<string, string> = {
-      model: provider.sttModel || meta.sttModels[0]?.id || 'gpt-transcribe',
+      model: provider.id === 'openai' && configuredModel === 'gpt-live-transcribe'
+        ? 'gpt-transcribe'
+        : configuredModel,
     };
     // Whisper reads the prompt as text that came before the audio, not as instructions,
     // and tends to answer in the prompt's language: an English prompt makes it translate

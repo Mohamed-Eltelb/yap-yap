@@ -12,7 +12,7 @@ describe('live transcription registry', () => {
     vi.unstubAllGlobals();
   });
 
-  it('reports supportsLiveTranscription for deepgram and elevenlabs rules and false for unsupported providers', () => {
+  it('reports supportsLiveTranscription for deepgram, elevenlabs, and openai rules and false for unsupported providers', () => {
     const providers = createDefaultProviders();
     for (const provider of Object.values(providers)) {
       provider.apiKey = 'test-key';
@@ -28,21 +28,28 @@ describe('live transcription registry', () => {
     expect(supportsLiveTranscription({ ...providers.elevenlabs, sttModel: 'scribe_v2' })).toBe(true);
     expect(supportsLiveTranscription({ ...providers.elevenlabs, sttModel: 'scribe_v2_medical' })).toBe(false);
 
+    expect(supportsLiveTranscription(providers.openai)).toBe(true);
+    expect(supportsLiveTranscription({ ...providers.openai, sttModel: 'gpt-live-transcribe' })).toBe(true);
+    expect(supportsLiveTranscription({ ...providers.openai, sttModel: 'gpt-4o-transcribe' })).toBe(true);
+    expect(supportsLiveTranscription({ ...providers.openai, sttModel: 'gpt-4o-mini-transcribe' })).toBe(true);
+    expect(supportsLiveTranscription({ ...providers.openai, sttModel: 'whisper-1' })).toBe(true);
+    expect(supportsLiveTranscription({ ...providers.openai, sttModel: 'whisper-large-v3' })).toBe(false);
+
     expect(supportsLiveTranscription(providers.groq)).toBe(false);
     expect(supportsLiveTranscription(providers.custom)).toBe(false);
-    expect(supportsLiveTranscription(providers.openai)).toBe(false);
+    expect(supportsLiveTranscription({ ...providers.custom, sttModel: 'gpt-transcribe' })).toBe(false);
     expect(supportsLiveTranscription(providers.gemini)).toBe(false);
     expect(supportsLiveTranscription(providers.anthropic)).toBe(false);
   });
 
-  it('starts deepgram and elevenlabs when configured and returns undefined for unsupported providers or missing keys', () => {
+  it('starts deepgram, elevenlabs, and openai when configured and returns undefined for unsupported providers or missing keys', () => {
     vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: async () => JSON.stringify({ token: 'sutkn_registry' }),
+        text: async () => JSON.stringify({ token: 'sutkn_registry', value: 'ek_registry' }),
       }),
     );
     const providers = createDefaultProviders();
@@ -55,10 +62,13 @@ describe('live transcription registry', () => {
     expect(
       startLiveTranscription({ ...providers.elevenlabs, apiKey: 'sk_test', sttModel: 'scribe_v2_medical' }, {}),
     ).toBeUndefined();
+    expect(
+      startLiveTranscription({ ...providers.openai, apiKey: 'sk-test', sttModel: 'whisper-large-v3' }, {}),
+    ).toBeUndefined();
 
     for (const provider of Object.values(providers)) {
       expect(startLiveTranscription({ ...provider, apiKey: '   ' }, {})).toBeUndefined();
-      if (provider.id !== 'deepgram' && provider.id !== 'elevenlabs') {
+      if (provider.id !== 'deepgram' && provider.id !== 'elevenlabs' && provider.id !== 'openai') {
         expect(startLiveTranscription({ ...provider, apiKey: 'test-key' }, {})).toBeUndefined();
       }
     }
@@ -74,5 +84,11 @@ describe('live transcription registry', () => {
     expect(elSession?.providerId).toBe('elevenlabs');
     expect(elSession?.input).toEqual({ kind: 'pcm16', sampleRate: 16000 });
     elSession?.abort();
+
+    const oaiSession = startLiveTranscription({ ...providers.openai, apiKey: 'sk-test' }, {});
+    expect(oaiSession).toBeDefined();
+    expect(oaiSession?.providerId).toBe('openai');
+    expect(oaiSession?.input).toEqual({ kind: 'pcm16', sampleRate: 24000 });
+    oaiSession?.abort();
   });
 });
