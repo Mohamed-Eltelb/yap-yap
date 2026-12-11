@@ -40,6 +40,7 @@ export function openQueuedSocket(
   let recvChain = Promise.resolve();
 
   let transport: TransportHandle;
+  let cleanupUnload: (() => void) | undefined;
 
   const deliverMessage = (data: string) => {
     for (const cb of [...listeners]) {
@@ -86,6 +87,8 @@ export function openQueuedSocket(
     transportClosed = true;
     opened = false;
     opQueue.length = 0;
+    cleanupUnload?.();
+    cleanupUnload = undefined;
     resolveClosed({ code, opened: everOpened });
   };
 
@@ -169,6 +172,28 @@ export function openQueuedSocket(
     });
   }
 
+  const closeSocket = () => {
+    if (closeRequested) return;
+    closeRequested = true;
+    if (transportClosed) return;
+    if (!opened || opQueue.length === 0) {
+      opQueue.length = 0;
+      transport.close(1000);
+      return;
+    }
+    opQueue.push({ kind: 'close' });
+  };
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    const onBeforeUnload = () => closeSocket();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    cleanupUnload = () => {
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('beforeunload', onBeforeUnload);
+      }
+    };
+  }
+
   return {
     send(data) {
       if (closeRequested || transportClosed) return;
@@ -211,16 +236,6 @@ export function openQueuedSocket(
 
     closed,
 
-    close() {
-      if (closeRequested) return;
-      closeRequested = true;
-      if (transportClosed) return;
-      if (!opened || opQueue.length === 0) {
-        opQueue.length = 0;
-        transport.close(1000);
-        return;
-      }
-      opQueue.push({ kind: 'close' });
-    },
+    close: closeSocket,
   };
 }

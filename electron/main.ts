@@ -1724,10 +1724,26 @@ function getLiveSocketManager(sender: Electron.WebContents) {
     if (!sender.isDestroyed()) sender.send('api:ws-event', id, event);
   });
   liveSocketsBySender.set(senderId, manager);
-  sender.once('destroyed', () => {
-    liveSocketsBySender.delete(senderId);
+
+  let cleaned = false;
+  const onDidStartNavigation = (event: Electron.Event & { isMainFrame: boolean; isSameDocument: boolean }) => {
+    if (event.isMainFrame && !event.isSameDocument) cleanupSender();
+  };
+  const cleanupSender = () => {
+    if (cleaned) return;
+    cleaned = true;
+    sender.removeListener('did-start-navigation', onDidStartNavigation);
+    sender.removeListener('render-process-gone', cleanupSender);
+    sender.removeListener('destroyed', cleanupSender);
+    if (liveSocketsBySender.get(senderId) === manager) {
+      liveSocketsBySender.delete(senderId);
+    }
     manager.closeAll();
-  });
+  };
+
+  sender.on('did-start-navigation', onDidStartNavigation);
+  sender.on('render-process-gone', cleanupSender);
+  sender.once('destroyed', cleanupSender);
   return manager;
 }
 

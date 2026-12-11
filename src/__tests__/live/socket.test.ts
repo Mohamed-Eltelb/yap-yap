@@ -149,4 +149,25 @@ describe('openQueuedSocket', () => {
     expect(ws.closeCalls).toHaveLength(1);
     await expect(socket.closed).resolves.toEqual({ code: 1000, opened: true });
   });
+
+  it('closes an open socket on window beforeunload and removes the listener once closed', async () => {
+    const winTarget = new EventTarget();
+    const addSpy = vi.spyOn(winTarget, 'addEventListener');
+    const removeSpy = vi.spyOn(winTarget, 'removeEventListener');
+    vi.stubGlobal('window', winTarget);
+    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
+
+    const socket = openQueuedSocket('wss://example.com/ws');
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+
+    expect(addSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function));
+    const registeredListener = addSpy.mock.calls.find(([type]) => type === 'beforeunload')?.[1];
+
+    winTarget.dispatchEvent(new Event('beforeunload'));
+    expect(ws.closeCalls).toHaveLength(1);
+
+    await expect(socket.closed).resolves.toEqual({ code: 1000, opened: true });
+    expect(removeSpy).toHaveBeenCalledWith('beforeunload', registeredListener);
+  });
 });
