@@ -24,6 +24,11 @@ vi.mock('../services/storage', async (importActual) => {
   };
 });
 
+const liveService = vi.hoisted(() => ({
+  startLiveTranscription: vi.fn(),
+}));
+vi.mock('../services/live', async (importActual) => ({ ...await importActual<object>(), ...liveService }));
+
 vi.mock('../utils/audioRecorder', async (importActual) => ({
   ...await importActual<object>(),
   startAudioRecording: vi.fn(async () => ({
@@ -140,6 +145,8 @@ beforeEach(() => {
   engine.transcribeAudio.mockResolvedValue('hey sam see you soon');
   engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Hey Sam. See you soon.' });
   engine.detectWritingStyle.mockResolvedValue(sample('Email', { phrasing: 'Capitalized, periods' }));
+  liveService.startLiveTranscription.mockReset();
+  liveService.startLiveTranscription.mockReturnValue(undefined);
 });
 
 afterEach(() => {
@@ -725,6 +732,121 @@ describe('Dictation flow', () => {
     await dictate();
 
     expect(desktop.api.pasteText).toHaveBeenCalledWith('Polishing', false);
+  });
+});
+
+describe('Live transcription flow', () => {
+  function makeLive(overrides: Partial<import('../services/live').LiveTranscription> = {}) {
+    return {
+      providerId: 'groq' as const,
+      input: { kind: 'container' as const },
+      push: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      finish: vi.fn(async () => 'live words'),
+      abort: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  it('streams when the setting is on', async () => {
+    seed({ settings: { liveTranscription: true, smartCleanup: false } });
+    const live = makeLive();
+    liveService.startLiveTranscription.mockReturnValueOnce(live);
+    await dictate();
+
+    const options = vi.mocked(startAudioRecording).mock.calls[0][2] as { taps?: { onChunk?: (c: Blob) => void } };
+    expect(options?.taps?.onChunk).toEqual(expect.any(Function));
+    const chunk = new Blob(['chunk']);
+    options.taps!.onChunk!(chunk);
+    expect(live.push).toHaveBeenCalledWith(chunk);
+    expect(desktop.api.pasteText).toHaveBeenCalledWith('live words', false);
+    expect(engine.transcribeAudio).not.toHaveBeenCalled();
+  });
+
+  it('does not stream when the setting is off', async () => {
+    seed({ settings: { liveTranscription: false } });
+    await dictate();
+
+    expect(liveService.startLiveTranscription).not.toHaveBeenCalled();
+    expect(vi.mocked(startAudioRecording).mock.calls[0][2]).toEqual({ strongNoiseReduction: false });
+  });
+
+  it('uploads when live fails', async () => {
+    seed({ settings: { liveTranscription: true } });
+    const live = makeLive({ finish: vi.fn(async () => { throw new Error('socket dropped'); }) });
+    liveService.startLiveTranscription.mockReturnValueOnce(live);
+    engine.transcribeAudio.mockResolvedValueOnce('uploaded words');
+    engine.processTranscriptWithLlm.mockResolvedValueOnce({ finalText: 'Uploaded words.' });
+    await dictate();
+
+    expect(live.abort).toHaveBeenCalled();
+    expect(engine.transcribeAudio).toHaveBeenCalledTimes(1);
+    expect(desktop.api.pasteText).toHaveBeenCalledWith('Uploaded words.', false);
+  });
+
+  it('pause and resume reach the live session', async () => {
+    seed({ settings: { liveTranscription: true } });
+    const live = makeLive();
+    liveService.startLiveTranscription.mockReturnValueOnce(live);
+    const session = {
+      stop: async () => ({ blob: new Blob(['audio']), durationMs: 3000, dataUrl: undefined, mimeType: 'audio/webm' }),
+      cancel: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+    };
+    vi.mocked(startAudioRecording).mockResolvedValueOnce(session as unknown as Awaited<ReturnType<typeof startAudioRecording>>);
+    render(<App />);
+    await waitFor(() => expect(desktop.trigger).toBeDefined());
+    await act(async () => { desktop.trigger!('dictate'); });
+    await waitFor(() => expect(desktop.api.onHudAction).toHaveBeenCalled());
+    await act(async () => { desktop.action!({ type: 'pause' }); });
+    expect(live.pause).toHaveBeenCalledTimes(1);
+    await act(async () => { desktop.action!({ type: 'resume' }); });
+    expect(live.resume).toHaveBeenCalledTimes(1);
+    await act(async () => { desktop.action!({ type: 'stop' }); });
+    await waitFor(() => expect(desktop.api.pasteText).toHaveBeenCalled());
+  });
+
+  it('cancel aborts the live session and Undo uploads', async () => {
+    let clock = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      seed({ settings: { liveTranscription: true } });
+      const live = makeLive();
+      liveService.startLiveTranscription.mockReturnValueOnce(live);
+      engine.transcribeAudio.mockResolvedValueOnce('undo uploaded words');
+      engine.processTranscriptWithLlm.mockResolvedValueOnce({ finalText: 'Undo uploaded words.' });
+      render(<App />);
+      await waitFor(() => expect(desktop.trigger).toBeDefined());
+      await act(async () => { desktop.trigger!('dictate'); });
+      await waitFor(() => expect(lastHud()?.status).toBe('recording'));
+      clock += 1500;
+      await act(async () => { desktop.action!({ type: 'cancel' }); });
+      expect(live.abort).toHaveBeenCalledTimes(1);
+      expect(lastHud()?.status).toBe('cancelled');
+      await act(async () => {
+        desktop.action!({ type: 'undo' });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      await waitFor(() => expect(desktop.api.pasteText).toHaveBeenCalledWith('Undo uploaded words.', false));
+      expect(engine.transcribeAudio).toHaveBeenCalledTimes(1);
+      expect(live.finish).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('a failed start aborts the live session', async () => {
+    seed({ settings: { liveTranscription: true } });
+    const live = makeLive();
+    liveService.startLiveTranscription.mockReturnValueOnce(live);
+    vi.mocked(startAudioRecording).mockRejectedValueOnce(new Error('Mic denied'));
+    render(<App />);
+    await waitFor(() => expect(desktop.trigger).toBeDefined());
+    await act(async () => { desktop.trigger!('dictate'); });
+    await waitFor(() => expect(lastHud()?.status).toBe('error'));
+    expect(live.abort).toHaveBeenCalledTimes(1);
   });
 });
 
