@@ -150,6 +150,31 @@ async function performRequest(
   return { ok: res.ok, status: res.status, text };
 }
 
+/** Filters dictionary words to ElevenLabs keyterm constraints (<= 5 words, <= 50 chars, no special brackets). */
+export function filterElevenLabsKeyterms(words: string[] | undefined, maxTerms = 60): string[] {
+  return (words ?? [])
+    .map((word) => word.trim())
+    .filter((word) => word && word.length <= 50 && word.split(/\s+/).length <= 5 && !/[<>{}[\]\\]/.test(word))
+    .slice(0, maxTerms);
+}
+
+/** Requests a single-use ElevenLabs Scribe realtime WebSocket token for browser fallback sessions. */
+export async function requestElevenLabsRealtimeToken(baseUrl: string, apiKey: string): Promise<string> {
+  const res = await performRequest(`${baseUrl}/single-use-token/realtime_scribe`, {
+    method: 'POST',
+    headers: { 'xi-api-key': apiKey },
+  });
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(res.text, res.status));
+  }
+  const json = JSON.parse(res.text) as { token?: unknown };
+  const token = typeof json.token === 'string' ? json.token.trim() : '';
+  if (!token) {
+    throw new Error('ElevenLabs realtime token response did not contain a token');
+  }
+  return token;
+}
+
 /**
  * A POST whose reply is streamed: `onChunk` gets each piece as it arrives, and the promise
  * resolves with the whole reply. A reply that is not streamed still arrives, in one piece.
@@ -609,10 +634,7 @@ export async function transcribeAudio(
     };
     // The dictionary, as terms ElevenLabs listens for. It takes at most 5 words and 50
     // characters a term, refuses some characters, and bills more past 100 terms.
-    const keyterms = (options.dictionaryWords ?? [])
-      .map((word) => word.trim())
-      .filter((word) => word && word.length <= 50 && word.split(/\s+/).length <= 5 && !/[<>{}[\]\\]/.test(word))
-      .slice(0, 60);
+    const keyterms = filterElevenLabsKeyterms(options.dictionaryWords, 60);
     const send = (sent: Record<string, string | string[]>) => performMultipartRequest(
       `${base}/speech-to-text`,
       { 'xi-api-key': key },

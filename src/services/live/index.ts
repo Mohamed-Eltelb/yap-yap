@@ -2,6 +2,7 @@ import type { ProviderConfig, ProviderId } from '../../types/app';
 import { PROVIDER_CATALOG } from '../providers/catalog';
 import type { TranscribeOptions } from '../providers/engine';
 import { deepgramLiveQuery, startDeepgramLive } from './deepgram';
+import { elevenLabsLiveModel, startElevenLabsLive } from './elevenlabs';
 import type { LiveTranscription } from './types';
 
 export type { LiveInput, LiveTranscription } from './types';
@@ -17,6 +18,10 @@ const LIVE_PROVIDERS: Partial<Record<ProviderId, LiveProviderEntry>> = {
   deepgram: {
     supports: (provider, options) => deepgramLiveQuery(provider, options) !== undefined,
     start: startDeepgramLive,
+  },
+  elevenlabs: {
+    supports: (provider) => elevenLabsLiveModel(provider.sttModel) !== undefined,
+    start: startElevenLabsLive,
   },
 };
 
