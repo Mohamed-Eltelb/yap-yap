@@ -1,6 +1,7 @@
 import type { ProviderConfig, ProviderId } from '../../types/app';
 import { PROVIDER_CATALOG } from '../providers/catalog';
 import type { TranscribeOptions } from '../providers/engine';
+import { deepgramLiveQuery, startDeepgramLive } from './deepgram';
 import type { LiveTranscription } from './types';
 
 export type { LiveInput, LiveTranscription } from './types';
@@ -12,7 +13,12 @@ export interface LiveProviderEntry {
   start: LiveStarter;
 }
 
-const LIVE_PROVIDERS: Partial<Record<ProviderId, LiveProviderEntry>> = {};
+const LIVE_PROVIDERS: Partial<Record<ProviderId, LiveProviderEntry>> = {
+  deepgram: {
+    supports: (provider, options) => deepgramLiveQuery(provider, options) !== undefined,
+    start: startDeepgramLive,
+  },
+};
 
 function hasRequiredKey(provider: ProviderConfig): boolean {
   return !PROVIDER_CATALOG[provider.id].requiresKey || Boolean(provider.apiKey.trim());

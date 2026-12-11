@@ -257,7 +257,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return arrayBufferToBase64(buf);
 }
 
-function cleanBaseUrl(url: string | undefined, fallback: string): string {
+export function cleanBaseUrl(url: string | undefined, fallback: string): string {
   return (url && url.trim() ? url.trim() : fallback).replace(/\/+$/, '');
 }
 
@@ -410,7 +410,7 @@ export async function testProviderConnection(provider: ProviderConfig): Promise<
 
 // Languages Nova-3's multilingual mode accepts as hints, from Deepgram's models and
 // languages overview (af, ar, ... zu), limited to the codes Yap Yap offers.
-const DEEPGRAM_MULTI_CODES = new Set([
+export const DEEPGRAM_MULTI_CODES = new Set([
   'af', 'ar', 'zh', 'nl', 'en', 'fr', 'de', 'hi', 'id', 'it',
   'ja', 'ko', 'fa', 'pl', 'pt', 'ru', 'es', 'tr', 'uk', 'vi',
 ]);
