@@ -13,7 +13,7 @@ function floatToInt16(sample: number): number {
  * from `fromRate` to `toRate` Int16 samples without losing fractional phase at chunk boundaries.
  */
 export function createPcmResampler(fromRate: number, toRate: number): PcmResampler {
-  if (!(fromRate > 0 && toRate > 0)) {
+  if (!Number.isFinite(fromRate) || !Number.isFinite(toRate) || fromRate <= 0 || toRate <= 0) {
     throw new RangeError(`Invalid sample rates: fromRate=${fromRate}, toRate=${toRate}`);
   }
   const step = fromRate / toRate;

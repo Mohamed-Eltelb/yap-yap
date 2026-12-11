@@ -85,6 +85,7 @@ export function createLiveSocketManager(
       const existing = sockets.get(id);
       if (existing) {
         sockets.delete(id);
+        existing.emittedClose = true;
         closeWebSocket(existing.ws, 1000);
       }
 

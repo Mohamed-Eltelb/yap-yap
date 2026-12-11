@@ -271,11 +271,14 @@ async function attachPcmTap(
 
     node.port.onmessage = (event: MessageEvent<{ samples?: Float32Array; final?: boolean }>) => {
       const { samples, final } = event.data ?? {};
-      if (samples && samples.length > 0 && !isPaused() && (!isStopped() || final)) {
-        const resampled = resampler.push(samples);
-        if (resampled.length > 0) pcmConfig.onFrame(resampled);
+      try {
+        if (samples && samples.length > 0 && !isPaused() && (!isStopped() || final)) {
+          const resampled = resampler.push(samples);
+          if (resampled.length > 0) pcmConfig.onFrame(resampled);
+        }
+      } finally {
+        if (final) finishFlush();
       }
-      if (final) finishFlush();
     };
 
     // Route through a muted GainNode to destination so Chromium's pull-based audio graph

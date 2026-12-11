@@ -237,4 +237,27 @@ describe('createLiveSocketManager', () => {
     const closeEvent = events.find((e) => e.event.type === 'close');
     expect(closeEvent?.event).toMatchObject({ type: 'close', code: 1000 });
   });
+
+  it('suppresses stale close events when reopening the same socket id', async () => {
+    const server = await startWsServer();
+    servers.push(server);
+
+    const events: Array<{ id: string; event: LiveSocketEvent }> = [];
+    const manager = createLiveSocketManager((id, event) => events.push({ id, event }));
+
+    manager.open('s1', server.url);
+    await waitFor(() => events.filter((e) => e.event.type === 'open').length === 1);
+
+    manager.open('s1', server.url);
+    await waitFor(() => events.filter((e) => e.event.type === 'open').length === 2);
+    // Wait for the superseded socket's close frame round-trip to finish.
+    await waitFor(() => server.closeCodes.length === 1);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(events.filter((e) => e.event.type === 'close')).toHaveLength(0);
+
+    manager.closeAll();
+    await waitFor(() => events.filter((e) => e.event.type === 'close').length === 1);
+    expect(events.filter((e) => e.event.type === 'close')).toHaveLength(1);
+  });
 });

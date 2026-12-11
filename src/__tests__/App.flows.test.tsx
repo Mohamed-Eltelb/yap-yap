@@ -848,6 +848,106 @@ describe('Live transcription flow', () => {
     await waitFor(() => expect(lastHud()?.status).toBe('error'));
     expect(live.abort).toHaveBeenCalledTimes(1);
   });
+
+  it('cancelling mid-processing aborts pending live finish and never calls transcribeAudio', async () => {
+    seed({ settings: { liveTranscription: true } });
+    const live = makeLive({ finish: vi.fn(() => new Promise<string>(() => undefined)) });
+    liveService.startLiveTranscription.mockReturnValueOnce(live);
+    render(<App />);
+    await waitFor(() => expect(desktop.trigger).toBeDefined());
+    await act(async () => { desktop.trigger!('dictate'); });
+    await waitFor(() => expect(desktop.api.onHudAction).toHaveBeenCalled());
+    await act(async () => { desktop.action!({ type: 'stop' }); });
+    await waitFor(() => expect(live.finish).toHaveBeenCalledTimes(1));
+
+    await act(async () => { desktop.action!({ type: 'cancel' }); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+    expect(live.abort).toHaveBeenCalledTimes(1);
+    expect(engine.transcribeAudio).not.toHaveBeenCalled();
+    expect(desktop.api.pasteText).not.toHaveBeenCalled();
+    expect(lastHud()?.status).toBe('cancelled');
+  });
+
+  it('wires pcm16 tap and aborts live when taps.pcm.onError fires', async () => {
+    seed({ settings: { liveTranscription: true, smartCleanup: false } });
+    const live = makeLive({ input: { kind: 'pcm16', sampleRate: 16000 } });
+    liveService.startLiveTranscription.mockReturnValueOnce(live);
+    render(<App />);
+    await waitFor(() => expect(desktop.trigger).toBeDefined());
+    await act(async () => { desktop.trigger!('dictate'); });
+    await waitFor(() => expect(lastHud()?.status).toBe('recording'));
+
+    const options = vi.mocked(startAudioRecording).mock.calls[0][2] as {
+      taps?: {
+        pcm?: {
+          sampleRate: number;
+          onFrame: (samples: Int16Array) => void;
+          onError?: (err: unknown) => void;
+        };
+      };
+    };
+    expect(options.taps?.pcm?.sampleRate).toBe(16000);
+    const frame = Int16Array.of(10, -20);
+    options.taps!.pcm!.onFrame(frame);
+    expect(live.push).toHaveBeenCalledWith(frame);
+
+    options.taps!.pcm!.onError?.(new Error('worklet failed'));
+    expect(live.abort).toHaveBeenCalledTimes(1);
+
+    await act(async () => { desktop.action!({ type: 'stop' }); });
+    await waitFor(() => expect(engine.transcribeAudio).toHaveBeenCalledTimes(1));
+    expect(live.finish).not.toHaveBeenCalled();
+  });
+
+  it('aborts the live session for an empty recording', async () => {
+    seed({ settings: { liveTranscription: true } });
+    const live = makeLive();
+    liveService.startLiveTranscription.mockReturnValueOnce(live);
+    vi.mocked(startAudioRecording).mockResolvedValueOnce({
+      stop: async () => ({ blob: new Blob([]), durationMs: 150, dataUrl: undefined, mimeType: 'audio/webm' }),
+      cancel: vi.fn(),
+    } as unknown as Awaited<ReturnType<typeof startAudioRecording>>);
+    render(<App />);
+    await waitFor(() => expect(desktop.trigger).toBeDefined());
+    await act(async () => { desktop.trigger!('dictate'); });
+    await waitFor(() => expect(desktop.api.onHudAction).toHaveBeenCalled());
+    await act(async () => { desktop.action!({ type: 'stop' }); });
+    await waitFor(() => expect(lastHud()).toMatchObject({ status: 'notice', noticeText: 'No speech detected' }), { timeout: 1500 });
+
+    expect(live.abort).toHaveBeenCalledTimes(1);
+    expect(live.finish).not.toHaveBeenCalled();
+    expect(engine.transcribeAudio).not.toHaveBeenCalled();
+  });
+
+  it('aborts the live session on a <1 s slip-cancel', async () => {
+    let clock = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      seed({ settings: { liveTranscription: true } });
+      const live = makeLive();
+      liveService.startLiveTranscription.mockReturnValueOnce(live);
+      const cancel = vi.fn();
+      vi.mocked(startAudioRecording).mockResolvedValueOnce({
+        stop: async () => ({ blob: new Blob(['audio']), durationMs: 300, dataUrl: undefined, mimeType: 'audio/webm' }),
+        cancel,
+      } as unknown as Awaited<ReturnType<typeof startAudioRecording>>);
+      render(<App />);
+      await waitFor(() => expect(desktop.trigger).toBeDefined());
+      await act(async () => { desktop.trigger!('dictate'); });
+      await waitFor(() => expect(lastHud()?.status).toBe('recording'));
+      clock += 300;
+      await act(async () => { desktop.action!({ type: 'cancel' }); });
+
+      expect(live.abort).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(live.finish).not.toHaveBeenCalled();
+      expect(engine.transcribeAudio).not.toHaveBeenCalled();
+      expect(lastHud()?.status).toBe('idle');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
 
 describe('Starting styles', () => {

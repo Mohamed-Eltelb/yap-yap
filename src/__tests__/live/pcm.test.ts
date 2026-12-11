@@ -33,4 +33,30 @@ it('resamples 44100 to 16000 across chunks without sample drift', () => {
 
 it('pcm16ToBase64 encodes little-endian bytes', () => {
   expect(pcm16ToBase64(Int16Array.of(1, -1))).toBe('AQD//w==');
+  expect(pcm16ToBase64(Int16Array.of(99, 1, -1).subarray(1))).toBe('AQD//w==');
+});
+
+it('validates sample rates in createPcmResampler', () => {
+  for (const [fromRate, toRate] of [
+    [0, 16000],
+    [16000, 0],
+    [-48000, 16000],
+    [48000, -16000],
+    [Number.NaN, 16000],
+    [48000, Number.NaN],
+    [Number.POSITIVE_INFINITY, 16000],
+    [48000, Number.NEGATIVE_INFINITY],
+  ]) {
+    expect(() => createPcmResampler(fromRate, toRate)).toThrow(RangeError);
+  }
+});
+
+it('returns empty Int16Array for empty Float32Array input', () => {
+  const resampler = createPcmResampler(48000, 16000);
+  const out = resampler.push(new Float32Array(0));
+  expect(out).toBeInstanceOf(Int16Array);
+  expect(out.length).toBe(0);
+
+  const sameRate = createPcmResampler(16000, 16000);
+  expect(sameRate.push(new Float32Array(0)).length).toBe(0);
 });

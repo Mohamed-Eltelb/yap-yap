@@ -163,6 +163,7 @@ export async function requestElevenLabsRealtimeToken(baseUrl: string, apiKey: st
   const res = await performRequest(`${baseUrl}/single-use-token/realtime_scribe`, {
     method: 'POST',
     headers: { 'xi-api-key': apiKey },
+    timeoutMs: providerCheckTimeout,
   });
   if (!res.ok) {
     throw new Error(extractErrorMessage(res.text, res.status));

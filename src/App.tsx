@@ -176,6 +176,7 @@ export function App() {
   const muteTimer = useRef<number | null>(null);
   const lastTriggerTimeRef = useRef<number>(0);
   const processingRunRef = useRef(0);
+  const processingAbortRef = useRef<AbortController | null>(null);
   const busyNoticeTimer = useRef<number | undefined>(undefined);
   // The pause tip shows on the first recording after the app starts, then for a few seconds only.
   const pauseTipShown = useRef(false);
@@ -667,6 +668,9 @@ export function App() {
       const llmSelection = appState.settings.activeLlmProvider;
       // Cancelling while this runs starts a new run, and this one then stops without a trace.
       const run = ++processingRunRef.current;
+      processingAbortRef.current?.abort();
+      const abortController = new AbortController();
+      processingAbortRef.current = abortController;
       const dropped = () => run !== processingRunRef.current;
       // Kept so a dictation cancelled while it is processing can be brought back with Undo.
       processingAudioRef.current = Promise.resolve([audioBlob, durationMs, mode, audioDataUrl, audioMimeType, existingItemId, targetLanguage, allowAutoPaste, undefined, selectionProbe]);
@@ -682,11 +686,17 @@ export function App() {
       try {
         const dictWords = dictionaryWordsFor(appState.dictionary, appState.settings.personalizationEnabled);
         const sttStartedAt = Date.now();
-        const { text: rawText, live: usedLive } = await transcribeRecording(live, audioBlob, sttProvider, {
-          dictionaryWords: dictWords,
-          spokenLanguages: appState.settings.spokenLanguages,
-          languageVariants: getPreferredLanguageVariants(appState.settings.languageVariants),
-        });
+        const { text: rawText, live: usedLive } = await transcribeRecording(
+          live,
+          audioBlob,
+          sttProvider,
+          {
+            dictionaryWords: dictWords,
+            spokenLanguages: appState.settings.spokenLanguages,
+            languageVariants: getPreferredLanguageVariants(appState.settings.languageVariants),
+          },
+          abortController.signal,
+        );
         if (import.meta.env.DEV) {
           console.info('[live] stop→text', Date.now() - sttStartedAt, usedLive ? 'live' : 'upload');
         }
@@ -1119,6 +1129,10 @@ export function App() {
           levels: Array(20).fill(0.1),
           errorText: message,
         });
+      } finally {
+        if (processingAbortRef.current === abortController) {
+          processingAbortRef.current = null;
+        }
       }
     },
     [appState.dictionary, appState.history, appState.providers, appState.settings, appState.snippets, learnedSources, showToast, stats.categoryBreakdown, useFloatingHud]
@@ -1204,6 +1218,8 @@ export function App() {
     window.clearTimeout(pauseTipTimer.current);
     window.clearTimeout(busyNoticeTimer.current);
     window.clearTimeout(cancelTimerRef.current);
+    processingAbortRef.current?.abort();
+    processingAbortRef.current = null;
     liveRef.current?.abort();
     liveRef.current = null;
   }, []);
@@ -1225,6 +1241,8 @@ export function App() {
     // Cancelling a dictation still being processed stops it before it pastes; Undo picks it up again.
     if (hudRef.current.status === 'processing') {
       processingRunRef.current += 1;
+      processingAbortRef.current?.abort();
+      processingAbortRef.current = null;
       const pending = processingAudioRef.current;
       processingAudioRef.current = null;
       if (!pending) {

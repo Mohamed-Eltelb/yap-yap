@@ -84,9 +84,10 @@ export function startDeepgramLive(
   const query = deepgramLiveQuery(provider, options);
   if (query === undefined) return undefined;
 
+  const hasElectronSocket = typeof window !== 'undefined' && Boolean(window.yapyap?.apiWebSocket);
   const socket = openQueuedSocket(deepgramWebSocketUrl(provider, query), {
     headers: { Authorization: `Token ${key}` },
-    protocols: ['token', key],
+    ...(hasElectronSocket ? {} : { protocols: ['token', key] }),
   });
 
   const transcripts: string[] = [];

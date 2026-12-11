@@ -220,6 +220,31 @@ describe('startAudioRecording taps', () => {
     expect(frames[0].length).toBe(160);
   });
 
+  it('still resolves stop immediately if onFrame throws during final flush', async () => {
+    const session = await startAudioRecording(undefined, () => {}, {
+      taps: {
+        pcm: {
+          sampleRate: 16000,
+          onFrame: () => {
+            throw new Error('onFrame boom');
+          },
+        },
+      },
+    });
+
+    lastWorkletNode!.port.autoFlush = false;
+    lastWorkletNode!.port.postMessage.mockImplementation((msg: unknown) => {
+      if (msg === 'flush') {
+        queueMicrotask(() => {
+          expect(() => lastWorkletNode!.port.emit(new Float32Array(480).fill(0.5), true)).toThrow('onFrame boom');
+        });
+      }
+    });
+
+    const result = await session.stop();
+    expect(result.blob.size).toBeGreaterThan(0);
+  });
+
   it('resolves stop within 150 ms if the worklet never answers flush', async () => {
     vi.useFakeTimers();
     const session = await startAudioRecording(undefined, () => {}, {

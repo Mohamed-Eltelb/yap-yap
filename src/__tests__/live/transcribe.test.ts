@@ -113,6 +113,34 @@ describe('transcribeRecording', () => {
     expect(mockedTranscribeAudio).toHaveBeenCalledWith(blob, provider, options);
   });
 
+  it('aborts pending live finish via AbortSignal without falling back to transcribeAudio', async () => {
+    const provider = makeProvider('deepgram');
+    const live = fakeLive(() => new Promise<string>(() => {}));
+    const controller = new AbortController();
+
+    const promise = transcribeRecording(live, blob, provider, options, controller.signal);
+    controller.abort();
+    const result = await promise;
+
+    expect(result).toEqual({ text: '', live: false });
+    expect(live.abort).toHaveBeenCalledTimes(1);
+    expect(mockedTranscribeAudio).not.toHaveBeenCalled();
+  });
+
+  it('aborts immediately without calling finish or transcribeAudio when signal is already aborted', async () => {
+    const provider = makeProvider('deepgram');
+    const live = fakeLive(Promise.resolve('hello'));
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await transcribeRecording(live, blob, provider, options, controller.signal);
+
+    expect(result).toEqual({ text: '', live: false });
+    expect(live.finish).not.toHaveBeenCalled();
+    expect(live.abort).toHaveBeenCalledTimes(1);
+    expect(mockedTranscribeAudio).not.toHaveBeenCalled();
+  });
+
   it('compare mode also uploads and logs both', async () => {
     vi.stubGlobal('localStorage', {
       getItem: vi.fn((key: string) => (key === 'yapyap.liveCompare' ? '1' : null)),

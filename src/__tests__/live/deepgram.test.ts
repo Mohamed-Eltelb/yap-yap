@@ -102,7 +102,7 @@ describe('deepgram live adapter', () => {
     ).toBeUndefined();
   });
 
-  it('connects with Authorization Token header, token subprotocol, and transformed baseUrl', () => {
+  it('connects with Authorization Token header in Electron and token subprotocol in browser, with transformed baseUrl', () => {
     const apiWebSocket = vi.fn(
       (
         _req: { url: string; headers?: Record<string, string>; protocols?: string[] },
@@ -133,7 +133,7 @@ describe('deepgram live adapter', () => {
     const req = apiWebSocket.mock.calls[0][0];
     expect(req.url).toMatch(/^wss:\/\/proxy\.example\.com\/dg\/v1\/listen\?/);
     expect(req.headers).toEqual({ Authorization: 'Token dg_test_key' });
-    expect(req.protocols).toEqual(['token', 'dg_test_key']);
+    expect(req.protocols).toBeUndefined();
 
     session?.abort();
 
@@ -179,7 +179,10 @@ describe('deepgram live adapter', () => {
     ws.open();
 
     session.push(new Blob([new Uint8Array([1, 2, 3])]));
-    await new Promise((r) => setTimeout(r, 10));
+    await vi.waitFor(() => {
+      expect(ws.sent).toHaveLength(1);
+    });
+    expect(ws.sent[0]).toEqual(new Uint8Array([1, 2, 3]));
 
     // Interim and empty results must be ignored; early Metadata before finish must not resolve early
     ws.message({ type: 'Metadata', request_id: 'early' });
