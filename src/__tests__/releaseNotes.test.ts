@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,11 @@ import {
   websiteReleaseNotesUrl,
   writeCachedReleaseNotes,
 } from '../../electron/releaseNotes';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -134,6 +139,20 @@ describe('releaseNotes', () => {
       ]);
       expect(await readCachedReleaseNotes(cachePath, installed.version)).toEqual(installed);
       expect(await readCachedReleaseNotes(cachePath, upcoming.version)).toEqual(upcoming);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries a temporary access error when replacing a cached version', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'yapyap-release-notes-'));
+    const cachePath = join(dir, 'release-notes-cache.json');
+    const notes = { version: '1.3.0', body: 'Updated release', url: websiteReleaseNotesUrl('1.3.0') };
+    try {
+      await writeCachedReleaseNotes(cachePath, { ...notes, body: 'Original release' });
+      vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error('File temporarily in use'), { code: 'EPERM' }));
+      await writeCachedReleaseNotes(cachePath, notes);
+      await expect(readCachedReleaseNotes(cachePath, notes.version)).resolves.toEqual(notes);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

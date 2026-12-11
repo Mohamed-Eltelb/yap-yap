@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 
 const REPOSITORY_API = 'https://api.github.com/repos/Mohamed-Eltelb/yap-yap';
 const WEBSITE_RELEASE_NOTES = 'https://yapyapapp.site/release-notes.html';
@@ -117,6 +118,21 @@ export async function readCachedReleaseNotes(cachePath: string, version: string)
   return await readCacheFile(versionedCachePath(cachePath, version), version) ?? readCacheFile(cachePath, version);
 }
 
+async function replaceCacheFile(tmpPath: string, destination: string): Promise<void> {
+  // Windows can briefly deny an atomic rename while another cache operation has the file open.
+  for (const delay of [20, 40, 80]) {
+    try {
+      await rename(tmpPath, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw error;
+      await wait(delay);
+    }
+  }
+  await rename(tmpPath, destination);
+}
+
 /** Atomically persists one version without replacing notes for other versions. */
 export async function writeCachedReleaseNotes(cachePath: string, notes: ReleaseNotes): Promise<void> {
   if (!VERSION_RE.test(notes.version)) return;
@@ -125,7 +141,7 @@ export async function writeCachedReleaseNotes(cachePath: string, notes: ReleaseN
   const tmpPath = `${destination}.${randomUUID()}.tmp`;
   try {
     await writeFile(tmpPath, JSON.stringify(notes, null, 2), 'utf8');
-    await rename(tmpPath, destination);
+    await replaceCacheFile(tmpPath, destination);
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => undefined);
     throw error;
