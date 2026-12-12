@@ -86,6 +86,7 @@ declare global {
         bodyBase64?: string;
         bodyText?: string;
         timeoutMs?: number;
+        requestId?: string;
       }) => Promise<HttpResponsePayload>;
       apiStream?: (
         req: { url: string; method: string; headers: Record<string, string>; bodyText?: string },
@@ -98,7 +99,9 @@ declare global {
         fileName: string;
         mimeType: string;
         fields: Record<string, string | string[]>;
+        requestId?: string;
       }) => Promise<HttpResponsePayload>;
+      cancelApiRequest?: (requestId: string) => void;
       apiWebSocket?: (
         req: { url: string; headers?: Record<string, string>; protocols?: string[] },
         onEvent: (event: LiveSocketEvent) => void,
@@ -111,6 +114,24 @@ declare global {
   }
 }
 
+async function requestThroughDesktop(
+  request: (requestId?: string) => Promise<HttpResponsePayload>,
+  signal?: AbortSignal,
+): Promise<HttpResponsePayload> {
+  signal?.throwIfAborted();
+  const cancel = window.yapyap?.cancelApiRequest;
+  if (!signal || !cancel) return request();
+
+  const requestId = crypto.randomUUID();
+  const abort = () => cancel(requestId);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await request(requestId);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 async function performRequest(
   url: string,
   options: {
@@ -118,8 +139,10 @@ async function performRequest(
     headers?: Record<string, string>;
     body?: FormData | Blob | string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }
 ): Promise<HttpResponsePayload> {
+  options.signal?.throwIfAborted();
   const method = options.method ?? 'GET';
   const headers = { ...(options.headers ?? {}) };
 
@@ -137,14 +160,19 @@ async function performRequest(
     } else if (typeof options.body === 'string') {
       bodyText = options.body;
     }
-    return window.yapyap.apiRequest({ url, method, headers, bodyBase64, bodyText, timeoutMs: options.timeoutMs });
+    const desktop = window.yapyap;
+    return requestThroughDesktop((requestId) => desktop.apiRequest({
+      url, method, headers, bodyBase64, bodyText, timeoutMs: options.timeoutMs,
+      ...(requestId ? { requestId } : {}),
+    }), options.signal);
   }
 
+  const timeout = options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined;
   const res = await fetch(url, {
     method,
     headers,
     body: options.body,
-    signal: options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
+    signal: options.signal && timeout ? AbortSignal.any([options.signal, timeout]) : options.signal ?? timeout,
   });
   const text = await res.text();
   return { ok: res.ok, status: res.status, text };
@@ -280,20 +308,24 @@ async function performMultipartRequest(
   headers: Record<string, string>,
   audioBlob: Blob,
   fileName: string,
-  fields: Record<string, string | string[]>
+  fields: Record<string, string | string[]>,
+  signal?: AbortSignal,
 ): Promise<HttpResponsePayload> {
+  signal?.throwIfAborted();
   const mimeType = audioBlob.type || 'audio/webm';
 
   if (typeof window !== 'undefined' && window.yapyap?.apiMultipart) {
+    const desktop = window.yapyap;
     const fileBase64 = await blobToBase64(audioBlob);
-    return window.yapyap.apiMultipart({
+    return requestThroughDesktop((requestId) => desktop.apiMultipart({
       url,
       headers,
       fileBase64,
       fileName,
       mimeType,
       fields,
-    });
+      ...(requestId ? { requestId } : {}),
+    }), signal);
   }
 
   const form = new FormData();
@@ -305,6 +337,7 @@ async function performMultipartRequest(
     method: 'POST',
     headers,
     body: form,
+    signal,
   });
   const text = await res.text();
   return { ok: res.ok, status: res.status, text };
@@ -516,6 +549,7 @@ export interface TranscribeOptions {
   /** Languages the user speaks; empty or missing means auto-detect. */
   spokenLanguages?: string[];
   languageVariants?: string[];
+  signal?: AbortSignal;
 }
 
 export async function transcribeAudio(
@@ -523,6 +557,7 @@ export async function transcribeAudio(
   provider: ProviderConfig,
   options: TranscribeOptions = {}
 ): Promise<string> {
+  options.signal?.throwIfAborted();
   const meta = PROVIDER_CATALOG[provider.id];
   const key = provider.apiKey.trim();
 
@@ -573,7 +608,8 @@ export async function transcribeAudio(
         headers,
         audioBlob,
         `audio.${ext}`,
-        sent
+        sent,
+        options.signal,
       );
       if (!res.ok) {
         throw new Error(extractErrorMessage(res.text, res.status));
@@ -658,6 +694,7 @@ export async function transcribeAudio(
           'Content-Type': audioBlob.type || 'audio/webm',
         },
         body: audioBlob,
+        signal: options.signal,
       });
       if (res.ok || res.status !== 400) break;
     }
@@ -686,7 +723,8 @@ export async function transcribeAudio(
       { 'xi-api-key': key },
       audioBlob,
       `audio.${ext}`,
-      sent
+      sent,
+      options.signal,
     );
     let res = await send(keyterms.length ? { ...fields, keyterms } : fields);
     // A model without keyterm support answers 400: transcribe without the dictionary.
@@ -740,6 +778,7 @@ export async function transcribeAudio(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: options.signal,
       }
     );
     if (!res.ok) {

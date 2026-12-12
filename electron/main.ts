@@ -113,6 +113,33 @@ function fromMainFrame(event: Electron.IpcMainInvokeEvent): boolean {
   return event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
 }
 
+const providerRequests = new WeakMap<Electron.WebContents, Map<string, AbortController>>();
+
+async function runProviderRequest<T>(
+  sender: Electron.WebContents,
+  requestId: string | undefined,
+  request: (signal?: AbortSignal) => Promise<T>,
+  timeout?: AbortSignal,
+): Promise<T> {
+  if (typeof requestId !== 'string' || !requestId) return request(timeout);
+
+  let requests = providerRequests.get(sender);
+  if (!requests) {
+    requests = new Map();
+    providerRequests.set(sender, requests);
+  }
+  const controller = new AbortController();
+  requests.set(requestId, controller);
+  const abort = () => controller.abort();
+  sender.once('destroyed', abort);
+  try {
+    return await request(timeout ? AbortSignal.any([controller.signal, timeout]) : controller.signal);
+  } finally {
+    sender.removeListener('destroyed', abort);
+    if (requests.get(requestId) === controller) requests.delete(requestId);
+  }
+}
+
 type Appearance = 'light' | 'dark' | 'system';
 const DARK_BG = '#242121';
 const LIGHT_BG = '#ffffff';
@@ -1601,10 +1628,14 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.on('api:request-cancel', (event, requestId: string) => {
+    providerRequests.get(event.sender)?.get(requestId)?.abort();
+  });
+
   ipcMain.handle(
     'api:request',
     async (
-      _e,
+      event,
       req: {
         url: string;
         method: string;
@@ -1612,6 +1643,7 @@ app.whenReady().then(() => {
         bodyBase64?: string;
         bodyText?: string;
         timeoutMs?: number;
+        requestId?: string;
       }
     ) => {
       let body: BodyInit | undefined;
@@ -1621,14 +1653,12 @@ app.whenReady().then(() => {
         body = req.bodyText;
       }
 
-      const res = await fetch(req.url, {
-        method: req.method,
-        headers: req.headers,
-        body,
-        signal: req.timeoutMs ? AbortSignal.timeout(req.timeoutMs) : undefined,
-      });
-      const text = await res.text();
-      return { ok: res.ok, status: res.status, text };
+      const timeout = req.timeoutMs ? AbortSignal.timeout(req.timeoutMs) : undefined;
+      return runProviderRequest(event.sender, req.requestId, async (signal) => {
+        const res = await fetch(req.url, { method: req.method, headers: req.headers, body, signal });
+        const text = await res.text();
+        return { ok: res.ok, status: res.status, text };
+      }, timeout);
     }
   );
 
@@ -1658,7 +1688,7 @@ app.whenReady().then(() => {
   ipcMain.handle(
     'api:multipart',
     async (
-      _e,
+      event,
       req: {
         url: string;
         headers: Record<string, string>;
@@ -1666,6 +1696,7 @@ app.whenReady().then(() => {
         fileName: string;
         mimeType: string;
         fields: Record<string, string | string[]>;
+        requestId?: string;
       }
     ) => {
       const form = new FormData();
@@ -1676,13 +1707,11 @@ app.whenReady().then(() => {
         for (const value of [v].flat()) form.append(k, value);
       }
 
-      const res = await fetch(req.url, {
-        method: 'POST',
-        headers: req.headers,
-        body: form,
+      return runProviderRequest(event.sender, req.requestId, async (signal) => {
+        const res = await fetch(req.url, { method: 'POST', headers: req.headers, body: form, signal });
+        const text = await res.text();
+        return { ok: res.ok, status: res.status, text };
       });
-      const text = await res.text();
-      return { ok: res.ok, status: res.status, text };
     }
   );
 

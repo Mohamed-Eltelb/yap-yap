@@ -68,6 +68,21 @@ After the user paused an active download, an isolated ElevenLabs Scribe v3 Live 
 
 The OpenAI Realtime request for both `gpt-transcribe` and `gpt-live-transcribe` and the Claude Messages request were checked against the API documentation and covered by tests with simulated responses. No OpenAI or Claude key was available for an authenticated request. Claude is a text-processing provider in the app. [OpenAI Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription) · [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create)
 
+## Slow and congested connection checks, 12 December 2026
+
+An automated loopback relay limits the upload rate across connections and delays responses by 200 ms. It drives the Deepgram live adapter, the desktop WebSocket manager, and the normal transcription fallback against a simulated provider. The relay sends only to localhost. These tests exercise transport and fallback behavior with synthetic bytes.
+
+| Condition | Observed result |
+| --- | --- |
+| 128 kbps upload cap | Live completed within the four-second deadline. The server received all audio frames in sequence and no batch upload started. |
+| 32 kbps shared by live audio and a background upload | The client reached the live deadline, uploaded the complete original recording once, and returned the batch transcript. |
+| WebSocket dropped and the batch endpoint returned HTTP 503 | The client tried one complete upload and surfaced the provider error. |
+| WebSocket dropped and the batch endpoint stopped responding | Cancel closed the pending upload and returned without a transcript. The regression test reproduced the open upload before the fix. |
+
+In a separate Electron check, the actual preload and main process held a raw Deepgram upload and a multipart ElevenLabs upload open against a local server. Cancel closed the corresponding HTTP connection in 5 ms and 3 ms respectively. The ElevenLabs request stayed open until it was cancelled separately.
+
+The four-second deadline applies to the live path. A stalled batch request can still wait for the server or transport to error, and Cancel now aborts it. WebSocket frames already accepted by the transport can continue draining through the closing handshake. [WebSocket close behavior](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/close)
+
 ## Published pricing
 
 | Streaming model | USD per audio minute |

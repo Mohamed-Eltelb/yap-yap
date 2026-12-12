@@ -109,7 +109,9 @@ contextBridge.exposeInMainWorld('yapyap', {
     bodyBase64?: string;
     bodyText?: string;
     timeoutMs?: number;
+    requestId?: string;
   }) => ipcRenderer.invoke('api:request', req),
+  cancelApiRequest: (requestId: string) => ipcRenderer.send('api:request-cancel', requestId),
   /** Sends a request whose reply arrives in pieces, passing each piece to `onChunk` as it comes. */
   apiStream: (
     req: { url: string; method: string; headers: Record<string, string>; bodyText?: string },
@@ -130,6 +132,7 @@ contextBridge.exposeInMainWorld('yapyap', {
     fileName: string;
     mimeType: string;
     fields: Record<string, string | string[]>;
+    requestId?: string;
   }) => ipcRenderer.invoke('api:multipart', req),
   apiWebSocket: (
     req: { url: string; headers?: Record<string, string>; protocols?: string[] },

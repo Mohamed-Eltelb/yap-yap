@@ -144,12 +144,13 @@ export async function transcribeRecording(
   }
 
   let compareUpload: ReturnType<typeof measureUpload> | undefined;
+  const uploadOptions = signal ? { ...options, signal } : options;
   if (live) {
     if (live.providerId === provider.id) {
       try {
         const result = finishWithTimeout(live, LIVE_FINISH_TIMEOUT_MS, signal, abortLive);
         if (isLiveCompareEnabled()) {
-          compareUpload = measureUpload(blob, provider, options, stoppedAt);
+          compareUpload = measureUpload(blob, provider, uploadOptions, stoppedAt);
           // It may reject before the live result arrives. The comparison or fallback handles it below.
           void compareUpload.catch(() => {});
         }
@@ -175,8 +176,11 @@ export async function transcribeRecording(
     return { text: '', live: false };
   }
 
-  return {
-    text: compareUpload ? (await compareUpload).text : await transcribeAudio(blob, provider, options),
-    live: false,
-  };
+  try {
+    const text = compareUpload ? (await compareUpload).text : await transcribeAudio(blob, provider, uploadOptions);
+    return { text: signal?.aborted ? '' : text, live: false };
+  } catch (err) {
+    if (signal?.aborted) return { text: '', live: false };
+    throw err;
+  }
 }

@@ -1,8 +1,14 @@
 import { createHash } from 'node:crypto';
 import http, { type IncomingHttpHeaders } from 'node:http';
+import net, { type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLiveSocketManager, type LiveSocketEvent } from '../../electron/liveSocket';
+import { startDeepgramLive } from '../services/live/deepgram';
+import { LIVE_FINISH_TIMEOUT_MS, transcribeRecording } from '../services/live/transcribe';
+import { createDefaultProviders } from '../services/providers/catalog';
 
 interface Frame {
   opcode: number;
@@ -73,16 +79,17 @@ interface TestWsServer {
   closeCodes: number[];
   sendText(text: string): void;
   sendBinary(bytes: Uint8Array): void;
+  dropConnections(): void;
   close(): Promise<void>;
 }
 
-async function startWsServer(): Promise<TestWsServer> {
+async function startWsServer(onRequest?: http.RequestListener, onFrame?: (frame: Frame, reply: (value: unknown) => void) => void): Promise<TestWsServer> {
   const headersList: IncomingHttpHeaders[] = [];
   const received: Array<{ opcode: number; payload: Buffer }> = [];
   const closeCodes: number[] = [];
   const sockets = new Set<Duplex>();
 
-  const server = http.createServer();
+  const server = http.createServer(onRequest);
   server.on('upgrade', (req, socket) => {
     headersList.push(req.headers);
     sockets.add(socket);
@@ -113,6 +120,7 @@ async function startWsServer(): Promise<TestWsServer> {
           socket.write(encodeFrame(0xA, frame.payload));
         } else {
           received.push(frame);
+          onFrame?.(frame, (value) => socket.write(encodeFrame(0x1, Buffer.from(JSON.stringify(value)))));
         }
       }
     });
@@ -136,8 +144,12 @@ async function startWsServer(): Promise<TestWsServer> {
     sendBinary(bytes: Uint8Array) {
       for (const s of sockets) s.write(encodeFrame(0x2, Buffer.from(bytes)));
     },
+    dropConnections() {
+      for (const s of sockets) s.destroy();
+    },
     async close() {
       for (const s of sockets) s.destroy();
+      server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
@@ -152,6 +164,175 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+
+/** Limits all requests through this relay to a shared upload rate and adds response latency. */
+async function startConstrainedLink(upstreamUrl: string, uploadBytesPerSecond: number, responseDelayMs: number) {
+  const clients = new Set<Socket>();
+  let nextUploadAt = 0;
+  const target = new URL(upstreamUrl);
+  const server = net.createServer((client) => {
+    clients.add(client);
+    const upstream = net.connect(Number(target.port), target.hostname);
+    const cancellation = new AbortController();
+    const { signal } = cancellation;
+    client.once('close', () => {
+      cancellation.abort();
+      upstream.destroy();
+      clients.delete(client);
+    });
+    upstream.once('close', () => client.destroy());
+
+    void pipeline(client, async function* (source) {
+      for await (const bytes of source) {
+        const chunk = bytes as Buffer;
+        for (let offset = 0; offset < chunk.length; offset += 1024) {
+          const slice = chunk.subarray(offset, offset + 1024);
+          const now = performance.now();
+          nextUploadAt = Math.max(nextUploadAt, now) + slice.length * 1000 / uploadBytesPerSecond;
+          await delay(Math.max(0, nextUploadAt - now), undefined, { signal });
+          yield slice;
+        }
+      }
+    }, upstream).catch(() => client.destroy());
+
+    void pipeline(upstream, async function* (source) {
+      for await (const bytes of source) {
+        await delay(responseDelayMs, undefined, { signal });
+        yield bytes;
+      }
+    }, client).catch(() => client.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as net.AddressInfo;
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    async close() {
+      for (const client of clients) client.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+describe('live transcription over a constrained local link', () => {
+  const closeAfterTest: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    while (closeAfterTest.length) await closeAfterTest.pop()!();
+  });
+
+  async function session(bytesPerSecond: number, finalResponse: boolean, uploadMode: 'answer' | 'stall' | 'reject' = 'answer') {
+    const uploads: Buffer[] = [];
+    let uploadStartedAt = 0;
+    let uploadClosed = false;
+    const server = await startWsServer((request, response) => {
+      if (request.url === '/background-load') {
+        request.on('end', () => { response.writeHead(204).end(); });
+        request.resume();
+        return;
+      }
+      uploadStartedAt = performance.now();
+      response.on('close', () => { uploadClosed = true; });
+      const chunks: Buffer[] = [];
+      request.on('error', () => {});
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        uploads.push(Buffer.concat(chunks));
+        if (uploadMode === 'reject') {
+          response.writeHead(503).end(JSON.stringify({ message: 'Local provider unavailable' }));
+        } else if (uploadMode === 'answer') {
+          response.end(JSON.stringify({
+            results: { channels: [{ alternatives: [{ transcript: 'Full recording recovered' }] }] },
+          }));
+        }
+      });
+    }, (frame, reply) => {
+      if (finalResponse && frame.opcode === 1 && JSON.parse(frame.payload.toString()).type === 'CloseStream') {
+        reply({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript: 'Live result' }] } });
+        reply({ type: 'Metadata' });
+      }
+    });
+    closeAfterTest.push(server.close);
+    const link = await startConstrainedLink(server.url, bytesPerSecond, 200);
+    closeAfterTest.push(link.close);
+    vi.stubGlobal('window', {
+      yapyap: {
+        apiWebSocket(req: { url: string; headers?: Record<string, string>; protocols?: string[] }, onEvent: (event: LiveSocketEvent) => void) {
+          const manager = createLiveSocketManager((_id, event) => onEvent(event));
+          manager.open('test', req.url, req.headers, req.protocols);
+          return {
+            sendText: (text: string) => manager.sendText('test', text),
+            sendBinary: (bytes: Uint8Array) => manager.sendBinary('test', bytes),
+            close: (code?: number) => manager.close('test', code),
+          };
+        },
+      },
+    });
+    const provider = { ...createDefaultProviders().deepgram, baseUrl: link.url, apiKey: 'local-test' };
+    const live = startDeepgramLive(provider)!;
+    return { server, uploads, provider, live, uploadStartedAt: () => uploadStartedAt, uploadClosed: () => uploadClosed };
+  }
+
+  it('keeps the live path on a slow link when its remaining audio fits within the deadline', async () => {
+    const { live, provider, uploads, server } = await session(16_000, true);
+    const frames = Array.from({ length: 6 }, (_, index) => Buffer.alloc(1024, index + 1));
+    for (const frame of frames) {
+      live.push(new Blob([new Uint8Array(frame)]));
+      await delay(100);
+    }
+    const recording = new Blob(frames.map((frame) => new Uint8Array(frame)), { type: 'audio/webm' });
+
+    await expect(transcribeRecording(live, recording, provider)).resolves.toEqual({ text: 'Live result', live: true });
+    expect(uploads).toHaveLength(0);
+    expect(server.received.filter((frame) => frame.opcode === 2).map((frame) => frame.payload)).toEqual(frames);
+  });
+
+  it('uses one byte-for-byte upload after live exceeds the deadline on a saturated link', async () => {
+    const { live, provider, uploads, uploadStartedAt } = await session(4000, true);
+    const original = new Uint8Array(20_000).fill(42);
+    const recording = new Blob([original], { type: 'audio/webm' });
+    const background = fetch(`${provider.baseUrl}/background-load`, {
+      method: 'POST',
+      body: new Uint8Array(12_000),
+    });
+    void background.catch(() => {});
+    live.push(recording);
+    const started = performance.now();
+
+    await expect(transcribeRecording(live, recording, provider)).resolves.toEqual({ text: 'Full recording recovered', live: false });
+    await expect(background).resolves.toMatchObject({ status: 204 });
+    expect(uploadStartedAt() - started).toBeGreaterThanOrEqual(LIVE_FINISH_TIMEOUT_MS - 100);
+    expect(uploads).toEqual([Buffer.from(original)]);
+  }, 20_000);
+
+  it('reports the batch error when the live connection drops and upload also fails', async () => {
+    const { live, provider, server, uploads } = await session(16_000, false, 'reject');
+    const original = new Uint8Array(1024).fill(1);
+    const recording = new Blob([original], { type: 'audio/webm' });
+    live.push(recording);
+    await waitFor(() => server.received.some((frame) => frame.opcode === 2));
+    server.dropConnections();
+
+    await expect(transcribeRecording(live, recording, provider)).rejects.toThrow('Local provider unavailable');
+    expect(uploads).toEqual([Buffer.from(original)]);
+  });
+
+  it('cancels a stalled fallback request after the live connection is lost', async () => {
+    const { live, provider, server, uploadStartedAt, uploadClosed } = await session(16_000, false, 'stall');
+    const recording = new Blob([new Uint8Array(1024)], { type: 'audio/webm' });
+    live.push(recording);
+    await waitFor(() => server.received.some((frame) => frame.opcode === 2));
+    server.dropConnections();
+    const controller = new AbortController();
+    const result = transcribeRecording(live, recording, provider, {}, controller.signal);
+    void result.catch(() => {});
+    await waitFor(() => uploadStartedAt() > 0);
+
+    controller.abort();
+
+    await waitFor(uploadClosed);
+    await expect(result).resolves.toEqual({ text: '', live: false });
+  });
+});
 
 describe('createLiveSocketManager', () => {
   const servers: TestWsServer[] = [];
