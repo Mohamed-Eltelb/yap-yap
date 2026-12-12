@@ -811,8 +811,14 @@ describe('Multi-Provider Engine', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.anthropic.com/v1/messages');
     expect(init.headers['x-api-key']).toBe('sk-ant-test');
+    expect(init.headers['anthropic-version']).toBe('2023-06-01');
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe('claude-haiku-5-5');
+    expect(body.max_tokens).toBeGreaterThan(0);
+    expect(body.messages[0]).toMatchObject({
+      role: 'user',
+      content: expect.stringContaining('How do I store keys securely?'),
+    });
     expect(body.system).toContain('safeStorage');
   });
 

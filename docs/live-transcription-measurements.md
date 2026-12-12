@@ -44,6 +44,28 @@ These runs used the configured Gemini free-tier key and isolated Electron profil
 
 The trace places the failed run after the server acknowledged the final activity end. The successful run establishes that this pause duration can complete on the free tier. The tests do not establish a cause for the stalled run or measure a difference between account tiers.
 
+## Configured provider checks, 12 December 2026
+
+The isolated Electron harness used synthetic speech and the configured credentials for Deepgram, ElevenLabs, Gemini, Groq, and OpenRouter. The diagnostic deadline for live requests was 8 seconds for the short clip and 12 seconds for the bilingual and continuous clips. The app's normal live wait is four seconds.
+
+| Provider and model | 5.5 seconds of English, live / upload | 32.75 seconds of English and Arabic, live retry |
+| --- | ---: | --- |
+| Deepgram Nova-3 | 3,026 / 14,391 ms | 3,192 ms. Both languages present, with some Arabic recognition errors. |
+| ElevenLabs Scribe v3 Live / Scribe v3 | 5,377 / 10,784 ms | 3,112 ms. Both languages matched the fixture. |
+| Gemini Transcribe Live 1 / Gemini 3.5 Flash-Lite | 7,404 / 15,352 ms | 10,570 ms. Both languages matched the fixture. |
+| Groq Whisper Large V3 | Upload at 12,358 ms | — |
+| Custom OpenRouter Whisper Large V3 Turbo | Upload rejected because the account needed at least $0.50 for audio | — |
+
+The three streaming providers produced matching live and upload transcripts on the short clip. The first bilingual run returned WebSocket 1006 before any stream opened. The retries in the table were successful. The configured Deepgram `conversationalai` model also returned a short upload transcript, with its live attempt reaching the diagnostic deadline.
+
+A separate test used the desktop dictation shortcut with ElevenLabs and live transcription enabled. The app used the batch fallback and saved the complete raw transcript to History in 13,565 ms.
+
+The initial 137-second English run closed before stop with code 1011 on Deepgram. ElevenLabs and Gemini reached the 12-second live deadline. A batch-only check with the same source returned HTTP 408 `SLOW_UPLOAD` on Deepgram, a transport error on ElevenLabs, and 30-second diagnostic timeouts on Gemini and Groq.
+
+A live-only retry traced the provider events. Deepgram closed with `NET-0001`, reporting that it had stopped receiving frames despite the recorder continuing to produce them. ElevenLabs emitted one committed transcript and closed before stop with code 1000. Gemini finalized the first two 60-second turns after approximately 8.3 and 18 seconds, then acknowledged the start of the final turn. No final transcript arrived for that turn before the live deadline. Long live dictation remains unverified on this connection.
+
+The OpenAI Realtime request for both `gpt-transcribe` and `gpt-live-transcribe` and the Claude Messages request were checked against the API documentation and covered by tests with simulated responses. No OpenAI or Claude key was available for an authenticated request. Claude is a text-processing provider in the app. [OpenAI Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription) · [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create)
+
 ## Published pricing
 
 | Streaming model | USD per audio minute |

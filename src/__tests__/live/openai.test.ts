@@ -96,7 +96,7 @@ describe('openai live adapter', () => {
     session?.abort();
   });
 
-  it('sends session.update first with 24 kHz PCM, null turn_detection, plural languages, and sanitized keywords', () => {
+  it.each(['gpt-transcribe', 'gpt-live-transcribe'])('configures documented realtime input for %s', (model) => {
     const stub = createElectronSocketStub();
     vi.stubGlobal('window', {
       yapyap: {
@@ -106,7 +106,7 @@ describe('openai live adapter', () => {
       },
     });
 
-    const session = startOpenAiLive(makeOpenAi({ sttModel: 'gpt-live-transcribe' }), {
+    const session = startOpenAiLive(makeOpenAi({ sttModel: model }), {
       spokenLanguages: ['English', 'Arabic'],
       dictionaryWords: ['Yap Yap', 'bad<tag>\nline', '<>\r\n'],
     })!;
@@ -123,7 +123,7 @@ describe('openai live adapter', () => {
           input: {
             format: { type: 'audio/pcm', rate: 24_000 },
             transcription: {
-              model: 'gpt-live-transcribe',
+              model,
               languages: ['ar', 'en'],
               keywords: ['Yap Yap', 'badtag line'],
             },
