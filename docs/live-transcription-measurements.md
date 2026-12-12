@@ -19,7 +19,7 @@ Tested the development build in Electron 45.3.1 using synthetic speech. The Engl
 - Both attempts with the longer Gemini pause case used the `generationComplete` fix. The retry also used the recorder's pause and resume callbacks and reached both request deadlines.
 - A separate normal-app run used the dictation shortcut in a test profile and saved Deepgram's raw text to History after 2,047 ms. Auto-paste was off for that run.
 
-The elapsed-time samples are smoke tests. OpenAI had no configured key. The ten-dictation matrix per model, stop-to-paste timing, and the Gemini Manual versus Hybrid VAD comparison remain open. The longer and bilingual requests returned transport failures or timed out on the test connection, so the runs do not establish accuracy or latency for those cases. Provider-wide medians and worst-case estimates require a larger successful sample.
+The elapsed-time samples in this section are smoke tests. OpenAI had no configured key. The longer and bilingual requests returned transport failures or timed out in this initial pass. Later retests are below. The ten-dictation matrix per model and stop-to-paste timing remain open. Provider-wide medians and worst-case estimates require a larger successful sample.
 
 ## Gemini retest, 12 December 2026
 
@@ -87,6 +87,38 @@ The four-second deadline applies to the live path. A stalled batch request can s
 
 The user reported that several dictations worked in normal use and felt a little faster than before. Stop-to-paste latency still needs a timed run.
 
+The second-most-recent dictation at the time of verification had a recorded duration of 121.384 seconds. History contained the 152-word ElevenLabs transcript and the saved audio file. The history entry records the configured speech model and has no field identifying whether streaming or the full-file upload supplied the transcript.
+
+## Isolated long recording retests, 12 December 2026
+
+The development build captured the 137-second English fixture through Chromium's test microphone. Each provider ran on its own with no parallel full-file upload. The diagnostic allowed up to 12 seconds after stop. The app's normal live deadline is four seconds.
+
+Deepgram Nova-3 returned the closing sentence and a 362-word live transcript 264 ms after stop. The same clip previously passed on ElevenLabs Scribe v3 Live in 254 ms after stop. These runs each cover one recording and measure time to final text, separately from cleanup and paste.
+
+Gemini Transcribe Live 1 closed with code `1011` before finish on the isolated 137-second retry. The diagnostic received no final result for the recording, and it did not run a batch request. The provider closure would send the normal app flow to the full-file fallback.
+
+## Gemini Manual and Hybrid endpointing, 12 December 2026
+
+A direct WebSocket diagnostic used the configured free-tier key, 100 ms PCM frames paced in real time, and VERBATIM mode. It sent `activityEnd` for Manual or `audioStreamEnd` for Hybrid after the last audio frame. The 16-second pause was part of the audio, so this comparison did not use the app's Pause button or its turn-rotation logic. Each case used a fresh connection. [Google's Manual and Hybrid VAD documentation](https://ai.google.dev/gemini-api/docs/live-api/live-transcribe)
+
+| Synthetic audio | Manual final text relative to stop | Hybrid final text relative to stop |
+| --- | ---: | ---: |
+| Continuous English, 26 seconds | 519 ms | 141 ms |
+| English with 16 seconds of silence, 35.5 seconds total | 394 ms on retry. Initial request closed with `1011` and a high-demand message | 1,807 ms before stop |
+| English and Arabic, 33.52 seconds | 492 ms | 84 ms |
+
+The successful Manual and Hybrid samples returned the same word counts and closing phrases on all three fixtures. Hybrid completed several turns while audio was still streaming. In the paused Hybrid run, it had already delivered the closing phrase and sent no additional completion after `audioStreamEnd` during the observation window. Integrating Hybrid would require collecting completed turns before stop and accounting for a stop that produces no new completion. These protocol-level samples do not measure paste latency or establish which mode is more reliable over longer recordings.
+
+## Upload budget and desktop app comparison, 12 December 2026
+
+The installed Typeless 2.13.0 bundle contains an Opus worker and a chunk-session encoding worker. Wispr Flow 1.6.1710 contains an incremental Opus worker, gRPC dependencies, and a streaming transcription method. This inspection covers packaged client code. Both apps document cloud transcription, and Wispr Flow also documents desktop recovery of the remaining audio when a long live connection drops near the end. [Typeless Data Controls](https://www.typeless.com/data-controls) · [Wispr Flow security and privacy](https://docs.wisprflow.ai/articles/3467817258-security-and-compliance-faq) · [Wispr Flow connection recovery](https://docs.wisprflow.ai/articles/3155947051-troubleshooting-guide-for-no-model-available-error)
+
+On the same 33.56-second English and Arabic fixture, two concurrent Chromium WebM/Opus recorders produced 497,377 bytes (118.6 kbps) at Chromium's default and 92,074 bytes (21.9 kbps) with a 24 kbps target. With a modeled 32 kbps upload budget, the last bytes would drain about 91 seconds after stop for the default and 61 ms after stop for the 24 kbps target. The model replays recorder callback times and includes WebSocket frame headers. It excludes TCP, TLS, retransmissions, and server processing.
+
+One sequential Deepgram Nova-3 upload per encoding took 10,910 ms at the default and 1,622 ms at the lower target. Both returned English and Arabic, with different recognition errors. Each misrecognized one of the two occurrences of “silver lantern,” and the lower-bitrate result preserved the Arabic closing phrase more closely. These two requests establish format compatibility on this fixture. A larger and more varied sample is needed to evaluate accuracy, and a controlled link is needed to attribute the elapsed-time difference to encoding size.
+
+A lower Opus target is compatible with Deepgram's container input and worth evaluating for the compressed fallback. The direct Gemini, ElevenLabs, and OpenAI streams use provider-specific input formats and cannot be switched to Opus through a shared setting. [Deepgram encoding](https://developers.deepgram.com/docs/encoding/) · [Gemini Live transcription](https://ai.google.dev/gemini-api/docs/live-api/live-transcribe) · [ElevenLabs realtime audio formats](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) · [OpenAI Realtime session formats](https://developers.openai.com/api/reference/resources/realtime/subresources/sessions/methods/create)
+
 ## Published pricing
 
 | Streaming model | USD per audio minute |
@@ -101,4 +133,4 @@ Prices checked on 11 December 2026. [Deepgram pricing](https://deepgram.com/pric
 
 The ElevenLabs Realtime endpoint lists a 20% premium for keyterm prompting. [ElevenLabs Realtime endpoint](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)
 
-Keep the four registrations and the opt-in default pending the full measurement matrix. Keep Deepgram and ElevenLabs on the strength of the successful short and paused runs. Keep Gemini with the completion fix and repeat the longer pause cases. Verify both OpenAI models on an authenticated account before drawing provider-specific conclusions.
+Keep the four registrations and the opt-in default pending the full measurement matrix. Deepgram and ElevenLabs have successful short, paused, and isolated long live runs. Gemini still needs a complete live result on a recording over two minutes. Both OpenAI models still need authenticated runs. The reduced Opus bitrate and Hybrid endpointing merit further accuracy and fallback testing before any change to the defaults.
