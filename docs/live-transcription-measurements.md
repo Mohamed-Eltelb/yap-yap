@@ -30,7 +30,19 @@ A direct WebSocket probe authenticated with `x-goog-api-key` and accepted `NO_IN
 | 7.5 seconds of speech with a 50 ms pause | 433 ms | 2,731 ms |
 | 19 seconds of speech with a 16-second pause | Live deadline exceeded at 8,016 ms | 5,788 ms |
 
-The short run returned matching text from live and upload. The longer paused run still needs a successful live result.
+The short run returned matching text from live and upload.
+
+## Free-tier Gemini pause traces, 12 December 2026
+
+These runs used the configured Gemini free-tier key and isolated Electron profiles launched from Codex on the same Windows machine. Antigravity processes were present, so this was not a controlled comparison of network conditions.
+
+| 19 seconds of speech with a 16-second pause | Live result |
+| --- | --- |
+| Looping English fixture, live only | The first turn finalized in 1,187 ms. Gemini acknowledged the second activity end at an audio offset of 19.01 seconds. No final transcript or completion event arrived for the second turn within 45 seconds of stop. |
+| Two distinct English passages, live only | Both turns finalized and both passages were transcribed. The full transcript returned in 460 ms from stop. |
+| Same distinct passages, live and upload in parallel | Live returned the same full transcript in 375 ms. The upload request reached its 30-second diagnostic deadline. |
+
+The trace places the failed run after the server acknowledged the final activity end. The successful run establishes that this pause duration can complete on the free tier. The tests do not establish a cause for the stalled run or measure a difference between account tiers.
 
 ## Published pricing
 
