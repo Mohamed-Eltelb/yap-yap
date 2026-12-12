@@ -83,6 +83,10 @@ In a separate Electron check, the actual preload and main process held a raw Dee
 
 The four-second deadline applies to the live path. A stalled batch request can still wait for the server or transport to error, and Cancel now aborts it. WebSocket frames already accepted by the transport can continue draining through the closing handshake. [WebSocket close behavior](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/close)
 
+## Manual dictation check, 12 December 2026
+
+The user reported that several dictations worked in normal use and felt a little faster than before. Stop-to-paste latency still needs a timed run.
+
 ## Published pricing
 
 | Streaming model | USD per audio minute |
