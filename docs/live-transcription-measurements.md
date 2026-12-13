@@ -19,7 +19,7 @@ Tested the development build in Electron 45.3.1 using synthetic speech. The Engl
 - Both attempts with the longer Gemini pause case used the `generationComplete` fix. The retry also used the recorder's pause and resume callbacks and reached both request deadlines.
 - A separate normal-app run used the dictation shortcut in a test profile and saved Deepgram's raw text to History after 2,047 ms. Auto-paste was off for that run.
 
-The elapsed-time samples in this section are smoke tests. OpenAI had no configured key. The longer and bilingual requests returned transport failures or timed out in this initial pass. Later retests are below. The ten-dictation matrix per model and stop-to-paste timing remain open. Provider-wide medians and worst-case estimates require a larger successful sample.
+The elapsed-time samples in this section are smoke tests. OpenAI had no configured key. The longer and bilingual requests returned transport failures or timed out in this initial pass. Later retests are below. The ten-dictation matrix per model and instrumented stop-to-paste timing remain open. Provider-wide medians and worst-case estimates require a larger successful sample.
 
 ## Gemini retest, 12 December 2026
 
@@ -85,9 +85,13 @@ The four-second deadline applies to the live path. A stalled batch request can s
 
 ## Manual dictation check, 12 December 2026
 
-The user reported that several dictations worked in normal use and felt a little faster than before. Stop-to-paste latency still needs a timed run.
+The user reported that several dictations worked in normal use and felt a little faster than before. These first dictations were untimed.
 
 The second-most-recent dictation at the time of verification had a recorded duration of 121.384 seconds. History contained the 152-word ElevenLabs transcript and the saved audio file. The history entry records the configured speech model and has no field identifying whether streaming or the full-file upload supplied the transcript.
+
+### Manual stop-to-paste comparison, 14 December 2026
+
+The user estimated that text appeared almost immediately with streaming enabled on the first ElevenLabs run and about seven seconds after stop with streaming disabled on the second. History contained both recordings (33.6 and 30.3 seconds). The user confirmed that they used different opening sentences and the same closing phrase. Both saved transcripts matched the words reported for their respective runs. These are approximate timings from one pair of runs. History has no per-run streaming or paste timestamp.
 
 ## Isolated long recording retests, 12 December 2026
 
