@@ -19,7 +19,7 @@ Tested the development build in Electron 45.3.1 using synthetic speech. The Engl
 - Both attempts with the longer Gemini pause case used the `generationComplete` fix. The retry also used the recorder's pause and resume callbacks and reached both request deadlines.
 - A separate normal-app run used the dictation shortcut in a test profile and saved Deepgram's raw text to History after 2,047 ms. Auto-paste was off for that run.
 
-The elapsed-time samples in this section are smoke tests. OpenAI had no configured key. The longer and bilingual requests returned transport failures or timed out in this initial pass. Later retests are below. The ten-dictation matrix per model and instrumented stop-to-paste timing remain open. Provider-wide medians and worst-case estimates require a larger successful sample.
+The elapsed-time samples in this section are smoke tests. OpenAI had no configured key. The longer and bilingual requests returned transport failures or timed out in this initial pass. Later retests and instrumented Windows paste timings are below. Provider-wide medians and worst-case estimates require a larger successful sample.
 
 ## Gemini retest, 12 December 2026
 
@@ -92,6 +92,17 @@ The second-most-recent dictation at the time of verification had a recorded dura
 ### Manual stop-to-paste comparison, 14 December 2026
 
 The user estimated that text appeared almost immediately with streaming enabled on the first ElevenLabs run and about seven seconds after stop with streaming disabled on the second. History contained both recordings (33.6 and 30.3 seconds). The user confirmed that they used different opening sentences and the same closing phrase. Both saved transcripts matched the words reported for their respective runs. These are approximate timings from one pair of runs. History has no per-run streaming or paste timestamp.
+
+### Instrumented Windows paste comparison, 14 December 2026
+
+The development build used a Chromium test microphone with a roughly three-second English fixture, the configured ElevenLabs provider, cleanup disabled, and native auto-paste. A separate temporary Electron editor timestamped the first actual input event. The harness explicitly guarded the native shortcut to that test window. An automatic foreground attempt could not focus the editor reliably, so timing used the runs where the editor successfully held focus. The closing phrase appeared exactly once in each run. Neither paste matched the entire synthetic sentence verbatim.
+
+| Route used | Stop to raw text | Stop hotkey to editor input |
+| --- | ---: | ---: |
+| ElevenLabs Scribe v3 Live | 2,285 ms | 2,932 ms |
+| ElevenLabs Scribe v3 upload | 1,942 ms | 2,088 ms |
+
+The uploads and live sessions ran in separate dictations. The app's own paste completion logs were 2,941 ms and 2,100 ms respectively. These two samples include OS delivery and show that the latency advantage can vary per run. The manual timings above used a different, longer recording.
 
 ## Isolated long recording retests, 12 December 2026
 
