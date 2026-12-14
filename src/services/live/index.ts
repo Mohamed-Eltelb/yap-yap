@@ -3,7 +3,7 @@ import { PROVIDER_CATALOG } from '../providers/catalog';
 import type { TranscribeOptions } from '../providers/engine';
 import { deepgramLiveQuery, startDeepgramLive } from './deepgram';
 import { elevenLabsLiveModel, startElevenLabsLive } from './elevenlabs';
-import { geminiLanguageCodes, startGeminiLive } from './gemini';
+import { geminiLiveLanguageCode, startGeminiLive } from './gemini';
 import { openAiLiveModel, startOpenAiLive } from './openai';
 import type { LiveTranscription } from './types';
 
@@ -26,7 +26,7 @@ const LIVE_PROVIDERS: Partial<Record<ProviderId, LiveProviderEntry>> = {
     start: startElevenLabsLive,
   },
   gemini: {
-    supports: (_provider, options) => geminiLanguageCodes(options ?? {}) !== undefined,
+    supports: (_provider, options) => geminiLiveLanguageCode(options ?? {}) !== undefined,
     start: startGeminiLive,
   },
   openai: {

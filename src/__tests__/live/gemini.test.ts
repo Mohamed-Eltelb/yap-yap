@@ -3,7 +3,7 @@ import { createDefaultProviders } from '../../services/providers/catalog';
 import {
   GEMINI_LIVE_MODEL,
   GEMINI_TURN_ROTATE_MS,
-  geminiLanguageCodes,
+  geminiLiveLanguageCode,
   startGeminiLive,
 } from '../../services/live/gemini';
 import type { ProviderConfig } from '../../types/app';
@@ -17,6 +17,8 @@ function makeGemini(overrides: Partial<ProviderConfig> = {}): ProviderConfig {
   };
 }
 
+const english = { spokenLanguages: ['English'] };
+
 describe('gemini live adapter', () => {
   beforeEach(() => {
     FakeWebSocket.reset();
@@ -28,40 +30,35 @@ describe('gemini live adapter', () => {
     vi.unstubAllGlobals();
   });
 
-  it('maps spokenLanguages and languageVariants to BCP-47 codes and returns undefined for Urdu/Albanian', () => {
+  it('maps a single supported language and variant to its BCP-47 locale', () => {
     expect(GEMINI_LIVE_MODEL).toBe('gemini-transcribe-live-1');
     expect(GEMINI_TURN_ROTATE_MS).toBe(60_000);
 
-    expect(geminiLanguageCodes({})).toEqual([]);
-    expect(geminiLanguageCodes({ spokenLanguages: [] })).toEqual([]);
+    for (const [language, variant, code] of [
+      ['English', 'English (UK)', 'en-GB'],
+      ['Arabic', 'Arabic (Egypt)', 'ar-EG'],
+      ['English', 'English (US)', 'en-US'],
+      ['Spanish', 'Spanish (United States)', 'es-US'],
+      ['Chinese', 'Traditional Chinese (Hong Kong)', 'yue-Hant-HK'],
+      ['Portuguese', 'Portuguese (Brazil)', 'pt-BR'],
+      ['French', 'French (France)', 'fr-FR'],
+      ['Spanish', 'Spanish (Mexico)', 'es-419'],
+      ['Chinese', 'Simplified Chinese (Mainland China)', 'cmn-Hans-CN'],
+      ['Portuguese', 'Portuguese (Portugal)', 'pt-PT'],
+    ]) {
+      expect(geminiLiveLanguageCode({ spokenLanguages: [language], languageVariants: [variant] })).toBe(code);
+    }
 
-    expect(
-      geminiLanguageCodes({
-        spokenLanguages: ['English', 'Arabic'],
-        languageVariants: ['English (UK)', 'Arabic (Egypt)'],
-      }),
-    ).toEqual(['en-GB', 'ar-EG']);
+    for (const [language, code] of [
+      ['Afrikaans', 'af-ZA'], ['Amharic', 'am-ET'], ['Dutch', 'nl-NL'], ['German', 'de-DE'],
+      ['Hindi', 'hi-IN'], ['Japanese', 'ja-JP'], ['Korean', 'ko-KR'], ['Turkish', 'tr-TR'],
+    ]) {
+      expect(geminiLiveLanguageCode({ spokenLanguages: [language] })).toBe(code);
+    }
+    expect(geminiLiveLanguageCode({ spokenLanguages: ['English', 'English'] })).toBe('en-US');
+  });
 
-    expect(
-      geminiLanguageCodes({
-        spokenLanguages: ['English', 'Spanish', 'Chinese', 'Portuguese', 'French'],
-        languageVariants: [
-          'English (US)',
-          'Spanish (United States)',
-          'Traditional Chinese (Hong Kong)',
-          'Portuguese (Brazil)',
-          'French (France)',
-        ],
-      }),
-    ).toEqual(['en-US', 'es-US', 'yue-Hant-HK', 'pt-BR', 'fr-FR']);
-
-    expect(
-      geminiLanguageCodes({
-        spokenLanguages: ['Spanish', 'Chinese', 'Portuguese'],
-        languageVariants: ['Spanish (Mexico)', 'Simplified Chinese (Mainland China)', 'Portuguese (Portugal)'],
-      }),
-    ).toEqual(['es-419', 'cmn-Hans-CN', 'pt-PT']);
-
+  it('uses the batch path without opening a socket for auto-detect, multiple languages, or unsupported locales', () => {
     for (const [language, variant] of [
       ['English', 'English (AU)'],
       ['English', 'English (CA)'],
@@ -69,19 +66,15 @@ describe('gemini live adapter', () => {
       ['Spanish', 'Spanish (Spain)'],
       ['Chinese', 'Traditional Chinese (Taiwan)'],
     ]) {
-      expect(geminiLanguageCodes({ spokenLanguages: [language], languageVariants: [variant] })).toBeUndefined();
+      const options = { spokenLanguages: [language], languageVariants: [variant] };
+      expect(startGeminiLive(makeGemini(), options)).toBeUndefined();
     }
 
-    expect(
-      geminiLanguageCodes({
-        spokenLanguages: ['Afrikaans', 'Amharic', 'Dutch', 'German', 'Hindi', 'Japanese', 'Korean', 'Turkish'],
-      }),
-    ).toEqual(['af-ZA', 'am-ET', 'nl-NL', 'de-DE', 'hi-IN', 'ja-JP', 'ko-KR', 'tr-TR']);
-
-    expect(geminiLanguageCodes({ spokenLanguages: ['Urdu'] })).toBeUndefined();
-    expect(geminiLanguageCodes({ spokenLanguages: ['English', 'Albanian'] })).toBeUndefined();
-
-    expect(startGeminiLive(makeGemini({ apiKey: '   ' }), {})).toBeUndefined();
+    expect(startGeminiLive(makeGemini())).toBeUndefined();
+    expect(startGeminiLive(makeGemini(), { spokenLanguages: [] })).toBeUndefined();
+    expect(startGeminiLive(makeGemini(), { spokenLanguages: ['English', 'Arabic'] })).toBeUndefined();
+    expect(startGeminiLive(makeGemini(), { spokenLanguages: ['English', 'Albanian'] })).toBeUndefined();
+    expect(startGeminiLive(makeGemini({ apiKey: '   ' }), english)).toBeUndefined();
     expect(startGeminiLive(makeGemini(), { spokenLanguages: ['Urdu'] })).toBeUndefined();
     expect(startGeminiLive(makeGemini(), { spokenLanguages: ['Albanian'] })).toBeUndefined();
     expect(FakeWebSocket.instances).toHaveLength(0);
@@ -93,7 +86,7 @@ describe('gemini live adapter', () => {
         apiKey: 'AIza+key/1',
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
       }),
-      {},
+      english,
     );
     expect(session).toBeDefined();
     expect(session?.providerId).toBe('gemini');
@@ -155,7 +148,7 @@ describe('gemini live adapter', () => {
     const apiWebSocket = vi.fn(() => ({ sendText: vi.fn(), sendBinary: vi.fn(), close: vi.fn() }));
     vi.stubGlobal('window', { yapyap: { apiWebSocket } });
 
-    const session = startGeminiLive(makeGemini({ apiKey: 'test-key' }), {})!;
+    const session = startGeminiLive(makeGemini({ apiKey: 'test-key' }), english)!;
     expect(apiWebSocket).toHaveBeenCalledWith({
       url: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
       headers: { 'x-goog-api-key': 'test-key' },
@@ -166,8 +159,8 @@ describe('gemini live adapter', () => {
   it('includes mode VERBATIM and customVocabulary in setup', () => {
     const words = Array.from({ length: 1005 }, (_, i) => `term_${i}`);
     const session = startGeminiLive(makeGemini(), {
-      spokenLanguages: ['English', 'Arabic'],
-      languageVariants: ['English (UK)', 'Arabic (Egypt)'],
+      spokenLanguages: ['English'],
+      languageVariants: ['English (UK)'],
       dictionaryWords: ['  ', ...words],
     })!;
     const ws = FakeWebSocket.instances[0];
@@ -184,7 +177,7 @@ describe('gemini live adapter', () => {
         },
         inputAudioTranscription: {
           mode: 'VERBATIM',
-          languageCodes: ['en-GB', 'ar-EG'],
+          languageCodes: ['en-GB'],
           customVocabulary: words.slice(0, 1000),
         },
       },
@@ -195,7 +188,7 @@ describe('gemini live adapter', () => {
   });
 
   it('ends the active turn on pause and starts a new one on resume', async () => {
-    const session = startGeminiLive(makeGemini(), {})!;
+    const session = startGeminiLive(makeGemini(), english)!;
     const ws = FakeWebSocket.instances[0];
     ws.open();
     ws.message({ setupComplete: {} });
@@ -246,7 +239,7 @@ describe('gemini live adapter', () => {
   });
 
   it('finishes on generationComplete alone and decodes binary transcript frames', async () => {
-    const session = startGeminiLive(makeGemini(), {})!;
+    const session = startGeminiLive(makeGemini(), english)!;
     const ws = FakeWebSocket.instances[0];
     ws.open();
     ws.message({ setupComplete: {} });
@@ -280,7 +273,7 @@ describe('gemini live adapter', () => {
   });
 
   it('rotates turns every 60 s (960,000 samples) and waits for setupComplete on finish with buffered audio', async () => {
-    const session = startGeminiLive(makeGemini(), {})!;
+    const session = startGeminiLive(makeGemini(), english)!;
     const ws = FakeWebSocket.instances[0];
     ws.open();
 
@@ -317,7 +310,7 @@ describe('gemini live adapter', () => {
   });
 
   it('resolves empty string and closes cleanly on finish when no audio was sent', async () => {
-    const session = startGeminiLive(makeGemini(), {})!;
+    const session = startGeminiLive(makeGemini(), english)!;
     const ws = FakeWebSocket.instances[0];
     ws.open();
     ws.message({ setupComplete: {} });
@@ -328,7 +321,7 @@ describe('gemini live adapter', () => {
   });
 
   it('rejects an interrupted turn after an earlier turn completed', async () => {
-    const session = startGeminiLive(makeGemini(), {})!;
+    const session = startGeminiLive(makeGemini(), english)!;
     const ws = FakeWebSocket.instances[0];
     ws.open();
     ws.message({ setupComplete: {} });
@@ -343,13 +336,13 @@ describe('gemini live adapter', () => {
   });
 
   it('rejects on close before setupComplete, on unfinished close, and on goAway before finish', async () => {
-    const s1 = startGeminiLive(makeGemini(), {})!;
+    const s1 = startGeminiLive(makeGemini(), english)!;
     const ws1 = FakeWebSocket.instances[0];
     ws1.open();
     ws1.close(1000);
     await expect(s1.finish()).rejects.toThrow(/setup/i);
 
-    const s2 = startGeminiLive(makeGemini(), {})!;
+    const s2 = startGeminiLive(makeGemini(), english)!;
     const ws2 = FakeWebSocket.instances[1];
     ws2.open();
     ws2.message({ setupComplete: {} });
@@ -357,7 +350,7 @@ describe('gemini live adapter', () => {
     ws2.message({ goAway: { timeLeft: '5s' } });
     await expect(s2.finish()).rejects.toThrow(/goAway/i);
 
-    const s3 = startGeminiLive(makeGemini(), {})!;
+    const s3 = startGeminiLive(makeGemini(), english)!;
     const ws3 = FakeWebSocket.instances[2];
     ws3.open();
     ws3.message({ setupComplete: {} });

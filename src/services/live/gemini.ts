@@ -68,28 +68,14 @@ function resolveGeminiLanguageCode(name: string, dialects: string[]): string | u
   return FIXED_LANGUAGE_CODES[name];
 }
 
-/**
- * Maps selected spoken languages and dialect variants to Gemini Live BCP-47 codes.
- * Returns `[]` for auto-detect, or `undefined` if an unsupported language is selected.
- */
-export function geminiLanguageCodes(options: TranscribeOptions): string[] | undefined {
+/** Returns the Gemini Live locale for a supported single-language setting. */
+export function geminiLiveLanguageCode(options: TranscribeOptions): string | undefined {
   const { languages, dialects } = speechLanguages(options.spokenLanguages, options.languageVariants);
-  if (languages.length === 0) return [];
+  // Manual endpointing can omit part of a turn when the speaker switches languages.
+  if (languages.length !== 1) return undefined;
   // Keep the user's dialect and script preferences on the batch path.
   if (dialects.some((variant) => UNLISTED_LOCALE_VARIANTS.has(variant))) return undefined;
-
-  const allowedNames = new Set<string>(languages.map((language) => language.name));
-  const seen = new Set<string>();
-  const codes: string[] = [];
-
-  for (const requested of options.spokenLanguages ?? []) {
-    if (seen.has(requested) || !allowedNames.has(requested)) continue;
-    seen.add(requested);
-    const code = resolveGeminiLanguageCode(requested, dialects);
-    if (!code) return undefined;
-    codes.push(code);
-  }
-  return codes;
+  return resolveGeminiLanguageCode(languages[0].name, dialects);
 }
 
 function geminiWebSocketUrl(provider: ProviderConfig): string | undefined {
@@ -104,7 +90,7 @@ function geminiWebSocketUrl(provider: ProviderConfig): string | undefined {
   }
 }
 
-function buildSetupMessage(languageCodes: string[], dictionaryWords: string[] | undefined) {
+function buildSetupMessage(languageCode: string, dictionaryWords: string[] | undefined) {
   const customVocabulary = (dictionaryWords ?? [])
     .map((word) => word.trim())
     .filter(Boolean)
@@ -120,7 +106,7 @@ function buildSetupMessage(languageCodes: string[], dictionaryWords: string[] | 
       },
       inputAudioTranscription: {
         mode: 'VERBATIM',
-        languageCodes,
+        languageCodes: [languageCode],
         ...(customVocabulary.length > 0 ? { customVocabulary } : {}),
       },
     },
@@ -151,8 +137,8 @@ export function startGeminiLive(
   const key = provider.apiKey.trim();
   if (!key) return undefined;
 
-  const languageCodes = geminiLanguageCodes(options);
-  if (languageCodes === undefined) return undefined;
+  const languageCode = geminiLiveLanguageCode(options);
+  if (languageCode === undefined) return undefined;
 
   const wsUrl = geminiWebSocketUrl(provider);
   if (!wsUrl) return undefined;
@@ -412,7 +398,7 @@ export function startGeminiLive(
     }
   });
 
-  socket.send(JSON.stringify(buildSetupMessage(languageCodes, options.dictionaryWords)));
+  socket.send(JSON.stringify(buildSetupMessage(languageCode, options.dictionaryWords)));
 
   return {
     providerId: 'gemini',

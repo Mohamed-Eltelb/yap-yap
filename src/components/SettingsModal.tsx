@@ -681,7 +681,7 @@ export function SettingsModal({
                           Transcribe while you speak
                         </div>
                         <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                          Sends audio to your speech provider as you talk, so text arrives sooner. Works with Deepgram, ElevenLabs, OpenAI, and Gemini; Groq and custom servers transcribe after you stop.
+                          Sends audio to Deepgram, ElevenLabs, OpenAI, or Gemini as you talk. Gemini streams when one supported spoken language is selected. Other configurations transcribe after you stop.
                         </p>
                       </div>
                       <Toggle

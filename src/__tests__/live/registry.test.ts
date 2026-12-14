@@ -28,7 +28,8 @@ describe('live transcription registry', () => {
     expect(supportsLiveTranscription({ ...providers.elevenlabs, sttModel: 'scribe_v2' })).toBe(true);
     expect(supportsLiveTranscription({ ...providers.elevenlabs, sttModel: 'scribe_v2_medical' })).toBe(false);
 
-    expect(supportsLiveTranscription(providers.gemini)).toBe(true);
+    expect(supportsLiveTranscription(providers.gemini)).toBe(false);
+    expect(supportsLiveTranscription(providers.gemini, { spokenLanguages: ['English', 'Arabic'] })).toBe(false);
     expect(supportsLiveTranscription(providers.gemini, { spokenLanguages: ['English'] })).toBe(true);
     expect(supportsLiveTranscription(providers.gemini, { spokenLanguages: ['Albanian'] })).toBe(false);
     expect(supportsLiveTranscription(providers.gemini, { spokenLanguages: ['Urdu'] })).toBe(false);
@@ -100,7 +101,7 @@ describe('live transcription registry', () => {
     expect(elSession?.input).toEqual({ kind: 'pcm16', sampleRate: 16000 });
     elSession?.abort();
 
-    const geminiSession = startLiveTranscription({ ...providers.gemini, apiKey: 'AIza_test' }, {});
+    const geminiSession = startLiveTranscription({ ...providers.gemini, apiKey: 'AIza_test' }, { spokenLanguages: ['English'] });
     expect(geminiSession).toBeDefined();
     expect(geminiSession?.providerId).toBe('gemini');
     expect(geminiSession?.input).toEqual({ kind: 'pcm16', sampleRate: 16000 });
