@@ -101,6 +101,10 @@ Deepgram Nova-3 returned the closing sentence and a 362-word live transcript 264
 
 Gemini Transcribe Live 1 closed with code `1011` before finish on the isolated 137-second retry. The diagnostic received no final result for the recording, and it did not run a batch request. The provider closure would send the normal app flow to the full-file fallback.
 
+### Gemini isolated retest, 14 December 2026
+
+The development build streamed a new synthetic English passage through the normal Electron recording and Gemini adapter. A single live connection used the configured free-tier key with no paired full-file upload. All three turns completed and the live result included the opening, middle, and final check phrases. The 129.2-second recording returned a 300-word transcript 220 ms after stop, including 92 ms to stop the recorder. The server completed the first two turns at the 60- and 120-second audio offsets, and the final turn after stop. This verifies a complete live result beyond two minutes. It does not explain the earlier `1011` closure.
+
 ## Gemini Manual and Hybrid endpointing, 12 December 2026
 
 A direct WebSocket diagnostic used the configured free-tier key, 100 ms PCM frames paced in real time, and VERBATIM mode. It sent `activityEnd` for Manual or `audioStreamEnd` for Hybrid after the last audio frame. The 16-second pause was part of the audio, so this comparison did not use the app's Pause button or its turn-rotation logic. Each case used a fresh connection. [Google's Manual and Hybrid VAD documentation](https://ai.google.dev/gemini-api/docs/live-api/live-transcribe)
@@ -137,4 +141,4 @@ Prices checked on 11 December 2026. [Deepgram pricing](https://deepgram.com/pric
 
 The ElevenLabs Realtime endpoint lists a 20% premium for keyterm prompting. [ElevenLabs Realtime endpoint](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)
 
-Keep the four registrations and the opt-in default pending the full measurement matrix. Deepgram and ElevenLabs have successful short, paused, and isolated long live runs. Gemini still needs a complete live result on a recording over two minutes. Both OpenAI models still need authenticated runs. The reduced Opus bitrate and Hybrid endpointing merit further accuracy and fallback testing before any change to the defaults.
+Keep the four registrations and the opt-in default pending the full measurement matrix. Deepgram, ElevenLabs, and Gemini have successful short, paused, and isolated long live runs. The cause of the earlier Gemini close on a long recording remains unverified. Both OpenAI models still need authenticated runs. The reduced Opus bitrate and Hybrid endpointing merit further accuracy and fallback testing before any change to the defaults.
