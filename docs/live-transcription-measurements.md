@@ -95,7 +95,7 @@ The user estimated that text appeared almost immediately with streaming enabled 
 
 ### Instrumented Windows paste comparison, 14 December 2026
 
-The development build used a Chromium test microphone with a roughly three-second English fixture, the configured ElevenLabs provider, cleanup disabled, and native auto-paste. A separate temporary Electron editor timestamped the first actual input event. The harness explicitly guarded the native shortcut to that test window. An automatic foreground attempt could not focus the editor reliably, so timing used the runs where the editor successfully held focus. The closing phrase appeared exactly once in each run. Neither paste matched the entire synthetic sentence verbatim.
+The development build used a Chromium test microphone with a roughly three-second English fixture, the configured ElevenLabs provider, cleanup disabled, and native auto-paste. A separate temporary Electron editor timestamped the first actual input event. The harness explicitly guarded the native shortcut to that test window. An automatic foreground attempt could not focus the editor reliably, so timing used the runs where the editor successfully held focus. The closing phrase appeared exactly once in each run. Both results differed from the full synthetic sentence.
 
 | Route used | Stop to raw text | Stop hotkey to editor input |
 | --- | ---: | ---: |
@@ -128,6 +128,10 @@ A direct WebSocket diagnostic used the configured free-tier key, 100 ms PCM fram
 
 The successful Manual and Hybrid samples returned the same word counts and closing phrases on all three fixtures. Hybrid completed several turns while audio was still streaming. In the paused Hybrid run, it had already delivered the closing phrase and sent no additional completion after `audioStreamEnd` during the observation window. Integrating Hybrid would require collecting completed turns before stop and accounting for a stop that produces no new completion. These protocol-level samples do not measure paste latency or establish which mode is more reliable over longer recordings.
 
+### Bilingual finalization failure, 14 December 2026
+
+On a new 28-second English and Egyptian Arabic fixture, the app's Gemini live path returned only the Arabic half in 439 ms. The batch path returned both languages. The app's WebSocket trace contained one final transcript event carrying the Arabic. A direct-WebSocket replay of the same audio reproduced this with explicit `en-US` and `ar-EG` language hints and with automatic language detection. In both cases the interim output contained both languages and the server sent only Arabic as final. Hybrid with the same explicit hints returned both languages in three final events and completed its last turn 276 ms after stop. This identifies a provider endpointing difference on this fixture. Interim text is speculative and the app uses finalized results. [Google's transcript event contract](https://ai.google.dev/gemini-api/docs/live-api/live-transcribe)
+
 ## Upload budget and desktop app comparison, 12 December 2026
 
 The installed Typeless 2.13.0 bundle contains an Opus worker and a chunk-session encoding worker. Wispr Flow 1.6.1710 contains an incremental Opus worker, gRPC dependencies, and a streaming transcription method. This inspection covers packaged client code. Both apps document cloud transcription, and Wispr Flow also documents desktop recovery of the remaining audio when a long live connection drops near the end. [Typeless Data Controls](https://www.typeless.com/data-controls) · [Wispr Flow security and privacy](https://docs.wisprflow.ai/articles/3467817258-security-and-compliance-faq) · [Wispr Flow connection recovery](https://docs.wisprflow.ai/articles/3155947051-troubleshooting-guide-for-no-model-available-error)
@@ -137,6 +141,30 @@ On the same 33.56-second English and Arabic fixture, two concurrent Chromium Web
 One sequential Deepgram Nova-3 upload per encoding took 10,910 ms at the default and 1,622 ms at the lower target. Both returned English and Arabic, with different recognition errors. Each misrecognized one of the two occurrences of “silver lantern,” and the lower-bitrate result preserved the Arabic closing phrase more closely. These two requests establish format compatibility on this fixture. A larger and more varied sample is needed to evaluate accuracy, and a controlled link is needed to attribute the elapsed-time difference to encoding size.
 
 A lower Opus target is compatible with Deepgram's container input and worth evaluating for the compressed fallback. The direct Gemini, ElevenLabs, and OpenAI streams use provider-specific input formats and cannot be switched to Opus through a shared setting. [Deepgram encoding](https://developers.deepgram.com/docs/encoding/) · [Gemini Live transcription](https://ai.google.dev/gemini-api/docs/live-api/live-transcribe) · [ElevenLabs realtime audio formats](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) · [OpenAI Realtime session formats](https://developers.openai.com/api/reference/resources/realtime/subresources/sessions/methods/create)
+
+## Dictation timing matrix, 14 December 2026
+
+The development build captured synthetic speech in real time through Chromium's test microphone and ran the app's actual live adapters and batch providers. The set contains three short clips (2.6–3.4 seconds), four medium clips (20.8–28.4 seconds, including English and Egyptian Arabic), two continuous English clips over two minutes, and one 27.5-second clip with 16 seconds of silence. The pause was part of the fixture. Each comparison started one upload of the same recorded Blob while the live path finalized. Provider sessions ran sequentially. Timings start at the stop action and include recorder shutdown. The diagnostic allowed 12 seconds after shutdown for live and 30 seconds for the batch request. To estimate what the app would accept live, the four-second window is measured from recorder shutdown as in the app.
+
+| Live model | Live results within app window | Live median / slowest result | Upload results received | Upload median / slowest result |
+| --- | ---: | ---: | ---: | ---: |
+| ElevenLabs Scribe v3 Live | 9/10 | 331 / 6,899 ms | 9/10 | 5,681 / 25,859 ms |
+| Deepgram Nova-3 | 8/10 | 312 / 7,708 ms | 9/10 | 4,393 / 29,835 ms |
+| Gemini Transcribe Live 1 | 9/10 | 479 / 5,928 ms | 8/10 | 6,740 / 13,070 ms |
+
+Medians and slowest results use responses received by the diagnostic deadlines. Deepgram returned nine live results, and ElevenLabs and Gemini returned ten each. The four upload timeouts were on the long clips. The four-second columns measure whether the live result arrived in time to use. They include Gemini's timely but incomplete bilingual result.
+
+| Model | 129-second live / upload | 127-second live / upload |
+| --- | ---: | ---: |
+| ElevenLabs | 1,901 / 25,859 ms | 6,899 ms / upload deadline |
+| Deepgram | 7,708 ms / upload deadline | Connection closed with `1006` before opening / 29,835 ms |
+| Gemini | 270 ms / upload deadline | 5,928 ms / upload deadline |
+
+Every long transcript returned by either path included all three check phrases. The normal app would fall back on the three late live results and the Deepgram connection failure. During the matrix, uploads ran in parallel with live finalization and used a diagnostic deadline. In normal use the upload starts after the live attempt fails.
+
+On the paired results, matching text after case and punctuation normalization occurred in 5 of 9 ElevenLabs pairs, 6 of 8 Deepgram pairs, and 3 of 8 Gemini pairs. The pairs differed by 11, 6, and 48 word edits respectively. The incomplete Gemini bilingual result accounts for 39 of its 48 edits. ElevenLabs and Deepgram included both languages, with recognition differences in the Arabic ending. The word edits compare the live text with the upload text, independent of the spoken reference.
+
+No OpenAI key was configured, so the two OpenAI models remain covered by the documented request contract and simulated tests. The separate Windows paste comparison instrumented one ElevenLabs live run and one upload run.
 
 ## Published pricing
 
@@ -152,4 +180,4 @@ Prices checked on 11 December 2026. [Deepgram pricing](https://deepgram.com/pric
 
 The ElevenLabs Realtime endpoint lists a 20% premium for keyterm prompting. [ElevenLabs Realtime endpoint](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)
 
-Keep the four registrations and the opt-in default pending the full measurement matrix. Deepgram, ElevenLabs, and Gemini have successful short, paused, and isolated long live runs. The cause of the earlier Gemini close on a long recording remains unverified. Both OpenAI models still need authenticated runs. The reduced Opus bitrate and Hybrid endpointing merit further accuracy and fallback testing before any change to the defaults.
+Keep the four registrations and the opt-in default. Deepgram, ElevenLabs, and Gemini have successful short, paused, and isolated long live runs. The measured outages and late results support retaining full-file fallback. Gemini Manual endpointing can lose finalized text when languages change within one turn, so investigate Hybrid's end-of-stream behavior before changing the Gemini adapter. Both OpenAI models still need authenticated runs. The reduced Opus bitrate merits a wider accuracy comparison.
