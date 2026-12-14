@@ -81,7 +81,9 @@ An automated loopback relay limits the upload rate across connections and delays
 
 In a separate Electron check, the actual preload and main process held a raw Deepgram upload and a multipart ElevenLabs upload open against a local server. Cancel closed the corresponding HTTP connection in 5 ms and 3 ms respectively. The ElevenLabs request stayed open until it was cancelled separately.
 
-The four-second deadline applies to the live path. A stalled batch request can still wait for the server or transport to error, and Cancel now aborts it. WebSocket frames already accepted by the transport can continue draining through the closing handshake. [WebSocket close behavior](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/close)
+The four-second deadline applies to the live path. A stalled batch request can still wait for the server or transport to error, and Cancel aborts it. On desktop, cancel and fallback terminate the live WebSocket without waiting for a closing handshake. A loopback regression test verified termination while audio was queued behind a stalled connection. The browser WebSocket API uses a graceful close, which can drain queued frames. [Browser WebSocket close behavior](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/close)
+
+On 14 December 2026, an isolated Electron run paused the ElevenLabs recorder for 20 seconds, then resumed it. Both synthetic check phrases appeared in the live result, which arrived 264 ms after stop was requested. A separate short Gemini replay with the configured free-tier key returned the expected phrase 271 ms after stop was requested. Both runs used live transcription only.
 
 ## Manual dictation check, 12 December 2026
 

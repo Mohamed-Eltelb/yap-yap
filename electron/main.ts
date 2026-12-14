@@ -1737,9 +1737,9 @@ app.whenReady().then(() => {
     liveSocketsBySender.get(e.sender.id)?.sendBinary(req.id, bytes);
   });
 
-  ipcMain.on('api:ws-close', (e, req: { id: string; code?: number }) => {
+  ipcMain.on('api:ws-close', (e, req: { id: string; code?: number; discardPending?: boolean }) => {
     if (typeof req?.id !== 'string') return;
-    liveSocketsBySender.get(e.sender.id)?.close(req.id, req.code);
+    liveSocketsBySender.get(e.sender.id)?.close(req.id, req.code, req.discardPending === true);
   });
 });
 

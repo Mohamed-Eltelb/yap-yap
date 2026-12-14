@@ -1,4 +1,4 @@
-import { decodeSocketData, decodeSocketDataSync, type LiveSocketEvent } from '../../../electron/liveSocket';
+import type { LiveSocketEvent } from '../../../electron/liveSocket';
 
 export interface QueuedSocket {
   send(data: string | Uint8Array | Blob): void;
@@ -16,7 +16,23 @@ type QueueItem =
 interface TransportHandle {
   sendText(text: string): void;
   sendBinary(data: Uint8Array): void;
-  close(code?: number): void;
+  close(code?: number, discardPending?: boolean): void;
+}
+
+function decodeSocketDataSync(data: unknown, decoder: TextDecoder): string | null {
+  if (typeof data === 'string') return data;
+  if (data instanceof ArrayBuffer) return decoder.decode(new Uint8Array(data));
+  if (ArrayBuffer.isView(data)) {
+    return decoder.decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  }
+  return null;
+}
+
+async function decodeSocketData(data: unknown, decoder: TextDecoder): Promise<string> {
+  const sync = decodeSocketDataSync(data, decoder);
+  if (sync !== null) return sync;
+  if (data instanceof Blob) return decoder.decode(new Uint8Array(await data.arrayBuffer()));
+  return String(data ?? '');
 }
 
 export function openQueuedSocket(
@@ -33,6 +49,7 @@ export function openQueuedSocket(
   let transportClosed = false;
   let transportClosing = false;
   let closeRequested = false;
+  let abortRequested = false;
 
   const listeners: Array<(data: string) => void> = [];
   const opQueue: QueueItem[] = [];
@@ -43,10 +60,11 @@ export function openQueuedSocket(
   let transport: TransportHandle;
   let cleanupUnload: (() => void) | undefined;
 
-  const closeTransport = () => {
-    if (transportClosed || transportClosing) return;
+  const closeTransport = (discardPending = false) => {
+    if (transportClosed || (transportClosing && !discardPending)) return;
     transportClosing = true;
-    transport.close(1000);
+    if (discardPending) transport.close(1000, true);
+    else transport.close(1000);
   };
 
   const deliverMessage = (data: string) => {
@@ -178,11 +196,14 @@ export function openQueuedSocket(
   }
 
   const closeSocket = (discardPending = false) => {
-    if (transportClosed || transportClosing || (closeRequested && !discardPending)) return;
+    if (transportClosed || abortRequested || (closeRequested && !discardPending)) return;
+    // Electron can terminate a transport even if a graceful close has already begun.
+    if (transportClosing && !apiWs) return;
     closeRequested = true;
+    abortRequested = discardPending;
     if (discardPending || !opened || opQueue.length === 0) {
       opQueue.length = 0;
-      closeTransport();
+      closeTransport(discardPending);
       return;
     }
     opQueue.push({ kind: 'close' });

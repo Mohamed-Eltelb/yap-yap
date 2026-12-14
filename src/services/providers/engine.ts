@@ -108,7 +108,7 @@ declare global {
       ) => {
         sendText: (text: string) => void;
         sendBinary: (data: Uint8Array) => void;
-        close: (code?: number) => void;
+        close: (code?: number, discardPending?: boolean) => void;
       };
     };
   }

@@ -330,7 +330,7 @@ describe('elevenlabs live adapter', () => {
     expect(stub.close).toHaveBeenCalledWith(1000);
   });
 
-  it('does not send audio while paused', () => {
+  it('sends only synthetic silence on a long pause and stops keepalives on resume or abort', () => {
     const stub = createElectronSocketStub();
     vi.stubGlobal('window', {
       yapyap: {
@@ -343,14 +343,32 @@ describe('elevenlabs live adapter', () => {
     const session = startElevenLabsLive(makeElevenLabs(), {})!;
     stub.emit({ type: 'open' });
 
-    session.pause();
-    session.push(Int16Array.of(10, 20));
-    expect(stub.sendText).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      session.pause();
+      session.pause();
+      session.push(Int16Array.of(10, 20));
+      expect(stub.sendText).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(20_000);
+      expect(stub.sendText).toHaveBeenCalledTimes(4);
+      for (const [raw] of stub.sendText.mock.calls) {
+        const chunk = JSON.parse(raw);
+        expect(chunk.commit).toBe(false);
+        expect(Buffer.from(chunk.audio_base_64, 'base64')).toEqual(Buffer.alloc(3200));
+      }
 
-    session.resume();
-    session.push(Int16Array.of(1, -1));
-    expect(stub.sendText).toHaveBeenCalledTimes(1);
-    session.abort();
+      session.resume();
+      session.push(Int16Array.of(1, -1));
+      vi.advanceTimersByTime(20_000);
+      expect(stub.sendText).toHaveBeenCalledTimes(5);
+      session.pause();
+      session.abort();
+      vi.advanceTimersByTime(20_000);
+      expect(stub.sendText).toHaveBeenCalledTimes(5);
+    } finally {
+      session.abort();
+      vi.useRealTimers();
+    }
   });
 
   it('rejects on any Scribe error message_type', async () => {

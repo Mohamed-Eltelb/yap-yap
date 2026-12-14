@@ -272,6 +272,24 @@ describe('gemini live adapter', () => {
     expect(ws.closeCalls).toContainEqual({ code: 1000, reason: undefined });
   });
 
+  it('waits for the final input transcript when turn completion arrives first', async () => {
+    const session = startGeminiLive(makeGemini(), english)!;
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    ws.message({ setupComplete: {} });
+
+    session.push(Int16Array.of(1));
+    session.pause();
+    ws.message({ serverContent: { inputTranscription: { text: 'first turn' }, generationComplete: true } });
+    session.resume();
+    session.push(Int16Array.of(2));
+    const finish = session.finish();
+    ws.message({ serverContent: { generationComplete: true } });
+    expect(ws.closeCalls).toHaveLength(0);
+    ws.message({ serverContent: { inputTranscription: { text: 'last turn' } } });
+    await expect(finish).resolves.toBe('first turn last turn');
+  });
+
   it('rotates turns every 60 s (960,000 samples) and waits for setupComplete on finish with buffered audio', async () => {
     const session = startGeminiLive(makeGemini(), english)!;
     const ws = FakeWebSocket.instances[0];
@@ -289,12 +307,9 @@ describe('gemini live adapter', () => {
     expect(messages().filter((input) => input.activityStart)).toHaveLength(1);
     expect(messages().filter((input) => input.activityEnd)).toHaveLength(1);
 
-    ws.message({
-      serverContent: {
-        inputTranscription: { text: 'part one' },
-        generationComplete: true,
-      },
-    });
+    ws.message({ serverContent: { generationComplete: true } });
+    expect(messages().filter((input) => input.activityStart)).toHaveLength(1);
+    ws.message({ serverContent: { inputTranscription: { text: 'part one' } } });
     expect(messages().filter((input) => input.activityStart)).toHaveLength(2);
     expect(messages().filter((input) => input.activityEnd)).toHaveLength(2);
     ws.message({ serverContent: { turnComplete: true } });

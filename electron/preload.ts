@@ -149,7 +149,7 @@ contextBridge.exposeInMainWorld('yapyap', {
     return {
       sendText: (text: string) => ipcRenderer.send('api:ws-send-text', { id, text }),
       sendBinary: (data: Uint8Array) => ipcRenderer.send('api:ws-send-binary', { id, data }),
-      close: (code?: number) => ipcRenderer.send('api:ws-close', { id, code }),
+      close: (code?: number, discardPending?: boolean) => ipcRenderer.send('api:ws-close', { id, code, discardPending }),
     };
   },
 });

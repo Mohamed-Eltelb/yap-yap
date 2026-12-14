@@ -127,6 +127,7 @@ export function startElevenLabsLive(
   let uncommittedSamples = 0;
   let pendingCommits = 0;
   let paused = false;
+  let pauseKeepalive: ReturnType<typeof setInterval> | undefined;
   let finishing = false;
   let aborted = false;
   let settled = false;
@@ -137,6 +138,11 @@ export function startElevenLabsLive(
   let rejectFinish!: (err: Error) => void;
 
   const joinedTranscript = () => transcripts.join(' ').trim();
+
+  const stopPauseKeepalive = () => {
+    clearInterval(pauseKeepalive);
+    pauseKeepalive = undefined;
+  };
 
   const settleResolve = (text: string) => {
     if (settled) return;
@@ -230,6 +236,7 @@ export function startElevenLabsLive(
       if (ELEVENLABS_ERROR_TYPES.has(payload.message_type)) {
         const err = new Error(elevenLabsErrorMessage(payload, payload.message_type));
         fatalError = fatalError ?? err;
+        stopPauseKeepalive();
         openedSocket.close(true);
         if (finishing) {
           settleReject(fatalError);
@@ -254,6 +261,7 @@ export function startElevenLabsLive(
 
     void openedSocket.closed.then((result) => {
       closeResult = result;
+      stopPauseKeepalive();
       if (aborted || settled || !finishing) return;
       if (pendingCommits === 0 && result.opened && result.code === 1000) {
         settleResolve(joinedTranscript());
@@ -298,6 +306,7 @@ export function startElevenLabsLive(
       (err: unknown) => {
         if (aborted || settled) return;
         bufferedChunks = [];
+        stopPauseKeepalive();
         fatalError = err instanceof Error ? err : new Error(String(err));
         if (finishing) {
           settleReject(fatalError);
@@ -321,13 +330,18 @@ export function startElevenLabsLive(
     },
 
     pause() {
-      if (aborted || finishing) return;
+      if (aborted || finishing || paused || closeResult || fatalError) return;
       paused = true;
+      // Scribe closes idle connections after 15 seconds. Use synthetic silence
+      // to keep the session open while the recorder's microphone tap is paused.
+      const silence = new Int16Array(ELEVENLABS_SAMPLE_RATE / 10);
+      pauseKeepalive = setInterval(() => sendPcmChunk(silence), 5_000);
     },
 
     resume() {
       if (aborted || finishing) return;
       paused = false;
+      stopPauseKeepalive();
     },
 
     finish() {
@@ -337,6 +351,7 @@ export function startElevenLabsLive(
         rejectFinish = reject;
       });
       finishing = true;
+      stopPauseKeepalive();
       finalizeFinish();
       return finishPromise;
     },
@@ -344,6 +359,7 @@ export function startElevenLabsLive(
     abort() {
       if (aborted) return;
       aborted = true;
+      stopPauseKeepalive();
       bufferedChunks = [];
       socket?.close(true);
       if (finishing && !settled) {

@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import { createLiveSocketManager, type LiveSocketEvent } from '../../electron/liveSocket';
 import { startDeepgramLive } from '../services/live/deepgram';
 import { LIVE_FINISH_TIMEOUT_MS, transcribeRecording } from '../services/live/transcribe';
@@ -79,6 +80,7 @@ interface TestWsServer {
   closeCodes: number[];
   sendText(text: string): void;
   sendBinary(bytes: Uint8Array): void;
+  pauseReading(): void;
   dropConnections(): void;
   close(): Promise<void>;
 }
@@ -143,6 +145,9 @@ async function startWsServer(onRequest?: http.RequestListener, onFrame?: (frame:
     },
     sendBinary(bytes: Uint8Array) {
       for (const s of sockets) s.write(encodeFrame(0x2, Buffer.from(bytes)));
+    },
+    pauseReading() {
+      for (const socket of sockets) socket.pause();
     },
     dropConnections() {
       for (const s of sockets) s.destroy();
@@ -262,7 +267,7 @@ describe('live transcription over a constrained local link', () => {
           return {
             sendText: (text: string) => manager.sendText('test', text),
             sendBinary: (bytes: Uint8Array) => manager.sendBinary('test', bytes),
-            close: (code?: number) => manager.close('test', code),
+            close: (code?: number, discardPending?: boolean) => manager.close('test', code, discardPending),
           };
         },
       },
@@ -408,15 +413,44 @@ describe('createLiveSocketManager', () => {
 
     manager.closeAll();
 
-    // Removed from active map immediately so later sends are ignored
+    // Sockets in the process of terminating ignore later sends.
     manager.sendText('s1', 'should-not-send');
 
     await waitFor(() => events.some((e) => e.event.type === 'close'));
-    await waitFor(() => server.closeCodes.length === 1);
-    expect(server.closeCodes[0]).toBe(1000);
+    expect(server.closeCodes).toHaveLength(0);
     expect(server.received).toHaveLength(0);
     const closeEvent = events.find((e) => e.event.type === 'close');
-    expect(closeEvent?.event).toMatchObject({ type: 'close', code: 1000 });
+    expect(closeEvent?.event).toMatchObject({ type: 'close', code: 1006 });
+  });
+
+  it('terminates an aborted upload without sending a graceful close frame', async () => {
+    const server = await startWsServer();
+    servers.push(server);
+    const events: LiveSocketEvent[] = [];
+    const manager = createLiveSocketManager((_id, event) => events.push(event));
+    manager.open('s1', server.url);
+    await waitFor(() => events.some((event) => event.type === 'open'));
+
+    server.pauseReading();
+    let bufferedOnAbort = 0;
+    const terminate = WebSocket.prototype.terminate;
+    const termination = vi.spyOn(WebSocket.prototype, 'terminate').mockImplementation(function (this: WebSocket) {
+      bufferedOnAbort = this.bufferedAmount;
+      terminate.call(this);
+    });
+    try {
+      const frame = new Uint8Array(512 * 1024);
+      for (let i = 0; i < 32; i++) manager.sendBinary('s1', frame);
+      manager.close('s1', 1000, true);
+      await waitFor(() => events.some((event) => event.type === 'close'));
+
+      expect(bufferedOnAbort).toBeGreaterThan(0);
+      expect(events.at(-1)).toMatchObject({ type: 'close', code: 1006 });
+      expect(server.closeCodes).toHaveLength(0);
+    } finally {
+      termination.mockRestore();
+      manager.closeAll();
+    }
   });
 
   it('suppresses stale close events when reopening the same socket id', async () => {

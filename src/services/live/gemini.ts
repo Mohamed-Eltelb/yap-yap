@@ -157,6 +157,8 @@ export function startGeminiLive(
   let pendingTurns = 0;
   let completedTurns = 0;
   let completesOnGeneration = false;
+  let turnCompletionReceived = false;
+  let finalInputReceived = false;
   let paused = false;
   let finishing = false;
   let aborted = false;
@@ -347,20 +349,27 @@ export function startGeminiLive(
     const serverContent = payload.serverContent;
     if (serverContent && typeof serverContent === 'object') {
       const text = serverContent.inputTranscription?.text;
-      if (typeof text === 'string' && text.length > 0) {
+      if (typeof text === 'string') {
         currentTurnText += text;
+        if (completedTurns < pendingTurns && text.trim()) finalInputReceived = true;
       }
       // The transcription model can emit generationComplete without turnComplete. A
       // trailing turnComplete has no turn ID, so counting it could finish the next turn early.
       if (serverContent.generationComplete === true) completesOnGeneration = true;
-      const turnFinished = serverContent.generationComplete === true ||
-        (!completesOnGeneration && serverContent.turnComplete === true);
-      if (turnFinished && completedTurns < pendingTurns) {
+      if (completedTurns < pendingTurns && (serverContent.generationComplete === true ||
+        (!completesOnGeneration && serverContent.turnComplete === true))) {
+        turnCompletionReceived = true;
+      }
+      // Input transcription can arrive after the turn event. Keep only one turn in flight
+      // and wait for finalized input from the ended activity before starting another.
+      if (turnCompletionReceived && finalInputReceived) {
         const trimmed = currentTurnText.trim();
         if (trimmed) {
           turnTranscripts.push(trimmed);
         }
         currentTurnText = '';
+        turnCompletionReceived = false;
+        finalInputReceived = false;
         completedTurns += 1;
         drainBufferedAudio();
       }
