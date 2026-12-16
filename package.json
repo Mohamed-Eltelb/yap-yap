@@ -22,6 +22,7 @@
     "build:electron": "npm run build && electron-builder --publish never",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
+    "test:live": "vitest run src/__tests__/live/providers.real.test.ts",
     "preview": "vite preview",
     "build:keyhook": "cmd /c native\\windows\\build.cmd"
   },
