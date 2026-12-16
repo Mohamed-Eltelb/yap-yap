@@ -89,6 +89,7 @@ let addModuleMock: ReturnType<typeof vi.fn>;
 let trackStopMock: ReturnType<typeof vi.fn>;
 let audioCtxCloseMock: ReturnType<typeof vi.fn>;
 let sourceConnectMock: ReturnType<typeof vi.fn>;
+let biquadFilters: Array<{ type: string; frequency: { value: number }; Q: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>;
 
 beforeEach(() => {
   lastRecorder = undefined;
@@ -99,6 +100,7 @@ beforeEach(() => {
   trackStopMock = vi.fn();
   audioCtxCloseMock = vi.fn().mockResolvedValue(undefined);
   sourceConnectMock = vi.fn();
+  biquadFilters = [];
 
   const fakeStream = {
     getTracks: () => [{ stop: trackStopMock }],
@@ -126,6 +128,17 @@ beforeEach(() => {
     audioWorklet = { addModule: addModuleMock };
     createMediaStreamSource = vi.fn(() => ({ connect: sourceConnectMock }));
     createAnalyser = vi.fn(() => fakeAnalyser);
+    createBiquadFilter = vi.fn(() => {
+      const filter = {
+        type: 'allpass',
+        frequency: { value: 350 },
+        Q: { value: 1 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      biquadFilters.push(filter);
+      return filter;
+    });
     createGain = vi.fn(() => {
       lastGainNode = {
         gain: { value: 1 },
@@ -357,9 +370,28 @@ describe('startAudioRecording taps', () => {
     expect(lastWorkletNode!.connect).toHaveBeenCalledWith(lastGainNode);
     expect(lastGainNode!.connect).toHaveBeenCalledWith(fakeDestination);
 
+    // 48 kHz down to 16 kHz goes through two lowpass stages below the new Nyquist limit.
+    expect(biquadFilters).toHaveLength(2);
+    for (const filter of biquadFilters) {
+      expect(filter.type).toBe('lowpass');
+      expect(filter.frequency.value).toBe(7200);
+    }
+    expect(sourceConnectMock).toHaveBeenCalledWith(biquadFilters[0]);
+    expect(biquadFilters[0].connect).toHaveBeenCalledWith(biquadFilters[1]);
+    expect(biquadFilters[1].connect).toHaveBeenCalledWith(lastWorkletNode);
+
     await session.stop();
     expect(lastWorkletNode!.disconnect).toHaveBeenCalled();
     expect(lastGainNode!.disconnect).toHaveBeenCalled();
+    for (const filter of biquadFilters) expect(filter.disconnect).toHaveBeenCalled();
+  });
+
+  it('skips the lowpass when the context rate is not above the target rate', async () => {
+    await startAudioRecording(undefined, () => {}, {
+      taps: { pcm: { sampleRate: 48000, onFrame: () => {} } },
+    });
+    expect(biquadFilters).toHaveLength(0);
+    expect(sourceConnectMock).toHaveBeenCalledWith(lastWorkletNode);
   });
 
   it('adds no worklet without a pcm tap', async () => {

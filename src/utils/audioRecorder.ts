@@ -218,7 +218,15 @@ async function attachPcmTap(
 ): Promise<PcmTapHandle | undefined> {
   let node: AudioWorkletNode | undefined;
   let sink: GainNode | undefined;
+  const lowpass: BiquadFilterNode[] = [];
   const disconnectTap = () => {
+    for (const filter of lowpass) {
+      try {
+        filter.disconnect();
+      } catch {
+        // ignore
+      }
+    }
     if (node) {
       node.port.onmessage = null;
       node.onprocessorerror = null;
@@ -312,7 +320,21 @@ async function attachPcmTap(
     // never prunes the worklet node as an unconnected leaf.
     sink = mic.audioCtx.createGain();
     sink.gain.value = 0;
-    mic.tapNode.connect(node);
+    // Downsampling by interpolation alone folds sound above the new Nyquist limit
+    // (such as 's' sounds) back into the speech band. Two lowpass stages remove it first.
+    let input: AudioNode = mic.tapNode;
+    if (mic.audioCtx.sampleRate > pcmConfig.sampleRate) {
+      for (let stage = 0; stage < 2; stage++) {
+        const filter = mic.audioCtx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = pcmConfig.sampleRate * 0.45;
+        filter.Q.value = Math.SQRT1_2;
+        input.connect(filter);
+        input = filter;
+        lowpass.push(filter);
+      }
+    }
+    input.connect(node);
     node.connect(sink);
     sink.connect(mic.audioCtx.destination);
 
