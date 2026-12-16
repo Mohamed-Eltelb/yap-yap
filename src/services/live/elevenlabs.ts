@@ -344,6 +344,11 @@ export function startElevenLabsLive(
       stopPauseKeepalive();
     },
 
+    pendingAudioMs() {
+      const buffered = bufferedChunks.reduce((total, chunk) => total + chunk.length, 0);
+      return ((uncommittedSamples + buffered) / ELEVENLABS_SAMPLE_RATE) * 1000;
+    },
+
     finish() {
       if (finishPromise) return finishPromise;
       finishPromise = new Promise<string>((resolve, reject) => {

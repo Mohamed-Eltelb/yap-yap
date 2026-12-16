@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { transcribeAudio } from '../../services/providers/engine';
-import { LIVE_FINISH_TIMEOUT_MS, transcribeRecording } from '../../services/live/transcribe';
+import {
+  LIVE_FINISH_MAX_TIMEOUT_MS,
+  LIVE_FINISH_TIMEOUT_MS,
+  liveFinishTimeoutMs,
+  transcribeRecording,
+} from '../../services/live/transcribe';
 import type { LiveTranscription } from '../../services/live/types';
 import type { ProviderConfig, ProviderId } from '../../types/app';
 
@@ -92,6 +97,31 @@ describe('transcribeRecording', () => {
     expect(result).toEqual({ text: 'uploaded', live: false });
     expect(mockedTranscribeAudio).toHaveBeenCalledWith(blob, provider, options);
     expect(live.abort).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits longer when the session still has unfinalized audio at stop', async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider('openai');
+    let resolveLive!: (text: string) => void;
+    const live = {
+      ...fakeLive(() => new Promise<string>((resolve) => { resolveLive = resolve; }), 'openai'),
+      pendingAudioMs: vi.fn(() => 50_000),
+    };
+    expect(liveFinishTimeoutMs(live)).toBe(LIVE_FINISH_TIMEOUT_MS + 5_000);
+
+    const promise = transcribeRecording(live, blob, provider, options);
+    await vi.advanceTimersByTimeAsync(LIVE_FINISH_TIMEOUT_MS + 1_000);
+    expect(live.abort).not.toHaveBeenCalled();
+    resolveLive('long live text');
+
+    await expect(promise).resolves.toEqual({ text: 'long live text', live: true });
+    expect(mockedTranscribeAudio).not.toHaveBeenCalled();
+  });
+
+  it('caps the scaled live deadline', () => {
+    const live = { ...fakeLive(Promise.resolve('')), pendingAudioMs: () => 10 * 60_000 };
+    expect(liveFinishTimeoutMs(live)).toBe(LIVE_FINISH_MAX_TIMEOUT_MS);
+    expect(liveFinishTimeoutMs(fakeLive(Promise.resolve('')))).toBe(LIVE_FINISH_TIMEOUT_MS);
   });
 
   it('ignores a live session from another provider', async () => {

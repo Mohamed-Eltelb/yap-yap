@@ -10,5 +10,7 @@ export interface LiveTranscription {
   pause(): void;
   resume(): void;
   finish(): Promise<string>; // resolves trimmed final transcript
+  /** Audio the provider has not finalized yet, in milliseconds. Read before finish(). */
+  pendingAudioMs?(): number;
   abort(): void; // idempotent, closes the socket
 }

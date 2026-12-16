@@ -461,6 +461,11 @@ export function startGeminiLive(
       paused = false;
     },
 
+    pendingAudioMs() {
+      const buffered = bufferedChunks.reduce((total, chunk) => total + (chunk === 'pause' ? 0 : chunk.length), 0);
+      return ((activeTurnSamples + buffered) / GEMINI_SAMPLE_RATE) * 1000;
+    },
+
     finish() {
       if (finishPromise) return finishPromise;
       finishPromise = new Promise<string>((resolve, reject) => {

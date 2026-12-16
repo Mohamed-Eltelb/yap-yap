@@ -70,6 +70,19 @@ describe('openai live adapter', () => {
     expect(stub.apiWebSocket).not.toHaveBeenCalled();
   });
 
+  it('reports uncommitted audio as pending until finish commits it', () => {
+    const stub = createElectronSocketStub();
+    vi.stubGlobal('window', { yapyap: { isElectron: true, platform: 'win32', apiWebSocket: stub.apiWebSocket } });
+
+    const session = startOpenAiLive(makeOpenAi(), {})!;
+    stub.emit({ type: 'open' });
+    session.push(new Int16Array(36_000));
+    expect(session.pendingAudioMs?.()).toBe(1_500);
+    session.finish().catch(() => {});
+    expect(session.pendingAudioMs?.()).toBe(0);
+    session.abort();
+  });
+
   it('connects to OpenAI Realtime without model in URL and sends Bearer header in Electron', () => {
     const stub = createElectronSocketStub();
     vi.stubGlobal('window', {

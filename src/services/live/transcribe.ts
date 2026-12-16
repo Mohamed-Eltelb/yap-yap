@@ -3,6 +3,18 @@ import { transcribeAudio, type TranscribeOptions } from '../providers/engine';
 import type { LiveTranscription } from './types';
 
 export const LIVE_FINISH_TIMEOUT_MS = 4000;
+/** Extra wait per second of audio the provider still has to finalize at stop. */
+const LIVE_FINISH_MS_PER_PENDING_SECOND = 100;
+export const LIVE_FINISH_MAX_TIMEOUT_MS = 12_000;
+
+/** How long to wait for the live result: longer when more audio is still unfinalized. */
+export function liveFinishTimeoutMs(live: LiveTranscription): number {
+  const pendingMs = Math.max(0, live.pendingAudioMs?.() ?? 0);
+  return Math.min(
+    LIVE_FINISH_MAX_TIMEOUT_MS,
+    LIVE_FINISH_TIMEOUT_MS + Math.round((pendingMs / 1000) * LIVE_FINISH_MS_PER_PENDING_SECOND),
+  );
+}
 const LIVE_COMPARE_STORAGE_KEY = 'yapyap.liveCompare';
 
 function isLiveCompareEnabled(): boolean {
@@ -148,7 +160,7 @@ export async function transcribeRecording(
   if (live) {
     if (live.providerId === provider.id) {
       try {
-        const result = finishWithTimeout(live, LIVE_FINISH_TIMEOUT_MS, signal, abortLive);
+        const result = finishWithTimeout(live, liveFinishTimeoutMs(live), signal, abortLive);
         if (isLiveCompareEnabled()) {
           compareUpload = measureUpload(blob, provider, uploadOptions, stoppedAt);
           // It may reject before the live result arrives. The comparison or fallback handles it below.
