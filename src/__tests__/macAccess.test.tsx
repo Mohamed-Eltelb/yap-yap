@@ -11,6 +11,12 @@ describe('Mac permissions', () => {
     expect(screen.getByText(/Set to Do Nothing/)).toBeTruthy();
   });
 
+  it('explains the System Events and browser prompts in setup', () => {
+    const { container } = render(<MacAccessList access={{ accessibility: true, keyHookFailed: false, globeKey: 'nothing' }} fn={false} explainPrompts />);
+    expect(container.textContent).toContain('Two more questions from macOS');
+    expect(container.querySelector('button')).toBeNull();
+  });
+
   it('only mentions the Fn key when a shortcut uses it', () => {
     expect(usesFn([[['Fn', 'Space']], [['Right Alt']]])).toBe(true);
     expect(usesFn([[['Right Alt']]])).toBe(false);

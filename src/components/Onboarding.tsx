@@ -206,7 +206,7 @@ export function Onboarding(props: Props) {
               <>
                 <Intro heading={heading} title="Let Yap Yap work everywhere" lead="macOS asks you to allow this once. Yap Yap checks again on its own." />
                 {access
-                  ? <MacAccessList access={access} fn={usesFn(Object.values(settings.shortcuts))} />
+                  ? <MacAccessList access={access} fn={usesFn(Object.values(settings.shortcuts))} explainPrompts />
                   : <p role="status" className="yy-ob-status">Checking…</p>}
               </>
             )}
@@ -454,6 +454,11 @@ function MicrophoneStep({ heading, mic, state, onUpdateSettings }: Props & { hea
       {mic.state !== 'live' && (
         <button type="button" className="yy-ob-secondary" onClick={() => void mic.start()}>
           <Mic size={15} aria-hidden="true" /> {mic.state === 'blocked' ? 'Try again' : 'Test my microphone'}
+        </button>
+      )}
+      {mic.state === 'blocked' && window.yapyap?.platform === 'darwin' && (
+        <button type="button" className="yy-ob-secondary" onClick={() => void window.yapyap?.macAccess?.open('microphone')}>
+          Open Microphone settings
         </button>
       )}
       <p role="status" className="yy-ob-status" data-ok={mic.heard || undefined} data-error={mic.state === 'blocked' || undefined}>

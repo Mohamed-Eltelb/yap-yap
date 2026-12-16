@@ -363,3 +363,27 @@ __attribute__((visibility("default"))) void yk_stop(void) {
 __attribute__((visibility("default"))) int yk_test_event(int down, int code) {
   return swallow(down != 0, code) ? 1 : 0;
 }
+
+// Presses Command + V in the app in front. Faster than asking System Events through osascript,
+// and needs no Automation permission, only Accessibility. Its private event source keeps the
+// tap above from reporting or swallowing these keys. Returns 0 without Accessibility.
+__attribute__((visibility("default"))) int yk_paste(void) {
+  if (!AXIsProcessTrusted()) return 0;
+  CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+  if (!source) return 0;
+  const CGKeyCode keyV = 9;  // kVK_ANSI_V
+  CGEventRef down = CGEventCreateKeyboardEvent(source, keyV, true);
+  CGEventRef up = CGEventCreateKeyboardEvent(source, keyV, false);
+  int ok = down && up;
+  if (ok) {
+    // Only Command, whatever modifiers are still held.
+    CGEventSetFlags(down, kCGEventFlagMaskCommand);
+    CGEventSetFlags(up, kCGEventFlagMaskCommand);
+    CGEventPost(kCGHIDEventTap, down);
+    CGEventPost(kCGHIDEventTap, up);
+  }
+  if (down) CFRelease(down);
+  if (up) CFRelease(up);
+  CFRelease(source);
+  return ok;
+}

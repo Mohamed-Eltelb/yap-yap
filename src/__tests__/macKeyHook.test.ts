@@ -15,6 +15,8 @@ describe.runIf(process.platform === 'darwin' && existsSync(dylib))('macOS key ho
     const setKeys = lib.func('void yk_set_keys(const int *leads, int leadCount, const int *chords, int chordCount)');
     const event = lib.func('int yk_test_event(int down, int code)');
     const trusted = lib.func('int yk_trusted()');
+    // Exported for pasting; not called, so the test never presses keys.
+    expect(lib.func('int yk_paste()')).toBeTypeOf('function');
     expect([0, 1]).toContain(trusted());
 
     setKeys([FN], 1, [SPACE], 1);

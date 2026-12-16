@@ -12,6 +12,8 @@ type Library = {
   stop: () => void;
   setKeys: (leads: number[], leadCount: number, chords: number[], chordCount: number) => void;
   setMasks: (codes: number[], count: number) => void;
+  /** macOS only: presses Command + V. */
+  paste?: () => number;
   // Registered once and never released: a call from an earlier start may still be on its way.
   callback: unknown;
 };
@@ -45,6 +47,7 @@ function load(): Library {
     stop: lib.func('void yk_stop()'),
     setKeys: lib.func('void yk_set_keys(const int *leads, int leadCount, const int *chords, int chordCount)'),
     setMasks: lib.func('void yk_set_mask_keys(const int *codes, int count)'),
+    ...(process.platform === 'darwin' ? { paste: lib.func('int yk_paste()') } : {}),
     callback: koffi.register((down: number, code: number, time: number) => {
       if (running) onKey?.(down !== 0, code, time);
     }, koffi.pointer(KeyCallback)),
@@ -75,6 +78,20 @@ export function setNativeSwallowedKeys({ leads, chords, masks }: { leads: number
   if (!running) return;
   library?.setKeys(leads, leads.length, chords, chords.length);
   library?.setMasks(masks, masks.length);
+}
+
+/**
+ * macOS: presses Command + V through Yap Yap's own helper. False when it cannot (no helper or
+ * no Accessibility), so the caller falls back to System Events.
+ */
+export function pasteWithNativeKeys(): boolean {
+  if (process.platform !== 'darwin') return false;
+  try {
+    return load().paste?.() === 1;
+  } catch (error) {
+    console.warn('Yap Yap could not paste with its key helper', error);
+    return false;
+  }
 }
 
 export function stopNativeKeyHook(): void {

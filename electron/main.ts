@@ -17,6 +17,7 @@ import {
 import { exec, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { pasteWithNativeKeys } from './nativeKeyHook';
 import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
 import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator, transformAccelerator, usableTransformShortcuts, type TransformShortcut } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
@@ -318,6 +319,9 @@ function newHudWindow(): BrowserWindow {
     skipTaskbar: true,
     focusable: false,
     ...(swayHud ? { title: SWAY_HUD_TITLE } : {}),
+    // A macOS panel floats over full-screen apps and shows on every Space (desktop), and
+    // never activates Yap Yap, so the app being dictated into keeps focus.
+    ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -329,6 +333,8 @@ function newHudWindow(): BrowserWindow {
   });
 
   const id = window.id;
+  // Above other apps' floating windows and full-screen menus.
+  if (process.platform === 'darwin') window.setAlwaysOnTop(true, 'screen-saver');
   if (swayHud) window.on('page-title-updated', (event) => event.preventDefault());
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -1098,6 +1104,10 @@ function pasteIntoFocusedField(hudTarget?: HudPasteTarget, sequence?: number): P
 
   return new Promise((resolve) => {
     if (process.platform === 'darwin') {
+      if (pasteWithNativeKeys()) {
+        resolve(hudTarget ? 'unverified' : 'confirmed');
+        return;
+      }
       exec(
         'osascript -e \'tell application "System Events" to keystroke "v" using command down\'',
         { timeout: 5000 },
@@ -1312,6 +1322,8 @@ app.whenReady().then(() => {
       void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
     } else if (pane === 'keyboard') {
       void shell.openExternal('x-apple.systempreferences:com.apple.Keyboard-Settings.extension');
+    } else if (pane === 'microphone') {
+      void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone');
     }
   });
   ipcMain.handle('mac-access:restart', (event) => {

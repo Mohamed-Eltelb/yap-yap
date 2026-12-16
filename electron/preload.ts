@@ -35,7 +35,7 @@ contextBridge.exposeInMainWorld('yapyap', {
   /** macOS only: what the Mac lets Yap Yap do, and the System Settings page to change it. */
   macAccess: {
     get: () => ipcRenderer.invoke('mac-access:get') as Promise<{ accessibility: boolean; keyHookFailed: boolean; globeKey: 'nothing' | 'other' } | null>,
-    open: (pane: 'accessibility' | 'keyboard') => ipcRenderer.invoke('mac-access:open', pane),
+    open: (pane: 'accessibility' | 'keyboard' | 'microphone') => ipcRenderer.invoke('mac-access:open', pane),
     restart: () => ipcRenderer.invoke('mac-access:restart'),
   },
   setSystemMute: (muted: boolean) => ipcRenderer.invoke('audio:set-mute', muted),

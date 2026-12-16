@@ -38,7 +38,7 @@ export function usesFn(shortcuts: string[][][]): boolean {
 }
 
 /** The two Mac settings Yap Yap needs, each with a button to its page in System Settings. */
-export function MacAccessList({ access, fn }: { access: MacAccessState; fn: boolean }) {
+export function MacAccessList({ access, fn, explainPrompts = false }: { access: MacAccessState; fn: boolean; explainPrompts?: boolean }) {
   const open = (pane: 'accessibility' | 'keyboard') => void window.yapyap?.macAccess?.open(pane);
   return (
     <ul className="yy-mac-access">
@@ -80,6 +80,20 @@ export function MacAccessList({ access, fn }: { access: MacAccessState; fn: bool
           {access.globeKey !== 'nothing' && (
             <button type="button" className="yy-mac-access-open" onClick={() => open('keyboard')}>Open settings</button>
           )}
+        </li>
+      )}
+      {explainPrompts && (
+        <li className="yy-mac-access-note">
+          <span className="yy-mac-access-mark" aria-hidden="true" />
+          <span className="yy-mac-access-text">
+            <strong>Two more questions from macOS</strong>
+            <small>
+              The first time you dictate, macOS asks whether Yap Yap may control System Events, and
+              once for each browser you dictate in. Allow them so Yap Yap can tell which app and
+              website you’re writing in and match your style there. It never reads the page itself.
+              If you don’t allow them, dictation and pasting still work.
+            </small>
+          </span>
         </li>
       )}
     </ul>

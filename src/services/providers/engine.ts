@@ -73,7 +73,7 @@ declare global {
       onFullScreen?: (cb: (fullScreen: boolean) => void) => () => void;
       macAccess?: {
         get: () => Promise<{ accessibility: boolean; keyHookFailed: boolean; globeKey: 'nothing' | 'other' } | null>;
-        open: (pane: 'accessibility' | 'keyboard') => Promise<void>;
+        open: (pane: 'accessibility' | 'keyboard' | 'microphone') => Promise<void>;
         restart: () => Promise<void>;
       };
       onHudState: (cb: (state: unknown) => void) => () => void;

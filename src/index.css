@@ -3464,3 +3464,9 @@ html.dark .yy-personalization-options > div {
   border-radius: 16px;
   background: var(--bg-card);
 }
+.yy-mac-access-note {
+  background: transparent !important;
+}
+.yy-mac-access-note .yy-mac-access-mark {
+  border-style: dashed;
+}
