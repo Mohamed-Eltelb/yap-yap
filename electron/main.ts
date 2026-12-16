@@ -11,6 +11,7 @@ import {
   powerMonitor,
   screen,
   shell,
+  systemPreferences,
   Tray,
 } from 'electron';
 import { exec, execFile } from 'child_process';
@@ -270,6 +271,9 @@ function createMainWindow(options: { startHidden?: boolean } = {}): void {
     syncShortcutSuspension();
   });
   mainWindow.on('show', () => mainWindow?.webContents.send('window:shown'));
+  // Full screen hides the macOS window buttons, so the room kept for them goes too.
+  mainWindow.on('enter-full-screen', () => mainWindow?.webContents.send('window:full-screen', true));
+  mainWindow.on('leave-full-screen', () => mainWindow?.webContents.send('window:full-screen', false));
   mainWindow.on('focus', syncShortcutSuspension);
   mainWindow.on('blur', syncShortcutSuspension);
   mainWindow.on('hide', syncShortcutSuspension);
@@ -684,7 +688,10 @@ function createTray(): void {
   const trayIcon = process.platform === 'win32' ? 'tray.ico' : 'tray.png';
 
   try {
-    tray = new Tray(path.join(iconsPath, trayIcon));
+    const icon = nativeImage.createFromPath(path.join(iconsPath, trayIcon));
+    // A template image follows the macOS menu bar: dark on a light bar, light on a dark one.
+    if (process.platform === 'darwin') icon.setTemplateImage(true);
+    tray = new Tray(icon);
     tray.setToolTip('Yap Yap — A little yap goes a long way');
     updateTrayMenu([]);
     tray.on('double-click', () => showMainWindow(true));
@@ -693,7 +700,34 @@ function createTray(): void {
   }
 }
 
+let lastShortcuts: { shortcuts: ShortcutGroup; transforms: TransformShortcut[] } | undefined;
+let hookShortcutCount = 0;
+
+type MacAccess = { accessibility: boolean; keyHook: boolean; globeKey: 'nothing' | 'other' };
+
+/**
+ * What a Mac lets Yap Yap do. Its own key hook (Fn, and keeping shortcut keys from apps) and
+ * pasting need Accessibility. Fn alone also runs the system's Globe key action unless that is
+ * set to Do Nothing. Ad-hoc signed updates can make macOS ask for Accessibility again.
+ */
+async function readMacAccess(): Promise<MacAccess | null> {
+  if (process.platform !== 'darwin') return null;
+  const accessibility = systemPreferences.isTrustedAccessibilityClient(false);
+  if (accessibility && !swallowsKeys() && hookShortcutCount > 0 && lastShortcuts) {
+    // Allowed since the hook started: start Yap Yap's own hook now, without a restart.
+    stopModifierShortcuts();
+    registerAppShortcuts(lastShortcuts.shortcuts, lastShortcuts.transforms);
+  }
+  const globe = await new Promise<string>((resolve) => {
+    execFile('defaults', ['read', 'com.apple.HIToolbox', 'AppleFnUsageType'], { timeout: 3000 },
+      (error, stdout) => resolve(error ? '' : String(stdout).trim()));
+  });
+  // Unset means the macOS default, Show Emoji & Symbols.
+  return { accessibility, keyHook: swallowsKeys(), globeKey: globe === '0' ? 'nothing' : 'other' };
+}
+
 function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformShortcut[]): boolean {
+  lastShortcuts = { shortcuts, transforms };
   const unique = removeDuplicateShortcuts(shortcuts, process.platform);
   globalShortcut.unregisterAll();
   escapeRegistered = false;
@@ -737,6 +771,7 @@ function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformSho
     unavailable.push(id);
   }
   mainWindow?.webContents.send('transform-shortcuts:unavailable', unavailable);
+  hookShortcutCount = modifierShortcuts.length;
   try {
     registerModifierShortcuts(modifierShortcuts, {
       appStatus: () => {
@@ -1260,6 +1295,18 @@ app.whenReady().then(() => {
     if (!fromMainFrame(event)) return false;
     if (isWayland) updateTrayMenu(transforms);
     return registerAppShortcuts(shortcuts, transforms);
+  });
+
+  ipcMain.handle('mac-access:get', (event) => fromMainFrame(event) ? readMacAccess() : null);
+  ipcMain.handle('mac-access:open', (event, pane: unknown) => {
+    if (!fromMainFrame(event) || process.platform !== 'darwin') return;
+    if (pane === 'accessibility') {
+      // Adds Yap Yap to the list, so the user only has to switch it on.
+      systemPreferences.isTrustedAccessibilityClient(true);
+      void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+    } else if (pane === 'keyboard') {
+      void shell.openExternal('x-apple.systempreferences:com.apple.Keyboard-Settings.extension');
+    }
   });
 
   ipcMain.on('shortcuts:editor', (event, open: boolean) => {

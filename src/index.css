@@ -3394,6 +3394,73 @@ html.dark .yy-personalization-options > div {
 }
 
 /* Room for the macOS window buttons beside the logo (see trafficLightPosition in electron/main.ts). */
-[data-platform="darwin"] .yy-side-brand {
+[data-platform="darwin"]:not([data-full-screen]) .yy-side-brand {
   padding-left: 84px;
+}
+
+/* macOS permissions: setup's Permissions step and the card on Home (MacAccess.tsx). */
+.yy-mac-access {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.yy-mac-access li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-card-solid);
+}
+.yy-mac-access-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border: 1.5px solid var(--border-subtle);
+  border-radius: 50%;
+}
+.yy-mac-access li[data-ok] .yy-mac-access-mark {
+  border-color: transparent;
+  background: #16a34a;
+  color: #fff;
+}
+.yy-mac-access-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+.yy-mac-access-text small {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.yy-mac-access-open {
+  flex: none;
+  padding: 6px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-card-solid);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.yy-mac-access-open:hover {
+  background: var(--bg-hover);
+}
+.yy-mac-access-card {
+  padding: 16px 18px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-card);
 }

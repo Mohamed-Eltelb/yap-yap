@@ -27,7 +27,7 @@ html.dark .yy-ob {
 }
 
 /* Room for the macOS window buttons (see trafficLightPosition in electron/main.ts). */
-[data-platform="darwin"] .yy-ob-top {
+[data-platform="darwin"]:not([data-full-screen]) .yy-ob-top {
   padding-left: 88px;
 }
 

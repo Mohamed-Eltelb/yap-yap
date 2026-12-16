@@ -1,3 +1,9 @@
+// The US-layout character of each punctuation key, the name the key hook knows it by.
+const punctuationCodes: Record<string, string> = {
+  Semicolon: ';', Equal: '=', Comma: ',', Minus: '-', Period: '.', Slash: '/', Backquote: '`',
+  BracketLeft: '[', BracketRight: ']', Backslash: '\\', Quote: "'",
+};
+
 export function formatKeyName(event: KeyboardEvent): string {
   if (event.key === 'Fn' || event.code === 'Fn') return 'Fn';
   if (event.code === 'AltRight') return 'Right Alt';
@@ -9,6 +15,8 @@ export function formatKeyName(event: KeyboardEvent): string {
   if (event.code === 'Space') return 'Space';
   if (event.code.startsWith('Key')) return event.code.slice(3);
   if (event.code.startsWith('Digit')) return event.code.slice(5);
+  // Option turns these into other characters on a Mac (Option + = types ≠).
+  if (event.altKey && Object.hasOwn(punctuationCodes, event.code)) return punctuationCodes[event.code];
   return event.key.length === 1 ? event.key.toUpperCase() : event.key;
 }
 

@@ -70,6 +70,11 @@ declare global {
       onUnavailableTransformShortcuts?: (cb: (ids: (string | null)[]) => void) => () => void;
       onShortcutPhase?: (cb: (phase: 'armed' | 'list' | 'closed' | 'busy') => void) => () => void;
       onShortcutFnKey?: (cb: (down: boolean) => void) => () => void;
+      onFullScreen?: (cb: (fullScreen: boolean) => void) => () => void;
+      macAccess?: {
+        get: () => Promise<{ accessibility: boolean; keyHook: boolean; globeKey: 'nothing' | 'other' } | null>;
+        open: (pane: 'accessibility' | 'keyboard') => Promise<void>;
+      };
       onHudState: (cb: (state: unknown) => void) => () => void;
       /** The HUD window was shown again, letting the mouse through until it is over the HUD. */
       onHudShown: (cb: () => void) => () => void;
