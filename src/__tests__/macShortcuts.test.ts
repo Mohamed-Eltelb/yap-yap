@@ -32,3 +32,11 @@ describe('Mac shortcuts', () => {
     expect(displayCombo(['Right Meta', 'Space'], 'darwin')).toBe('Right Command + Space');
   });
 });
+
+describe('Mac shortcut migration', () => {
+  it('runs once, so Right Alt chosen later on a Mac stays', async () => {
+    const { migrateMacShortcuts } = await import('../services/storage');
+    expect(migrateMacShortcuts(PC_SHORTCUTS, 'darwin', false)).toEqual(MAC_SHORTCUTS);
+    expect(migrateMacShortcuts(PC_SHORTCUTS, 'darwin', true)).toBe(PC_SHORTCUTS);
+  });
+});

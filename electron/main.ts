@@ -703,7 +703,8 @@ function createTray(): void {
 let lastShortcuts: { shortcuts: ShortcutGroup; transforms: TransformShortcut[] } | undefined;
 let hookShortcutCount = 0;
 
-type MacAccess = { accessibility: boolean; keyHook: boolean; globeKey: 'nothing' | 'other' };
+type MacAccess = { accessibility: boolean; keyHookFailed: boolean; globeKey: 'nothing' | 'other' };
+let lastAccessibility: boolean | undefined;
 
 /**
  * What a Mac lets Yap Yap do. Its own key hook (Fn, and keeping shortcut keys from apps) and
@@ -713,8 +714,11 @@ type MacAccess = { accessibility: boolean; keyHook: boolean; globeKey: 'nothing'
 async function readMacAccess(): Promise<MacAccess | null> {
   if (process.platform !== 'darwin') return null;
   const accessibility = systemPreferences.isTrustedAccessibilityClient(false);
-  if (accessibility && !swallowsKeys() && hookShortcutCount > 0 && lastShortcuts) {
-    // Allowed since the hook started: start Yap Yap's own hook now, without a restart.
+  const justAllowed = lastAccessibility === false && accessibility;
+  lastAccessibility = accessibility;
+  if (justAllowed && !swallowsKeys() && hookShortcutCount > 0 && lastShortcuts) {
+    // Allowed since the hook started: start Yap Yap's own hook now, without a restart. Only
+    // once, so a hook that cannot start never has every shortcut re-registered again and again.
     stopModifierShortcuts();
     registerAppShortcuts(lastShortcuts.shortcuts, lastShortcuts.transforms);
   }
@@ -723,7 +727,9 @@ async function readMacAccess(): Promise<MacAccess | null> {
       (error, stdout) => resolve(error ? '' : String(stdout).trim()));
   });
   // Unset means the macOS default, Show Emoji & Symbols.
-  return { accessibility, keyHook: swallowsKeys(), globeKey: globe === '0' ? 'nothing' : 'other' };
+  // Allowed, but the hook still could not start: Fn does nothing until Yap Yap restarts.
+  const keyHookFailed = accessibility && hookShortcutCount > 0 && !swallowsKeys();
+  return { accessibility, keyHookFailed, globeKey: globe === '0' ? 'nothing' : 'other' };
 }
 
 function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformShortcut[]): boolean {
@@ -1307,6 +1313,12 @@ app.whenReady().then(() => {
     } else if (pane === 'keyboard') {
       void shell.openExternal('x-apple.systempreferences:com.apple.Keyboard-Settings.extension');
     }
+  });
+  ipcMain.handle('mac-access:restart', (event) => {
+    if (!fromMainFrame(event) || process.platform !== 'darwin') return;
+    isQuitting = true;
+    app.relaunch();
+    app.exit(0);
   });
 
   ipcMain.on('shortcuts:editor', (event, open: boolean) => {

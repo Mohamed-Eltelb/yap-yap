@@ -209,6 +209,8 @@ export interface SettingsState {
   dismissedImportCard: boolean;
   /** Last app version whose release notes were seen (or installed fresh). */
   lastSeenVersion?: string;
+  /** Set once a Mac's old Right Alt default shortcuts have moved to Fn, so a later Right Alt choice stays. */
+  macShortcutsMigrated?: boolean;
 }
 
 export type ActiveNav = 'home' | 'history' | 'dictionary' | 'snippets' | 'transforms';

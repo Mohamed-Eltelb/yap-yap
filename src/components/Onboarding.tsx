@@ -100,7 +100,7 @@ export function Onboarding(props: Props) {
   const steps = STEPS.filter((item) => item.id !== 'access' || window.yapyap?.platform === 'darwin');
   const index = steps.findIndex((item) => item.id === step);
   const go = (to: number) => setStep(steps[Math.min(steps.length - 1, Math.max(0, to))].id);
-  const access = useMacAccess(step === 'access');
+  const access = useMacAccess(step === 'access', usesFn(Object.values(settings.shortcuts)));
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus({ preventScroll: true }), [step]);
   const { onTryStepChange } = props;
@@ -214,7 +214,7 @@ export function Onboarding(props: Props) {
             {step === 'writing' && <WritingStep heading={heading} level={level} {...props} />}
             {step === 'done' && (
               <>
-                <Intro heading={heading} title="You’re ready" lead="Yap Yap waits in the tray. Press your shortcut in any app to start." />
+                <Intro heading={heading} title="You’re ready" lead={`Yap Yap waits in the ${window.yapyap?.platform === 'darwin' ? 'menu bar' : 'tray'}. Press your shortcut in any app to start.`} />
                 <ul className="yy-ob-facts">
                   <li>
                     <strong>Snippets</strong>

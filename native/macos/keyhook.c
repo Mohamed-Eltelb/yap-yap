@@ -358,3 +358,8 @@ __attribute__((visibility("default"))) void yk_stop(void) {
   // The notifier may be waiting for JavaScript on this very thread, so it is not joined.
   stopChannel();
 }
+
+// For tests: whether a key press or release would be swallowed, without the event tap.
+__attribute__((visibility("default"))) int yk_test_event(int down, int code) {
+  return swallow(down != 0, code) ? 1 : 0;
+}

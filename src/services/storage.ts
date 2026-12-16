@@ -67,9 +67,22 @@ export function withPlatformShortcuts(
   };
 }
 
+/** Moves a Mac's old defaults to Fn once; after that the user's shortcuts are left alone. */
+export function migrateMacShortcuts(
+  shortcuts: SettingsState['shortcuts'],
+  platform: string | undefined,
+  migrated: boolean,
+): SettingsState['shortcuts'] {
+  return migrated ? shortcuts : withPlatformShortcuts(shortcuts, platform);
+}
+
 export function getInitialState(): PersistedAppState {
   return {
-    settings: { ...DEFAULT_SETTINGS, shortcuts: defaultShortcuts(currentPlatform()) },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      shortcuts: defaultShortcuts(currentPlatform()),
+      macShortcutsMigrated: currentPlatform() === 'darwin' ? true : undefined,
+    },
     providers: createDefaultProviders(),
     history: createInitialHistory(),
     dictionary: INITIAL_DICTIONARY,
@@ -284,10 +297,11 @@ export function sanitizeLoadedState(
       lastSeenVersion: typeof raw.settings?.lastSeenVersion === 'string' && /^\d+\.\d+\.\d+$/.test(raw.settings.lastSeenVersion.trim())
         ? raw.settings.lastSeenVersion.trim()
         : undefined,
-      shortcuts: removeDuplicateShortcuts(withPlatformShortcuts({
+      shortcuts: removeDuplicateShortcuts(migrateMacShortcuts({
         ...defaultShortcuts(currentPlatform()),
         ...(raw.settings?.shortcuts ?? {}),
-      }, currentPlatform()), currentPlatform()),
+      }, currentPlatform(), raw.settings?.macShortcutsMigrated === true), currentPlatform()),
+      macShortcutsMigrated: currentPlatform() === 'darwin' ? true : raw.settings?.macShortcutsMigrated,
     },
     providers: mergedProviders,
     history: assignHistoryIds(realHistory),

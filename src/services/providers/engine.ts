@@ -72,8 +72,9 @@ declare global {
       onShortcutFnKey?: (cb: (down: boolean) => void) => () => void;
       onFullScreen?: (cb: (fullScreen: boolean) => void) => () => void;
       macAccess?: {
-        get: () => Promise<{ accessibility: boolean; keyHook: boolean; globeKey: 'nothing' | 'other' } | null>;
+        get: () => Promise<{ accessibility: boolean; keyHookFailed: boolean; globeKey: 'nothing' | 'other' } | null>;
         open: (pane: 'accessibility' | 'keyboard') => Promise<void>;
+        restart: () => Promise<void>;
       };
       onHudState: (cb: (state: unknown) => void) => () => void;
       /** The HUD window was shown again, letting the mouse through until it is over the HUD. */

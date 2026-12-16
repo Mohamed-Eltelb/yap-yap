@@ -118,3 +118,49 @@ describe.runIf(process.platform === 'win32')('Modifier shortcuts on Windows', ()
     stopModifierShortcuts();
   });
 });
+
+describe('Fn shortcuts through Yap Yap\'s own hook', () => {
+  const FN = 0x10000;
+  const SPACE = 57;
+
+  it('triggers Fn alone and Fn + Space, and swallows Fn and Space', async () => {
+    const { registerModifierShortcuts, stopModifierShortcuts, swallowsKeys } = await import('../../electron/modifierShortcuts');
+    const dictate = vi.fn();
+    const ask = vi.fn();
+    registerModifierShortcuts([{ combo: ['Fn'], trigger: dictate }, { combo: ['Fn', 'Space'], trigger: ask }],
+      { appStatus: () => 'idle', onPhase: vi.fn(), onStop: vi.fn(), onTogglePause: vi.fn() });
+    expect(swallowsKeys()).toBe(true);
+    expect(hook.setKeys).toHaveBeenLastCalledWith({ leads: [FN], chords: [SPACE], masks: [] });
+
+    hook.onEvent!(true, FN, 100);
+    hook.onEvent!(false, FN, 150);
+    expect(dictate).toHaveBeenCalledTimes(1);
+
+    hook.onEvent!(true, FN, 300);
+    hook.onEvent!(true, SPACE, 320);
+    hook.onEvent!(false, SPACE, 360);
+    hook.onEvent!(false, FN, 380);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(dictate).toHaveBeenCalledTimes(1);
+    stopModifierShortcuts();
+  });
+
+  it('tells the shortcut editor about Fn, and swallows nothing while it records', async () => {
+    const { registerModifierShortcuts, setMenuMasking, stopModifierShortcuts } = await import('../../electron/modifierShortcuts');
+    const onEditorFnKey = vi.fn();
+    const dictate = vi.fn();
+    registerModifierShortcuts([{ combo: ['Fn'], trigger: dictate }],
+      { appStatus: () => 'idle', onPhase: vi.fn(), onStop: vi.fn(), onTogglePause: vi.fn(), onEditorFnKey });
+    setMenuMasking(false);
+    expect(hook.setKeys).toHaveBeenLastCalledWith({ leads: [], chords: [], masks: [] });
+    hook.onEvent!(true, FN, 100);
+    hook.onEvent!(false, FN, 150);
+    expect(onEditorFnKey.mock.calls).toEqual([[true], [false]]);
+    expect(dictate).not.toHaveBeenCalled();
+    setMenuMasking(true);
+    hook.onEvent!(true, FN, 300);
+    expect(onEditorFnKey).toHaveBeenCalledTimes(2);
+    hook.onEvent!(false, FN, 350);
+    stopModifierShortcuts();
+  });
+});

@@ -4,8 +4,10 @@ const punctuationCodes: Record<string, string> = {
   BracketLeft: '[', BracketRight: ']', Backslash: '\\', Quote: "'",
 };
 
-export function formatKeyName(event: KeyboardEvent): string {
-  if (event.key === 'Fn' || event.code === 'Fn') return 'Fn';
+export function formatKeyName(event: KeyboardEvent, platform = typeof window === 'undefined' ? undefined : window.yapyap?.platform): string {
+  const mac = platform === 'darwin';
+  // Only a Mac's own key hook can see Fn; elsewhere a recorded Fn would never fire.
+  if (mac && (event.key === 'Fn' || event.code === 'Fn')) return 'Fn';
   if (event.code === 'AltRight') return 'Right Alt';
   if (event.code === 'AltLeft') return 'Left Alt';
   if (event.code === 'ShiftRight') return 'Right Shift';
@@ -16,7 +18,7 @@ export function formatKeyName(event: KeyboardEvent): string {
   if (event.code.startsWith('Key')) return event.code.slice(3);
   if (event.code.startsWith('Digit')) return event.code.slice(5);
   // Option turns these into other characters on a Mac (Option + = types ≠).
-  if (event.altKey && Object.hasOwn(punctuationCodes, event.code)) return punctuationCodes[event.code];
+  if (mac && event.altKey && Object.hasOwn(punctuationCodes, event.code)) return punctuationCodes[event.code];
   return event.key.length === 1 ? event.key.toUpperCase() : event.key;
 }
 

@@ -34,8 +34,9 @@ contextBridge.exposeInMainWorld('yapyap', {
   setLaunchAtLogin: (enabled: boolean) => ipcRenderer.invoke('app:set-login-item', enabled),
   /** macOS only: what the Mac lets Yap Yap do, and the System Settings page to change it. */
   macAccess: {
-    get: () => ipcRenderer.invoke('mac-access:get') as Promise<{ accessibility: boolean; keyHook: boolean; globeKey: 'nothing' | 'other' } | null>,
+    get: () => ipcRenderer.invoke('mac-access:get') as Promise<{ accessibility: boolean; keyHookFailed: boolean; globeKey: 'nothing' | 'other' } | null>,
     open: (pane: 'accessibility' | 'keyboard') => ipcRenderer.invoke('mac-access:open', pane),
+    restart: () => ipcRenderer.invoke('mac-access:restart'),
   },
   setSystemMute: (muted: boolean) => ipcRenderer.invoke('audio:set-mute', muted),
   updateShortcuts: (shortcuts: ShortcutGroup, transforms: TransformShortcut[]) =>
