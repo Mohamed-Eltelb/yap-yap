@@ -1,7 +1,8 @@
 /**
  * Streams real speech to each live provider. Opt-in and billed: a provider runs only when its
  * YAPYAP_TEST_<PROVIDER>_KEY is set, so `npm test` skips them all. Run with `npm run test:live`.
- * YAPYAP_TEST_LIVE_LONG=1 adds a ~75 s recording that crosses every provider's commit and turn interval.
+ * YAPYAP_TEST_LIVE_LONG=1 streams a 92 s recording of 12 different sentences instead, crossing every
+ * provider's commit and turn interval. (Repeating one sentence would not do: models collapse repeated text.)
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,8 @@ const FIXTURE_TEXT =
 const FIXTURE_KEYWORDS = ['quick', 'brown', 'fox', 'lazy', 'dog', 'weekly', 'report', 'design', 'team', 'friday'];
 const CHUNK_MS = 100;
 const LONG_RUN = process.env.YAPYAP_TEST_LIVE_LONG === '1';
+/** Each sentence of the long fixture starts with one of these, in this order. */
+const LONG_CODE_WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliet', 'kilo', 'lima'];
 
 const PROVIDERS: Array<{ id: ProviderId; env: string }> = [
   { id: 'deepgram', env: 'YAPYAP_TEST_DEEPGRAM_KEY' },
@@ -65,25 +68,6 @@ function resample(samples: Int16Array, from: number, to: number): Int16Array {
   return out;
 }
 
-/** The recording: speech once, or for the long run, speech then silence repeated past 70 s. */
-function recording(wav: Wav): Int16Array {
-  if (!LONG_RUN) return wav.samples;
-  const gap = new Int16Array(wav.sampleRate * 2);
-  const parts: Int16Array[] = [];
-  let total = 0;
-  while (total < wav.sampleRate * 72) {
-    parts.push(wav.samples, gap);
-    total += wav.samples.length + gap.length;
-  }
-  const out = new Int16Array(total);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
-  }
-  return out;
-}
-
 function wavFile(samples: Int16Array, sampleRate: number): Uint8Array {
   const out = Buffer.alloc(44 + samples.length * 2);
   out.write('RIFF', 0, 'ascii');
@@ -106,7 +90,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Pushes audio at real-time pace, as the recorder would. */
 async function stream(live: LiveTranscription, wav: Wav): Promise<void> {
-  const audio = recording(wav);
+  const audio = wav.samples;
   if (live.input.kind === 'container') {
     const file = wavFile(audio, wav.sampleRate);
     const bytesPerChunk = (wav.sampleRate * 2 * CHUNK_MS) / 1000;
@@ -129,8 +113,22 @@ function keywordsHeard(text: string): string[] {
   return FIXTURE_KEYWORDS.filter((word) => words.has(word));
 }
 
+/** The long fixture's code words, in the order they appear in the transcript. */
+function codeWordsInOrder(text: string): string[] {
+  const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
+  const found: string[] = [];
+  for (const word of words) {
+    // Prefix match: Deepgram writes the NATO spelling "Juliett".
+    const code = LONG_CODE_WORDS.find((candidate) => word.startsWith(candidate));
+    if (code && !found.includes(code)) found.push(code);
+  }
+  return found;
+}
+
 describe('live providers against the real APIs', () => {
-  const wav = readWav(fileURLToPath(new URL('./fixtures/speech-en-16k.wav', import.meta.url)));
+  const wav = readWav(
+    fileURLToPath(new URL(LONG_RUN ? './fixtures/speech-en-long-16k.wav' : './fixtures/speech-en-16k.wav', import.meta.url)),
+  );
   let sockets: ReturnType<typeof createLiveSocketManager>;
 
   beforeEach(() => {
@@ -164,7 +162,7 @@ describe('live providers against the real APIs', () => {
 
   for (const { id, env } of PROVIDERS) {
     const key = process.env[env]?.trim();
-    const timeout = (LONG_RUN ? 90 : 20) * 1000 + 30_000;
+    const timeout = (LONG_RUN ? 100 : 20) * 1000 + 30_000;
 
     it.skipIf(!key)(`${id} transcribes ${LONG_RUN ? 'a long' : 'a short'} recording before the app's deadline`, async () => {
       const provider: ProviderConfig = { ...createDefaultProviders()[id], apiKey: key ?? '' };
@@ -178,16 +176,15 @@ describe('live providers against the real APIs', () => {
         const stoppedAt = Date.now();
         const text = await live.finish();
         const finishMs = Date.now() - stoppedAt;
-        const heard = keywordsHeard(text);
-        console.info(`[live:${id}]`, { finishMs, deadline, heard: `${heard.length}/${FIXTURE_KEYWORDS.length}`, text });
+        const heard = LONG_RUN ? codeWordsInOrder(text) : keywordsHeard(text);
+        const expected = LONG_RUN ? LONG_CODE_WORDS.length : FIXTURE_KEYWORDS.length;
+        console.info(`[live:${id}]`, { finishMs, deadline, heard: `${heard.length}/${expected}`, text });
 
         expect(finishMs, `${id} finished after the app would have fallen back to upload`).toBeLessThan(deadline);
-        expect(heard.length, `expected most of: ${FIXTURE_TEXT}\ngot: ${text}`).toBeGreaterThanOrEqual(8);
         if (LONG_RUN) {
-          const repeats = text.toLowerCase().match(/\bfox\b/g)?.length ?? 0;
-          expect(repeats, 'the long recording lost speech at a commit or turn boundary').toBeGreaterThanOrEqual(
-            Math.floor((72 * wav.sampleRate) / (wav.samples.length + wav.sampleRate * 2)) - 1,
-          );
+          expect(heard, 'the long recording lost a sentence at a commit or turn boundary').toEqual(LONG_CODE_WORDS);
+        } else {
+          expect(heard.length, `expected most of: ${FIXTURE_TEXT}\ngot: ${text}`).toBeGreaterThanOrEqual(8);
         }
       } finally {
         live.abort();
