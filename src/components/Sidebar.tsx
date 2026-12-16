@@ -90,9 +90,6 @@ export function Sidebar({
           <span className="text-[15.5px] font-bold tracking-tight text-[var(--text-primary)]">
             Yap Yap
           </span>
-          <span className="text-[10.5px] font-medium px-1.5 py-[1px] rounded-md bg-[var(--bg-active-nav)] text-[var(--text-secondary)]">
-            BYOK
-          </span>
         </div>
 
         <nav className="px-2.5 space-y-1">

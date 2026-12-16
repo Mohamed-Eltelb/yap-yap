@@ -217,7 +217,7 @@ function createMainWindow(options: { startHidden?: boolean } = {}): void {
     icon: appIconPath,
     frame: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
-    // The macOS window buttons sit above the sidebar logo and beside the setup header's.
+    // Line the macOS window buttons up with the sidebar logo and the setup header.
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 18, y: 20 } } : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? DARK_BG : LIGHT_BG,
     show: false,
