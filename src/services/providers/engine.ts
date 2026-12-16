@@ -2,6 +2,7 @@ import type { UpdateState } from '../../../electron/updateController';
 import type { ReleaseNotes } from '../../../electron/releaseNotes';
 import { speechLanguages } from '../../data/spokenLanguages';
 import type { HudAction } from '../../../electron/hudActions';
+import type { LiveSocketEvent } from '../../../electron/liveSocket';
 import type { DictationContext, SelectedText } from '../../../electron/dictationContext';
 import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
@@ -85,6 +86,7 @@ declare global {
         bodyBase64?: string;
         bodyText?: string;
         timeoutMs?: number;
+        requestId?: string;
       }) => Promise<HttpResponsePayload>;
       apiStream?: (
         req: { url: string; method: string; headers: Record<string, string>; bodyText?: string },
@@ -97,8 +99,36 @@ declare global {
         fileName: string;
         mimeType: string;
         fields: Record<string, string | string[]>;
+        requestId?: string;
       }) => Promise<HttpResponsePayload>;
+      cancelApiRequest?: (requestId: string) => void;
+      apiWebSocket?: (
+        req: { url: string; headers?: Record<string, string>; protocols?: string[] },
+        onEvent: (event: LiveSocketEvent) => void,
+      ) => {
+        sendText: (text: string) => void;
+        sendBinary: (data: Uint8Array) => void;
+        close: (code?: number, discardPending?: boolean) => void;
+      };
     };
+  }
+}
+
+async function requestThroughDesktop(
+  request: (requestId?: string) => Promise<HttpResponsePayload>,
+  signal?: AbortSignal,
+): Promise<HttpResponsePayload> {
+  signal?.throwIfAborted();
+  const cancel = window.yapyap?.cancelApiRequest;
+  if (!signal || !cancel) return request();
+
+  const requestId = crypto.randomUUID();
+  const abort = () => cancel(requestId);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await request(requestId);
+  } finally {
+    signal.removeEventListener('abort', abort);
   }
 }
 
@@ -109,8 +139,10 @@ async function performRequest(
     headers?: Record<string, string>;
     body?: FormData | Blob | string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }
 ): Promise<HttpResponsePayload> {
+  options.signal?.throwIfAborted();
   const method = options.method ?? 'GET';
   const headers = { ...(options.headers ?? {}) };
 
@@ -128,17 +160,90 @@ async function performRequest(
     } else if (typeof options.body === 'string') {
       bodyText = options.body;
     }
-    return window.yapyap.apiRequest({ url, method, headers, bodyBase64, bodyText, timeoutMs: options.timeoutMs });
+    const desktop = window.yapyap;
+    return requestThroughDesktop((requestId) => desktop.apiRequest({
+      url, method, headers, bodyBase64, bodyText, timeoutMs: options.timeoutMs,
+      ...(requestId ? { requestId } : {}),
+    }), options.signal);
   }
 
+  const timeout = options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined;
   const res = await fetch(url, {
     method,
     headers,
     body: options.body,
-    signal: options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
+    signal: options.signal && timeout ? AbortSignal.any([options.signal, timeout]) : options.signal ?? timeout,
   });
   const text = await res.text();
   return { ok: res.ok, status: res.status, text };
+}
+
+/** Filters dictionary words to ElevenLabs keyterm constraints (<= 5 words, <= 50 chars, no special brackets). */
+export function filterElevenLabsKeyterms(words: string[] | undefined, maxTerms = 60): string[] {
+  return (words ?? [])
+    .map((word) => word.trim())
+    .filter((word) => word && word.length <= 50 && word.split(/\s+/).length <= 5 && !/[<>{}[\]\\]/.test(word))
+    .slice(0, maxTerms);
+}
+
+/** Requests a single-use ElevenLabs Scribe realtime WebSocket token for browser fallback sessions. */
+export async function requestElevenLabsRealtimeToken(baseUrl: string, apiKey: string): Promise<string> {
+  const res = await performRequest(`${baseUrl}/single-use-token/realtime_scribe`, {
+    method: 'POST',
+    headers: { 'xi-api-key': apiKey },
+    timeoutMs: providerCheckTimeout,
+  });
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(res.text, res.status));
+  }
+  const json = JSON.parse(res.text) as { token?: unknown };
+  const token = typeof json.token === 'string' ? json.token.trim() : '';
+  if (!token) {
+    throw new Error('ElevenLabs realtime token response did not contain a token');
+  }
+  return token;
+}
+
+/** Requests an ephemeral OpenAI Realtime client secret for browser fallback transcription sessions. */
+export async function requestOpenAiRealtimeClientSecret(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+): Promise<string> {
+  const res = await performRequest(`${baseUrl}/realtime/client_secrets`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      session: {
+        type: 'transcription',
+        audio: {
+          input: {
+            format: { type: 'audio/pcm', rate: 24000 },
+            transcription: { model },
+            turn_detection: null,
+          },
+        },
+      },
+    }),
+    timeoutMs: providerCheckTimeout,
+  });
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(res.text, res.status));
+  }
+  const json = JSON.parse(res.text) as { value?: unknown; client_secret?: { value?: unknown } };
+  const raw = typeof json.value === 'string'
+    ? json.value
+    : typeof json.client_secret?.value === 'string'
+      ? json.client_secret.value
+      : '';
+  const secret = raw.trim();
+  if (!secret) {
+    throw new Error('OpenAI realtime client secret response did not contain a value');
+  }
+  return secret;
 }
 
 /**
@@ -203,20 +308,24 @@ async function performMultipartRequest(
   headers: Record<string, string>,
   audioBlob: Blob,
   fileName: string,
-  fields: Record<string, string | string[]>
+  fields: Record<string, string | string[]>,
+  signal?: AbortSignal,
 ): Promise<HttpResponsePayload> {
+  signal?.throwIfAborted();
   const mimeType = audioBlob.type || 'audio/webm';
 
   if (typeof window !== 'undefined' && window.yapyap?.apiMultipart) {
+    const desktop = window.yapyap;
     const fileBase64 = await blobToBase64(audioBlob);
-    return window.yapyap.apiMultipart({
+    return requestThroughDesktop((requestId) => desktop.apiMultipart({
       url,
       headers,
       fileBase64,
       fileName,
       mimeType,
       fields,
-    });
+      ...(requestId ? { requestId } : {}),
+    }), signal);
   }
 
   const form = new FormData();
@@ -228,6 +337,7 @@ async function performMultipartRequest(
     method: 'POST',
     headers,
     body: form,
+    signal,
   });
   const text = await res.text();
   return { ok: res.ok, status: res.status, text };
@@ -248,7 +358,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return arrayBufferToBase64(buf);
 }
 
-function cleanBaseUrl(url: string | undefined, fallback: string): string {
+export function cleanBaseUrl(url: string | undefined, fallback: string): string {
   return (url && url.trim() ? url.trim() : fallback).replace(/\/+$/, '');
 }
 
@@ -401,7 +511,7 @@ export async function testProviderConnection(provider: ProviderConfig): Promise<
 
 // Languages Nova-3's multilingual mode accepts as hints, from Deepgram's models and
 // languages overview (af, ar, ... zu), limited to the codes Yap Yap offers.
-const DEEPGRAM_MULTI_CODES = new Set([
+export const DEEPGRAM_MULTI_CODES = new Set([
   'af', 'ar', 'zh', 'nl', 'en', 'fr', 'de', 'hi', 'id', 'it',
   'ja', 'ko', 'fa', 'pl', 'pt', 'ru', 'es', 'tr', 'uk', 'vi',
 ]);
@@ -434,16 +544,20 @@ export function mostConfidentTranscript(passes: Array<WhisperPass & { code: stri
   return score(best) === -Infinity ? undefined : best.text ?? '';
 }
 
+export interface TranscribeOptions {
+  dictionaryWords?: string[];
+  /** Languages the user speaks; empty or missing means auto-detect. */
+  spokenLanguages?: string[];
+  languageVariants?: string[];
+  signal?: AbortSignal;
+}
+
 export async function transcribeAudio(
   audioBlob: Blob,
   provider: ProviderConfig,
-  options: {
-    dictionaryWords?: string[];
-    /** Languages the user speaks; empty or missing means auto-detect. */
-    spokenLanguages?: string[];
-    languageVariants?: string[];
-  } = {}
+  options: TranscribeOptions = {}
 ): Promise<string> {
+  options.signal?.throwIfAborted();
   const meta = PROVIDER_CATALOG[provider.id];
   const key = provider.apiKey.trim();
 
@@ -462,8 +576,11 @@ export async function transcribeAudio(
 
   if (provider.id === 'openai' || provider.id === 'groq' || provider.id === 'custom') {
     const base = cleanBaseUrl(provider.baseUrl, meta.defaultBaseUrl ?? 'https://api.openai.com/v1');
+    const configuredModel = provider.sttModel || meta.sttModels[0]?.id || 'gpt-transcribe';
     const fields: Record<string, string> = {
-      model: provider.sttModel || meta.sttModels[0]?.id || 'gpt-transcribe',
+      model: provider.id === 'openai' && configuredModel === 'gpt-live-transcribe'
+        ? 'gpt-transcribe'
+        : configuredModel,
     };
     // Whisper reads the prompt as text that came before the audio, not as instructions,
     // and tends to answer in the prompt's language: an English prompt makes it translate
@@ -491,7 +608,8 @@ export async function transcribeAudio(
         headers,
         audioBlob,
         `audio.${ext}`,
-        sent
+        sent,
+        options.signal,
       );
       if (!res.ok) {
         throw new Error(extractErrorMessage(res.text, res.status));
@@ -576,6 +694,7 @@ export async function transcribeAudio(
           'Content-Type': audioBlob.type || 'audio/webm',
         },
         body: audioBlob,
+        signal: options.signal,
       });
       if (res.ok || res.status !== 400) break;
     }
@@ -598,16 +717,14 @@ export async function transcribeAudio(
     };
     // The dictionary, as terms ElevenLabs listens for. It takes at most 5 words and 50
     // characters a term, refuses some characters, and bills more past 100 terms.
-    const keyterms = (options.dictionaryWords ?? [])
-      .map((word) => word.trim())
-      .filter((word) => word && word.length <= 50 && word.split(/\s+/).length <= 5 && !/[<>{}[\]\\]/.test(word))
-      .slice(0, 60);
+    const keyterms = filterElevenLabsKeyterms(options.dictionaryWords, 60);
     const send = (sent: Record<string, string | string[]>) => performMultipartRequest(
       `${base}/speech-to-text`,
       { 'xi-api-key': key },
       audioBlob,
       `audio.${ext}`,
-      sent
+      sent,
+      options.signal,
     );
     let res = await send(keyterms.length ? { ...fields, keyterms } : fields);
     // A model without keyterm support answers 400: transcribe without the dictionary.
@@ -661,6 +778,7 @@ export async function transcribeAudio(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: options.signal,
       }
     );
     if (!res.ok) {

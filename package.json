@@ -22,6 +22,7 @@
     "build:electron": "npm run build && electron-builder --publish never",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
+    "test:live": "vitest run src/__tests__/live/providers.real.test.ts",
     "preview": "vite preview",
     "build:keyhook": "cmd /c native\\windows\\build.cmd"
   },
@@ -34,7 +35,8 @@
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
-    "uiohook-napi": "^1.5.5"
+    "uiohook-napi": "^1.5.5",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
@@ -44,6 +46,7 @@
     "@types/node": "^24.9.0",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.5",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.0",
     "concurrently": "^10.0.7",
     "electron": "^45.3.1",

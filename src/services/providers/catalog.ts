@@ -30,6 +30,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderMeta> = {
     keyPlaceholder: 'sk-...',
     sttModels: [
       { id: 'gpt-transcribe', label: 'gpt-transcribe (Latest · Recommended)' },
+      { id: 'gpt-live-transcribe', label: 'gpt-live-transcribe (Live streaming · Fastest)' },
       { id: 'gpt-4o-transcribe', label: 'gpt-4o-transcribe (Legacy)' },
     ],
     llmModels: [

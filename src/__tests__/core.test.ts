@@ -811,8 +811,14 @@ describe('Multi-Provider Engine', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.anthropic.com/v1/messages');
     expect(init.headers['x-api-key']).toBe('sk-ant-test');
+    expect(init.headers['anthropic-version']).toBe('2023-06-01');
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe('claude-haiku-5-5');
+    expect(body.max_tokens).toBeGreaterThan(0);
+    expect(body.messages[0]).toMatchObject({
+      role: 'user',
+      content: expect.stringContaining('How do I store keys securely?'),
+    });
     expect(body.system).toContain('safeStorage');
   });
 
@@ -1659,7 +1665,7 @@ describe('Hearing speech in a recording', () => {
 describe('Languages the user speaks', () => {
   const audio = () => new Blob([new Uint8Array([1])], { type: 'audio/webm' });
   const ok = (body: unknown) => vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify(body) });
-  const withKey = (id: 'groq' | 'deepgram' | 'elevenlabs' | 'gemini') => {
+  const withKey = (id: 'openai' | 'groq' | 'deepgram' | 'elevenlabs' | 'gemini') => {
     const providers = createDefaultProviders();
     providers[id].apiKey = 'key';
     return providers[id];
@@ -1869,6 +1875,16 @@ describe('Languages the user speaks', () => {
     vi.stubGlobal('fetch', fetchMock);
     await transcribeAudio(audio(), withKey('elevenlabs'), { spokenLanguages: ['Arabic'] });
     expect((fetchMock.mock.calls[0][1].body as FormData).get('language_code')).toBe('ar');
+  });
+
+  it('maps OpenAI gpt-live-transcribe to gpt-transcribe on HTTP upload fallback', async () => {
+    const fetchMock = ok({ text: 'ok' });
+    vi.stubGlobal('fetch', fetchMock);
+    const provider = { ...withKey('openai'), sttModel: 'gpt-live-transcribe' };
+    await transcribeAudio(audio(), provider, {});
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.openai.com/v1/audio/transcriptions');
+    expect((init.body as FormData).get('model')).toBe('gpt-transcribe');
   });
 
   it('tells Gemini the languages and never to translate', async () => {

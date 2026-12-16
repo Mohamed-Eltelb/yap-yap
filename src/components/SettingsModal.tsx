@@ -674,6 +674,22 @@ export function SettingsModal({
                         onChange={(val) => onUpdateSettings({ strongNoiseReduction: val })}
                       />
                     </div>
+
+                    <div className="py-2.5 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                          Transcribe while you speak
+                        </div>
+                        <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                          Sends audio to Deepgram, ElevenLabs, OpenAI, or Gemini as you talk. Gemini streams when one supported spoken language is selected. Other configurations transcribe after you stop.
+                        </p>
+                      </div>
+                      <Toggle
+                        label="Transcribe while you speak"
+                        checked={settings.liveTranscription}
+                        onChange={(val) => onUpdateSettings({ liveTranscription: val })}
+                      />
+                    </div>
                   </div>
                 </div>
 

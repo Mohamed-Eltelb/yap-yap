@@ -32,8 +32,9 @@ import {
   detectWritingStyle,
   processTranscriptWithLlm,
   transformSelectedText,
-  transcribeAudio,
 } from './services/providers/engine';
+import { startLiveTranscription, type LiveTranscription } from './services/live';
+import { transcribeRecording } from './services/live/transcribe';
 import {
   classifyTranscriptCategory,
   computeInsights,
@@ -60,6 +61,7 @@ import {
 } from './types/app';
 import {
   RecorderSession,
+  RecorderTaps,
   dataUrlToBlob,
   startAudioRecording,
 } from './utils/audioRecorder';
@@ -168,11 +170,13 @@ export function App() {
   });
 
   const recorderRef = useRef<RecorderSession | null>(null);
+  const liveRef = useRef<LiveTranscription | null>(null);
   const recorderStartRef = useRef<symbol | null>(null);
   const mutedForRecording = useRef(false);
   const muteTimer = useRef<number | null>(null);
   const lastTriggerTimeRef = useRef<number>(0);
   const processingRunRef = useRef(0);
+  const processingAbortRef = useRef<AbortController | null>(null);
   const busyNoticeTimer = useRef<number | undefined>(undefined);
   // The pause tip shows on the first recording after the app starts, then for a few seconds only.
   const pauseTipShown = useRef(false);
@@ -632,8 +636,11 @@ export function App() {
       destinationProbe?: Promise<DictationContext | undefined>,
       /** Ask anything: the text selected when the shortcut was pressed. Read once, so a retry asks about the same text. */
       selectionProbe?: Promise<SelectedText | undefined>,
+      live?: LiveTranscription,
+      stoppedAt?: number,
     ) => {
       if (hudRef.current.transformName && hudRef.current.status === 'processing') {
+        live?.abort();
         showToast('Wait for the transform to finish before retrying.');
         return;
       }
@@ -663,6 +670,9 @@ export function App() {
       const llmSelection = appState.settings.activeLlmProvider;
       // Cancelling while this runs starts a new run, and this one then stops without a trace.
       const run = ++processingRunRef.current;
+      processingAbortRef.current?.abort();
+      const abortController = new AbortController();
+      processingAbortRef.current = abortController;
       const dropped = () => run !== processingRunRef.current;
       // Kept so a dictation cancelled while it is processing can be brought back with Undo.
       processingAudioRef.current = Promise.resolve([audioBlob, durationMs, mode, audioDataUrl, audioMimeType, existingItemId, targetLanguage, allowAutoPaste, undefined, selectionProbe]);
@@ -677,11 +687,21 @@ export function App() {
 
       try {
         const dictWords = dictionaryWordsFor(appState.dictionary, appState.settings.personalizationEnabled);
-        const rawText = await transcribeAudio(audioBlob, sttProvider, {
-          dictionaryWords: dictWords,
-          spokenLanguages: appState.settings.spokenLanguages,
-          languageVariants: getPreferredLanguageVariants(appState.settings.languageVariants),
-        });
+        const { text: rawText, live: usedLive } = await transcribeRecording(
+          live,
+          audioBlob,
+          sttProvider,
+          {
+            dictionaryWords: dictWords,
+            spokenLanguages: appState.settings.spokenLanguages,
+            languageVariants: getPreferredLanguageVariants(appState.settings.languageVariants),
+          },
+          abortController.signal,
+          stoppedAt,
+        );
+        if (import.meta.env.DEV && stoppedAt !== undefined && !dropped()) {
+          console.info('[live] stop→text', Date.now() - stoppedAt, usedLive ? 'live' : 'upload');
+        }
         if (dropped()) return;
 
         if (!rawText) {
@@ -1051,6 +1071,9 @@ export function App() {
 
         const pasted = delivery === true || delivery === 'confirmed' || delivery === 'unverified';
         if (dropped()) return;
+        if (import.meta.env.DEV && stoppedAt !== undefined && pasted) {
+          console.info('[live] stop→paste', Date.now() - stoppedAt, usedLive ? 'live' : 'upload');
+        }
         if (!pasted && rewriteTarget && desktop && keepOnClipboard) {
           // Keep the result card available even if the clipboard is busy.
           await desktop.copyText(delivered).catch(() => undefined);
@@ -1111,6 +1134,10 @@ export function App() {
           levels: Array(20).fill(0.1),
           errorText: message,
         });
+      } finally {
+        if (processingAbortRef.current === abortController) {
+          processingAbortRef.current = null;
+        }
       }
     },
     [appState.dictionary, appState.history, appState.providers, appState.settings, appState.snippets, learnedSources, showToast, stats.categoryBreakdown, useFloatingHud]
@@ -1125,7 +1152,9 @@ export function App() {
   const stopAndProcess = useCallback(async () => {
     const session = recorderRef.current;
     if (!session) return;
+    const stoppedAt = Date.now();
     recorderRef.current = null;
+    const live = liveRef.current;
     restoreAudioMute();
     const { mode: currentMode, targetLanguage } = hudRef.current;
     const allowAutoPaste = !openedTargetsDuringRecording.current || !document.hasFocus();
@@ -1133,7 +1162,9 @@ export function App() {
       ? window.yapyap?.captureDictationContext?.().catch(() => undefined) : undefined;
     const selectionProbe = currentMode === 'ask' ? selectionProbeRef.current : undefined;
     selectionProbeRef.current = undefined;
-    setHud((current) => ({ ...current, status: 'processing', paused: undefined, pauseTip: undefined }));
+    const processingHud: HudState = { ...hudRef.current, status: 'processing', paused: undefined, pauseTip: undefined };
+    hudRef.current = processingHud;
+    setHud(processingHud);
     const run = processingRunRef.current;
     const stopping = session.stop();
     const targets = appState.settings.translationTargets;
@@ -1149,15 +1180,21 @@ export function App() {
       const stopped = await stopping;
       const { blob, durationMs, dataUrl, mimeType } = stopped;
       if (run !== processingRunRef.current) return;
+      const activeLive = liveRef.current === live ? live : null;
+      if (activeLive) liveRef.current = null;
       if (isEmpty(stopped)) {
+        activeLive?.abort();
         // Thinking stays up briefly so the box doesn't vanish, then says why nothing came.
         await new Promise((resolve) => setTimeout(resolve, 500));
         if (run !== processingRunRef.current) return;
         setHud({ status: 'notice', mode: currentMode, levels: Array(20).fill(0.1), noticeText: 'No speech detected' });
         return;
       }
-      await processAudioPipeline(blob, durationMs, currentMode, dataUrl, mimeType, undefined, selectedTarget, allowAutoPaste, destinationProbe, selectionProbe);
+      await processAudioPipeline(blob, durationMs, currentMode, dataUrl, mimeType, undefined, selectedTarget, allowAutoPaste, destinationProbe, selectionProbe, activeLive ?? undefined, stoppedAt);
     } catch (err) {
+      if (run !== processingRunRef.current) return;
+      if (liveRef.current === live) liveRef.current = null;
+      live?.abort();
       playInteractionSound('error', appState.settings.interactionSounds);
       setHud({
         status: 'error',
@@ -1189,6 +1226,14 @@ export function App() {
     window.clearTimeout(pauseTipTimer.current);
     window.clearTimeout(busyNoticeTimer.current);
     window.clearTimeout(cancelTimerRef.current);
+    processingRunRef.current += 1;
+    recorderStartRef.current = null;
+    processingAbortRef.current?.abort();
+    processingAbortRef.current = null;
+    liveRef.current?.abort();
+    liveRef.current = null;
+    recorderRef.current?.cancel();
+    recorderRef.current = null;
   }, []);
 
   const closeTransform = useCallback(() => {
@@ -1208,6 +1253,10 @@ export function App() {
     // Cancelling a dictation still being processed stops it before it pastes; Undo picks it up again.
     if (hudRef.current.status === 'processing') {
       processingRunRef.current += 1;
+      liveRef.current?.abort();
+      liveRef.current = null;
+      processingAbortRef.current?.abort();
+      processingAbortRef.current = null;
       const pending = processingAudioRef.current;
       processingAudioRef.current = null;
       if (!pending) {
@@ -1223,6 +1272,9 @@ export function App() {
     recorderStartRef.current = null;
     const session = recorderRef.current;
     recorderRef.current = null;
+    const live = liveRef.current;
+    liveRef.current = null;
+    live?.abort();
     restoreAudioMute();
     const { mode, targetLanguage } = hudRef.current;
     const selectionProbe = mode === 'ask' ? selectionProbeRef.current : undefined;
@@ -1271,6 +1323,7 @@ export function App() {
     const session = recorderRef.current;
     if (!session || hudRef.current.status !== 'recording' || hudRef.current.paused) return;
     session.pause();
+    if (liveRef.current?.input.kind === 'container') liveRef.current.pause();
     setHud((current) => current.status === 'recording' ? { ...current, paused: true, pauseTip: undefined } : current);
   }, []);
 
@@ -1278,6 +1331,7 @@ export function App() {
     const session = recorderRef.current;
     if (!session || hudRef.current.status !== 'recording' || !hudRef.current.paused) return;
     session.resume();
+    if (liveRef.current?.input.kind === 'container') liveRef.current.resume();
     setHud((current) => current.status === 'recording' ? { ...current, paused: false } : current);
   }, []);
 
@@ -1366,6 +1420,7 @@ export function App() {
       // Read now, while the other app still has the selection, and resolved while the user speaks.
       selectionProbeRef.current = mode === 'ask' && appState.settings.askAboutSelection
         ? window.yapyap?.captureSelection?.(true, appState.settings.retryEditorCopy).catch(() => undefined) : undefined;
+      let live: LiveTranscription | undefined;
       try {
         playInteractionSound('start', appState.settings.interactionSounds);
         const desktop = window.yapyap;
@@ -1394,6 +1449,33 @@ export function App() {
           }, PAUSE_TIP_MS);
         }
 
+        live = appState.settings.liveTranscription
+          ? startLiveTranscription(sttCfg, {
+              dictionaryWords: dictionaryWordsFor(appState.dictionary, appState.settings.personalizationEnabled),
+              spokenLanguages: appState.settings.spokenLanguages,
+              languageVariants: getPreferredLanguageVariants(appState.settings.languageVariants),
+            })
+          : undefined;
+        let taps: RecorderTaps | undefined;
+        if (live) {
+          liveRef.current = live;
+          const activeLive = live;
+          taps = live.input.kind === 'container'
+            ? { onChunk: (chunk) => activeLive.push(chunk) }
+            : {
+                pcm: {
+                  sampleRate: live.input.sampleRate,
+                  onFrame: (samples) => activeLive.push(samples),
+                  onPause: () => activeLive.pause(),
+                  onResume: () => activeLive.resume(),
+                  onError: () => {
+                    activeLive.abort();
+                    if (liveRef.current === activeLive) liveRef.current = null;
+                  },
+                },
+              };
+        }
+
         const session = await startAudioRecording(
           appState.settings.microphoneId,
           (levels) => {
@@ -1402,15 +1484,19 @@ export function App() {
               prev.status === 'recording' ? { ...prev, levels } : prev
             );
           },
-          { strongNoiseReduction: appState.settings.strongNoiseReduction },
+          { strongNoiseReduction: appState.settings.strongNoiseReduction, ...(taps ? { taps } : {}) },
         );
         if (recorderStartRef.current !== start) {
           session.cancel();
+          live?.abort();
+          if (liveRef.current === live) liveRef.current = null;
           return;
         }
         recorderRef.current = session;
         recordingSinceRef.current = Date.now();
       } catch (err) {
+        live?.abort();
+        if (liveRef.current === live) liveRef.current = null;
         if (recorderStartRef.current !== start) return;
         restoreAudioMute();
         playInteractionSound('error', appState.settings.interactionSounds);
@@ -1428,13 +1514,18 @@ export function App() {
       }
     },
     [
+      appState.dictionary,
       appState.providers,
       appState.settings.activeSttProvider,
       appState.settings.askAboutSelection,
       appState.settings.retryEditorCopy,
       appState.settings.interactionSounds,
+      appState.settings.languageVariants,
+      appState.settings.liveTranscription,
       appState.settings.microphoneId,
       appState.settings.muteWhenDictating,
+      appState.settings.personalizationEnabled,
+      appState.settings.spokenLanguages,
       appState.settings.strongNoiseReduction,
       restoreAudioMute,
       showToast,

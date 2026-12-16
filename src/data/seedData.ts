@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: SettingsState = {
   interactionSounds: true,
   muteWhenDictating: false,
   strongNoiseReduction: false,
+  liveTranscription: false,
   appearance: 'light',
   launchAtLogin: true,
   autoPaste: true,

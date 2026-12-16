@@ -167,6 +167,8 @@ export interface SettingsState {
   muteWhenDictating: boolean;
   /** Runs the microphone through RNNoise, for noisy places. Off by default. */
   strongNoiseReduction: boolean;
+  /** Streams audio to the speech provider while recording. Off by default. */
+  liveTranscription: boolean;
   appearance: AppearanceMode;
   launchAtLogin: boolean;
   autoPaste: boolean;
