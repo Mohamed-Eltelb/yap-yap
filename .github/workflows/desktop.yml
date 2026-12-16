@@ -43,6 +43,8 @@ jobs:
         run: |
           mount="$RUNNER_TEMP/yapyap"
           hdiutil attach release/*.dmg -nobrowse -mountpoint "$mount" <<< Y
+          # An invalid signature makes macOS call a downloaded app "damaged".
+          codesign --verify --deep --strict --verbose=2 "$mount/Yap Yap.app"
           "$mount/Yap Yap.app/Contents/MacOS/Yap Yap" >"$RUNNER_TEMP/app.log" 2>&1 &
           pid=$!
           trap 'kill -9 "$pid" 2>/dev/null || true' EXIT
