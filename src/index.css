@@ -3392,3 +3392,8 @@ html.dark .yy-personalization-options > div {
   background: var(--bg-subtle);
   font-size: 0.9em;
 }
+
+/* The macOS window buttons sit in a strip above the logo (see trafficLightPosition in electron/main.ts). */
+[data-platform="darwin"] .yy-side-brand {
+  padding-top: 44px;
+}

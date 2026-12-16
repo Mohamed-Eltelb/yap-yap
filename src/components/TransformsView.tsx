@@ -3,7 +3,7 @@ import { Pencil, X } from 'lucide-react';
 import { addCapturedKey, findShortcutConflict, shortcutsOverlap, transformAccelerator } from '../../electron/shortcutBindings';
 import { BUILT_IN_TRANSFORMS, MAX_TRANSFORM_NAME, MAX_TRANSFORM_PROMPT, transformShortcuts, type TransformPreset } from '../services/transforms';
 import type { SettingsState } from '../types/app';
-import { formatKeyName } from '../utils/shortcutKeys';
+import { displayKey, formatKeyName } from '../utils/shortcutKeys';
 import { SettingsSubdialog } from './SettingsSubdialog';
 import { WindowControls } from './YapLogo';
 
@@ -20,7 +20,7 @@ const field = 'mt-1.5 w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-input)] borde
 
 function shortcutKeys(combo: string[]): string[] {
   const mac = window.yapyap?.platform === 'darwin';
-  return combo.map((key) => mac && /ctrl/i.test(key) ? 'Cmd' : key.replace(/^(Left|Right) /, ''));
+  return combo.map((key) => mac && /ctrl/i.test(key) ? 'Command' : displayKey(key.replace(/^(Left|Right) /, '')));
 }
 
 export function TransformsView({ settings, onUpdateSettings, onCapturingShortcutChange, unavailableShortcuts }: Props) {

@@ -6,6 +6,7 @@ import {
   globalShortcut,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   powerMonitor,
   screen,
@@ -216,6 +217,8 @@ function createMainWindow(options: { startHidden?: boolean } = {}): void {
     icon: appIconPath,
     frame: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    // The macOS window buttons sit above the sidebar logo and beside the setup header's.
+    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 18, y: 20 } } : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? DARK_BG : LIGHT_BG,
     show: false,
     webPreferences: {
@@ -1077,7 +1080,10 @@ async function installedAppIcon(id: OtherAppData['app']): Promise<string | undef
   for (const file of appExecutables(id)) {
     if (!fs.existsSync(file)) continue;
     try {
-      const icon = await app.getFileIcon(file, { size: 'normal' });
+      // On macOS getFileIcon gives the generic icon for the file type, not the app's own.
+      const icon = process.platform === 'darwin'
+        ? await nativeImage.createThumbnailFromPath(file, { width: 64, height: 64 })
+        : await app.getFileIcon(file, { size: 'normal' });
       if (!icon.isEmpty()) return icon.toDataURL();
     } catch {
       // Try the next place it may be installed.

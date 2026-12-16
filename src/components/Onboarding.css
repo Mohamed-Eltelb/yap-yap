@@ -26,6 +26,11 @@ html.dark .yy-ob {
   padding: 0 10px 0 22px;
 }
 
+/* Room for the macOS window buttons (see trafficLightPosition in electron/main.ts). */
+[data-platform="darwin"] .yy-ob-top {
+  padding-left: 88px;
+}
+
 .yy-ob-brand {
   display: flex;
   align-items: center;
@@ -464,6 +469,11 @@ html.dark .yy-ob {
 .yy-ob-back:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+/* Each step moves focus to its heading for screen readers. The heading isn't a control, so it draws no outline. */
+.yy-ob .yy-ob-title:focus {
+  outline: none;
 }
 
 .yy-ob :focus-visible {

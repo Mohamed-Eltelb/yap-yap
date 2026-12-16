@@ -5,6 +5,7 @@ import { DictationHud, type HudState } from './DictationHud';
 import { ProviderLogo } from './ProviderIcon';
 import { SelectMenu } from './SelectMenu';
 import { YapLogo } from './YapLogo';
+import { displayKey } from '../utils/shortcutKeys';
 
 const ignore = () => undefined;
 
@@ -174,7 +175,7 @@ export function Keys({ keys, pressed = false }: { keys: string[]; pressed?: bool
       {keys.map((key, index) => (
         <span key={key} className="yy-ob-keys-group">
           {index > 0 && <span className="yy-ob-plus" aria-hidden="true">+</span>}
-          <kbd>{key}</kbd>
+          <kbd>{displayKey(key)}</kbd>
         </span>
       ))}
     </span>

@@ -10,3 +10,19 @@ export function formatKeyName(event: KeyboardEvent): string {
   if (event.code.startsWith('Digit')) return event.code.slice(5);
   return event.key.length === 1 ? event.key.toUpperCase() : event.key;
 }
+
+const macKeyNames: Record<string, string> = {
+  'Right Alt': 'Right Option', 'Left Alt': 'Left Option', Alt: 'Option',
+  'Right Ctrl': 'Right Control', 'Left Ctrl': 'Left Control', Ctrl: 'Control', Control: 'Control',
+  Meta: 'Command', Cmd: 'Command', Command: 'Command',
+};
+
+/** How a saved key is named on this platform. Saved shortcuts keep their stored names. */
+export function displayKey(key: string, platform = typeof window === 'undefined' ? undefined : window.yapyap?.platform): string {
+  return platform === 'darwin' ? macKeyNames[key] ?? key : key;
+}
+
+/** A saved combo as the user reads it, such as "Right Option + Space" on a Mac. */
+export function displayCombo(combo: string[], platform?: string): string {
+  return combo.map((key) => displayKey(key, platform)).join(' + ');
+}

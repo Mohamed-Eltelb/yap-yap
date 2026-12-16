@@ -23,6 +23,7 @@ import {
 import { ActivityHeatmap } from './ActivityHeatmap';
 import { PersonalizationChart } from './PersonalizationChart';
 import { WindowControls } from './YapLogo';
+import { displayKey } from '../utils/shortcutKeys';
 
 interface Props {
   stats: InsightsStats;
@@ -213,7 +214,7 @@ export function HomeView({
                 >
                   {dictateKeys.map((k, i) => (
                     <span key={i} className="yy-keycap">
-                      {k}
+                      {displayKey(k)}
                     </span>
                   ))}
                 </button>
@@ -233,7 +234,7 @@ export function HomeView({
                   {translateKeys.length === 0 && <span className="yy-keycap">Start</span>}
                   {translateKeys.map((k, i) => (
                     <span key={i} className="yy-keycap">
-                      {k}
+                      {displayKey(k)}
                     </span>
                   ))}
                 </button>
@@ -253,7 +254,7 @@ export function HomeView({
                   {askKeys.length === 0 && <span className="yy-keycap">Start</span>}
                   {askKeys.map((k, i) => (
                     <span key={i} className="yy-keycap">
-                      {k}
+                      {displayKey(k)}
                     </span>
                   ))}
                 </button>
