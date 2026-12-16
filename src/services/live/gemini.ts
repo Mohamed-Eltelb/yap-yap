@@ -8,6 +8,8 @@ import type { LiveTranscription } from './types';
 
 export const GEMINI_LIVE_MODEL = 'gemini-transcribe-live-1';
 export const GEMINI_TURN_ROTATE_MS = 60_000;
+/** How long a completed turn waits for late input transcription before counting as silent. */
+export const GEMINI_SILENT_TURN_GRACE_MS = 1000;
 
 const GEMINI_SAMPLE_RATE = 16_000;
 const SAMPLES_PER_TURN = (GEMINI_SAMPLE_RATE * GEMINI_TURN_ROTATE_MS) / 1000;
@@ -159,6 +161,7 @@ export function startGeminiLive(
   let completesOnGeneration = false;
   let turnCompletionReceived = false;
   let finalInputReceived = false;
+  let silentTurnTimer: ReturnType<typeof setTimeout> | undefined;
   let paused = false;
   let finishing = false;
   let aborted = false;
@@ -180,15 +183,22 @@ export function startGeminiLive(
     bufferedChunks.length === 0 &&
     completedTurns >= pendingTurns;
 
+  const clearSilentTurnTimer = () => {
+    clearTimeout(silentTurnTimer);
+    silentTurnTimer = undefined;
+  };
+
   const settleResolve = (text: string) => {
     if (settled) return;
     settled = true;
+    clearSilentTurnTimer();
     resolveFinish(text);
   };
 
   const settleReject = (err: Error) => {
     if (settled) return;
     settled = true;
+    clearSilentTurnTimer();
     rejectFinish(err);
   };
 
@@ -298,6 +308,19 @@ export function startGeminiLive(
     }
   };
 
+  const completeTurn = () => {
+    clearSilentTurnTimer();
+    const trimmed = currentTurnText.trim();
+    if (trimmed) {
+      turnTranscripts.push(trimmed);
+    }
+    currentTurnText = '';
+    turnCompletionReceived = false;
+    finalInputReceived = false;
+    completedTurns += 1;
+    drainBufferedAudio();
+  };
+
   const drainBufferedAudio = () => {
     // A new activity can arrive while the server is still processing the previous turn.
     while (bufferedChunks.length > 0 && completedTurns === pendingTurns) {
@@ -363,15 +386,15 @@ export function startGeminiLive(
       // Input transcription can arrive after the turn event. Keep only one turn in flight
       // and wait for finalized input from the ended activity before starting another.
       if (turnCompletionReceived && finalInputReceived) {
-        const trimmed = currentTurnText.trim();
-        if (trimmed) {
-          turnTranscripts.push(trimmed);
-        }
-        currentTurnText = '';
-        turnCompletionReceived = false;
-        finalInputReceived = false;
-        completedTurns += 1;
-        drainBufferedAudio();
+        completeTurn();
+      } else if (turnCompletionReceived && silentTurnTimer === undefined) {
+        // A turn that held only silence never gets input transcription. Count it as
+        // complete after a short wait so the audio buffered behind it is sent.
+        silentTurnTimer = setTimeout(() => {
+          silentTurnTimer = undefined;
+          if (aborted || settled || !turnCompletionReceived) return;
+          completeTurn();
+        }, GEMINI_SILENT_TURN_GRACE_MS);
       }
     }
   });
@@ -452,6 +475,7 @@ export function startGeminiLive(
     abort() {
       if (aborted) return;
       aborted = true;
+      clearSilentTurnTimer();
       bufferedChunks = [];
       socket.close(true);
       if (finishing && !settled) {

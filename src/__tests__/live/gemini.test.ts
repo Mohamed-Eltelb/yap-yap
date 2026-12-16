@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultProviders } from '../../services/providers/catalog';
 import {
   GEMINI_LIVE_MODEL,
+  GEMINI_SILENT_TURN_GRACE_MS,
   GEMINI_TURN_ROTATE_MS,
   geminiLiveLanguageCode,
   startGeminiLive,
@@ -288,6 +289,53 @@ describe('gemini live adapter', () => {
     expect(ws.closeCalls).toHaveLength(0);
     ws.message({ serverContent: { inputTranscription: { text: 'last turn' } } });
     await expect(finish).resolves.toBe('first turn last turn');
+  });
+
+  it('completes a silent turn after a grace period instead of stalling later audio', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = startGeminiLive(makeGemini(), english)!;
+      const ws = FakeWebSocket.instances[0];
+      ws.open();
+      ws.message({ setupComplete: {} });
+
+      session.push(Int16Array.of(0, 0));
+      session.pause();
+      // A turn with only silence completes without any input transcription.
+      ws.message({ serverContent: { generationComplete: true } });
+      session.resume();
+      session.push(Int16Array.of(4, 5));
+      const starts = () => ws.sent.slice(1).filter((raw) => JSON.parse(raw as string).realtimeInput?.activityStart);
+      expect(starts()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(GEMINI_SILENT_TURN_GRACE_MS);
+      expect(starts()).toHaveLength(2);
+
+      const finish = session.finish();
+      ws.message({ serverContent: { inputTranscription: { text: 'after the pause' }, generationComplete: true } });
+      await expect(finish).resolves.toBe('after the pause');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps late text from a turn when it arrives within the grace period', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = startGeminiLive(makeGemini(), english)!;
+      const ws = FakeWebSocket.instances[0];
+      ws.open();
+      ws.message({ setupComplete: {} });
+
+      session.push(Int16Array.of(1));
+      const finish = session.finish();
+      ws.message({ serverContent: { generationComplete: true } });
+      await vi.advanceTimersByTimeAsync(GEMINI_SILENT_TURN_GRACE_MS - 1);
+      ws.message({ serverContent: { inputTranscription: { text: 'late words' } } });
+      await expect(finish).resolves.toBe('late words');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rotates turns every 60 s (960,000 samples) and waits for setupComplete on finish with buffered audio', async () => {
