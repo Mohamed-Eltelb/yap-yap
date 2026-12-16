@@ -30,6 +30,9 @@ jobs:
       - name: Compile Windows helpers (shortcuts and selection)
         if: runner.os == 'Windows'
         run: npm run build:keyhook
+      - name: Compile macOS helper (shortcuts with Fn)
+        if: runner.os == 'macOS'
+        run: npm run build:keyhook:mac
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

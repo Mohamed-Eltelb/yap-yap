@@ -89,7 +89,7 @@ function comboMatches(pressed: Set<string>, combo: string[]): boolean {
   return combo.every((k) => pressed.has(k));
 }
 
-const modifierOnlyKey = /^(?:(?:Left |Right )?(?:Alt|Shift|Ctrl)|Control|Cmd|Meta|Command)$/;
+const modifierOnlyKey = /^(?:(?:Left |Right )?(?:Alt|Shift|Ctrl|Meta|Command)|Control|Cmd|Fn)$/;
 
 /** What setup's Try step draws itself. Errors and notices still float, so a failed try is never silent. */
 const SETUP_MIRRORED_STATUSES: ReadonlySet<HudState['status']> = new Set(['armed', 'recording', 'processing', 'result']);
@@ -1785,7 +1785,7 @@ export function App() {
 
       const { dictate, translate, ask } = appState.settings.shortcuts;
       const matches = (combo: string[]) =>
-        !(globalModifiers && (combo.includes('Right Alt') || combo.every((key) => modifierOnlyKey.test(key.trim())))) &&
+        !(globalModifiers && (combo.includes('Right Alt') || combo.includes('Fn') || combo.every((key) => modifierOnlyKey.test(key.trim())))) &&
         comboMatches(pressed, combo);
       if (ask.some(matches)) {
         e.preventDefault();

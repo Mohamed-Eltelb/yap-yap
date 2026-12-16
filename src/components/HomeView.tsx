@@ -24,6 +24,7 @@ import { ActivityHeatmap } from './ActivityHeatmap';
 import { PersonalizationChart } from './PersonalizationChart';
 import { WindowControls } from './YapLogo';
 import { displayKey } from '../utils/shortcutKeys';
+import { defaultShortcuts } from '../data/seedData';
 
 interface Props {
   stats: InsightsStats;
@@ -48,7 +49,7 @@ export function HomeView({
   const saved = formatDurationParts(stats.timeSavedMinutes);
   const totalTime = formatDurationParts(stats.totalDictationMinutes);
 
-  const dictateKeys = settings.shortcuts.dictate[0] ?? ['Right Alt'];
+  const dictateKeys = settings.shortcuts.dictate[0] ?? defaultShortcuts(window.yapyap?.platform).dictate[0];
   const translateKeys = settings.shortcuts.translate[0] ?? [];
   const askKeys = settings.shortcuts.ask[0] ?? [];
 

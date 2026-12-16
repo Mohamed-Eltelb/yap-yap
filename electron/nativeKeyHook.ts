@@ -4,8 +4,9 @@ import { app } from 'electron';
 // koffi ships CommonJS, but its types are marked as an ES module.
 type Koffi = typeof import('koffi', { with: { 'resolution-mode': 'import' } });
 
-// Yap Yap's own keyboard hook (native/windows/keyhook.cpp). Unlike uiohook it can
-// swallow keys, so other apps never see Right Alt and the keys of its shortcuts.
+// Yap Yap's own keyboard hook: native/windows/keyhook.cpp on Windows, native/macos/keyhook.c
+// on macOS. Unlike uiohook it can swallow keys, so other apps never see the key that starts
+// Yap Yap's shortcuts (Right Alt on Windows, Fn on a Mac) and the keys pressed with it.
 type Library = {
   start: (callback: unknown) => number;
   stop: () => void;
@@ -18,21 +19,26 @@ type Library = {
 /** Sent instead of a key when every key was released without Yap Yap seeing it. */
 export const KEYS_RESET = -1;
 
+/** True on the platforms that have Yap Yap's own hook. */
+export const nativeKeyHookPlatform = process.platform === 'win32' || process.platform === 'darwin';
+
 let library: Library | undefined;
 let running = false;
 let onKey: ((down: boolean, code: number, time: number) => void) | undefined;
 
-function dllPath(): string {
+function libraryPath(): string {
+  const file = process.platform === 'darwin' ? 'yapyap-keys.dylib' : 'yapyap-keys.dll';
+  const folder = process.platform === 'darwin' ? 'native/macos/build' : 'native/windows/build';
   return app.isPackaged
-    ? path.join(process.resourcesPath, 'yapyap-keys.dll')
-    : path.join(app.getAppPath(), 'native/windows/build/yapyap-keys.dll');
+    ? path.join(process.resourcesPath, file)
+    : path.join(app.getAppPath(), folder, file);
 }
 
 function load(): Library {
   if (library) return library;
   // Loaded here, inside the caller's try, so a missing native module falls back to uiohook.
   const koffi = require('koffi') as Koffi;
-  const lib = koffi.load(dllPath());
+  const lib = koffi.load(libraryPath());
   const KeyCallback = koffi.proto('void YapYapKeyCallback(int down, int code, unsigned int time)');
   library = {
     start: lib.func('int yk_start(YapYapKeyCallback *cb)'),
@@ -46,9 +52,13 @@ function load(): Library {
   return library;
 }
 
-/** Starts the hook; false when it cannot load or start, so the caller falls back to uiohook. */
-export function startWindowsKeyHook(handler: (down: boolean, code: number, time: number) => void): boolean {
+/**
+ * Starts the hook; false when it cannot load or start, so the caller falls back to uiohook.
+ * On a Mac it cannot start without the Accessibility permission.
+ */
+export function startNativeKeyHook(handler: (down: boolean, code: number, time: number) => void): boolean {
   if (running) return true;
+  if (!nativeKeyHookPlatform) return false;
   try {
     const lib = load();
     onKey = handler;
@@ -61,13 +71,13 @@ export function startWindowsKeyHook(handler: (down: boolean, code: number, time:
 }
 
 /** Leads and chords are swallowed; masks get the menu mask key tapped when pressed with Alt or Win. */
-export function setWindowsSwallowedKeys({ leads, chords, masks }: { leads: number[]; chords: number[]; masks: number[] }): void {
+export function setNativeSwallowedKeys({ leads, chords, masks }: { leads: number[]; chords: number[]; masks: number[] }): void {
   if (!running) return;
   library?.setKeys(leads, leads.length, chords, chords.length);
   library?.setMasks(masks, masks.length);
 }
 
-export function stopWindowsKeyHook(): void {
+export function stopNativeKeyHook(): void {
   if (!running) return;
   running = false;
   library?.stop();

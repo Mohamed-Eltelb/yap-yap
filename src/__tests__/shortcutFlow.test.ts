@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UiohookKey as Key } from 'uiohook-napi';
 import { ShortcutFlow, type AppStatus, type FlowOutput } from '../../electron/shortcutFlow';
-import { maskKeys, startsShortcut, swallowedKeys } from '../../electron/shortcutMatch';
+import { FN_KEY, maskKeys, startsShortcut, swallowedKeys } from '../../electron/shortcutMatch';
 
 function setup(status: AppStatus = 'idle') {
   const outputs: FlowOutput[] = [];
@@ -149,6 +149,15 @@ describe('Keys the Windows hook swallows', () => {
 
   it('swallows nothing when no shortcut starts with Right Alt', () => {
     expect(swallowedKeys([{ keys: [[Key.Ctrl], [Key.Shift]] }])).toEqual({ leads: [], chords: [] });
+  });
+
+  it('swallows Fn and the keys pressed with it on a Mac', () => {
+    const bindings = [
+      { keys: [[FN_KEY]] },
+      { keys: [[FN_KEY], [Key.Shift, Key.ShiftRight]] },
+      { keys: [[FN_KEY], [Key.Space]] },
+    ];
+    expect(swallowedKeys(bindings)).toEqual({ leads: [FN_KEY], chords: [Key.Shift, Key.ShiftRight, Key.Space] });
   });
 });
 

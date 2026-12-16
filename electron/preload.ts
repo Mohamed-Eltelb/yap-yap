@@ -79,6 +79,12 @@ contextBridge.exposeInMainWorld('yapyap', {
     ipcRenderer.on('shortcut:phase', handler);
     return () => ipcRenderer.removeListener('shortcut:phase', handler);
   },
+  /** Fn on a Mac, which only Yap Yap's own hook sees, while the shortcut editor records keys. */
+  onShortcutFnKey: (cb: (down: boolean) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, down: boolean) => cb(down === true);
+    ipcRenderer.on('shortcut:fn-key', handler);
+    return () => ipcRenderer.removeListener('shortcut:fn-key', handler);
+  },
   onHudShown: (cb: () => void) => {
     const handler = () => cb();
     ipcRenderer.on('hud:shown', handler);

@@ -24,7 +24,8 @@
     "test": "vitest run",
     "test:live": "vitest run src/__tests__/live/providers.real.test.ts",
     "preview": "vite preview",
-    "build:keyhook": "cmd /c native\\windows\\build.cmd"
+    "build:keyhook": "cmd /c native\\windows\\build.cmd",
+    "build:keyhook:mac": "sh native/macos/build.sh"
   },
   "dependencies": {
     "@sapphi-red/web-noise-suppressor": "^0.4.1",
@@ -105,6 +106,12 @@
       "artifactName": "Yap-Yap-${version}-macos-arm64.${ext}",
       "category": "public.app-category.productivity",
       "identity": "-",
+      "extraResources": [
+        {
+          "from": "native/macos/build/yapyap-keys.dylib",
+          "to": "yapyap-keys.dylib"
+        }
+      ],
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
       "extendInfo": {

@@ -304,9 +304,15 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
+    // The page never sees Fn on a Mac, so Yap Yap's own key hook reports it.
+    const stopFn = window.yapyap?.onShortcutFnKey?.((down) => {
+      if (down) addCapturedKey(pressed, 'Fn', performance.now());
+      else if (pressed.has('Fn')) onKeyUp(new KeyboardEvent('keyup', { key: 'Fn' }));
+    });
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
+      stopFn?.();
     };
   }, [open, activeTab, capturingTarget, settings.shortcuts, settings.transforms, settings.transformPickerShortcut, onUpdateSettings]);
 

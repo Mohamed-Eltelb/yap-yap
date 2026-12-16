@@ -69,6 +69,7 @@ declare global {
       onTriggerTransform?: (cb: (id: string | null) => void) => () => void;
       onUnavailableTransformShortcuts?: (cb: (ids: (string | null)[]) => void) => () => void;
       onShortcutPhase?: (cb: (phase: 'armed' | 'list' | 'closed' | 'busy') => void) => () => void;
+      onShortcutFnKey?: (cb: (down: boolean) => void) => () => void;
       onHudState: (cb: (state: unknown) => void) => () => void;
       /** The HUD window was shown again, letting the mouse through until it is over the HUD. */
       onHudShown: (cb: () => void) => () => void;

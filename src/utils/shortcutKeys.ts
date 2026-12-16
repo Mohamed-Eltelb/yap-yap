@@ -1,4 +1,5 @@
 export function formatKeyName(event: KeyboardEvent): string {
+  if (event.key === 'Fn' || event.code === 'Fn') return 'Fn';
   if (event.code === 'AltRight') return 'Right Alt';
   if (event.code === 'AltLeft') return 'Left Alt';
   if (event.code === 'ShiftRight') return 'Right Shift';
@@ -15,6 +16,7 @@ const macKeyNames: Record<string, string> = {
   'Right Alt': 'Right Option', 'Left Alt': 'Left Option', Alt: 'Option',
   'Right Ctrl': 'Right Control', 'Left Ctrl': 'Left Control', Ctrl: 'Control', Control: 'Control',
   Meta: 'Command', Cmd: 'Command', Command: 'Command',
+  'Right Meta': 'Right Command', 'Left Meta': 'Left Command',
 };
 
 /** How a saved key is named on this platform. Saved shortcuts keep their stored names. */

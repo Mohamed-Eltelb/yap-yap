@@ -4,6 +4,7 @@ import { PROVIDER_CATALOG, PROVIDER_ORDER, isProviderConfigured } from '../servi
 import { STYLE_PRESETS } from '../services/personalization';
 import type { PersistedAppState } from '../services/storage';
 import { startMicrophoneTest } from '../utils/audioRecorder';
+import { defaultShortcuts } from '../data/seedData';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 import { loudness, type HudState } from './DictationHud';
 import { parseDictionaryImportText, type ImportedWord } from './DictionaryView';
@@ -85,7 +86,7 @@ interface Props {
 
 /** "Right Alt" and "Space" for a saved shortcut. */
 export function shortcutKeys(combos: string[][] | undefined): string[] {
-  return combos?.[0]?.length ? combos[0] : ['Right Alt'];
+  return combos?.[0]?.length ? combos[0] : defaultShortcuts(window.yapyap?.platform).dictate[0];
 }
 
 /** First-run setup: from a fresh install to a working dictation, full window. Every step can be skipped. */

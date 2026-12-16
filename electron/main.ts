@@ -744,6 +744,7 @@ function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformSho
         return status === 'recording' || status === 'processing' ? status : 'idle';
       },
       onPhase: (phase) => mainWindow?.webContents.send('shortcut:phase', phase),
+      onEditorFnKey: (down) => mainWindow?.webContents.send('shortcut:fn-key', down),
       onStop: () => mainWindow?.webContents.send('hud:action', { type: 'stop' } satisfies HudAction),
       onTogglePause: () => mainWindow?.webContents.send('hud:action', {
         type: hudPayload.state?.paused ? 'resume' : 'pause',

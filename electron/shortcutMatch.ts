@@ -1,5 +1,14 @@
 import { UiohookKey } from 'uiohook-napi';
 
+/**
+ * The Fn (Globe) key on a Mac, reported only by Yap Yap's own macOS hook (native/macos/keyhook.c,
+ * FN_CODE). uiohook cannot see it, and no uiohook key uses this code.
+ */
+export const FN_KEY = 0x10000;
+
+/** Keys that Yap Yap's own hook swallows when a shortcut starts with them. */
+const leadKeys: number[] = [UiohookKey.AltRight, FN_KEY];
+
 const menuKeys: number[] = [UiohookKey.Alt, UiohookKey.AltRight, UiohookKey.Meta, UiohookKey.MetaRight];
 
 /**
@@ -38,17 +47,19 @@ export function startsShortcut<T extends { keys: number[][] }>(
 }
 
 /**
- * The keys Yap Yap's own Windows hook swallows: Right Alt when it starts a shortcut,
- * and the other keys of those shortcuts while it is held.
+ * The keys Yap Yap's own hook swallows: Right Alt or Fn when it starts a shortcut, and the
+ * other keys of those shortcuts while it is held.
  */
 export function swallowedKeys(bindings: { keys: number[][] }[]): { leads: number[]; chords: number[] } {
-  const owned = bindings.filter(({ keys }) => keys[0]?.includes(UiohookKey.AltRight));
-  if (owned.length === 0) return { leads: [], chords: [] };
+  const leads = new Set<number>();
   const chords = new Set<number>();
-  for (const { keys } of owned) {
-    for (const options of keys.slice(1)) for (const key of options) if (key !== UiohookKey.AltRight) chords.add(key);
+  for (const { keys } of bindings) {
+    const lead = leadKeys.find((key) => keys[0]?.includes(key));
+    if (lead === undefined) continue;
+    leads.add(lead);
+    for (const options of keys.slice(1)) for (const key of options) if (!leadKeys.includes(key)) chords.add(key);
   }
-  return { leads: [UiohookKey.AltRight], chords: [...chords] };
+  return { leads: [...leads], chords: [...chords] };
 }
 
 const modifierKeys: number[] = [

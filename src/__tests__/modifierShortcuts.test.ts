@@ -9,14 +9,15 @@ vi.mock('uiohook-napi', async (importActual) => {
   const actual = await importActual<typeof import('uiohook-napi')>();
   return { ...actual, uIOhook: { on: vi.fn(), start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() } };
 });
-vi.mock('../../electron/windowsKeyHook', () => ({
+vi.mock('../../electron/nativeKeyHook', () => ({
   KEYS_RESET: hook.KEYS_RESET,
-  startWindowsKeyHook: (cb: (down: boolean, code: number, time: number) => void) => {
+  nativeKeyHookPlatform: true,
+  startNativeKeyHook: (cb: (down: boolean, code: number, time: number) => void) => {
     hook.onEvent = cb;
     return true;
   },
-  stopWindowsKeyHook: vi.fn(),
-  setWindowsSwallowedKeys: hook.setKeys,
+  stopNativeKeyHook: vi.fn(),
+  setNativeSwallowedKeys: hook.setKeys,
 }));
 
 describe.runIf(process.platform === 'win32')('Modifier shortcuts on Windows', () => {
