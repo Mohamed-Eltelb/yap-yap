@@ -2,6 +2,9 @@ import { createPcmResampler } from '../services/live/pcm';
 import { pcmTapWorkletSource } from './pcmTapWorklet';
 import { createRecordingClock } from './recordingClock';
 
+/** How long stop waits for the live audio tap's last frame before giving up on live. */
+export const PCM_FLUSH_TIMEOUT_MS = 750;
+
 export interface RecorderTaps {
   onChunk?: (chunk: Blob) => void;
   pcm?: {
@@ -332,7 +335,7 @@ async function attachPcmTap(
             return;
           }
           resolveFlush = resolve;
-          flushTimer = setTimeout(() => fail(new Error('Live audio did not finish flushing')), 150);
+          flushTimer = setTimeout(() => fail(new Error('Live audio did not finish flushing')), PCM_FLUSH_TIMEOUT_MS);
           sendCommand('flush');
         }),
       close,

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { startAudioRecording } from '../utils/audioRecorder';
+import { PCM_FLUSH_TIMEOUT_MS, startAudioRecording } from '../utils/audioRecorder';
 import { pcmTapWorkletSource } from '../utils/pcmTapWorklet';
 
 interface MockWorkletMessageEvent {
@@ -261,7 +261,7 @@ describe('startAudioRecording taps', () => {
     expect(onError).toHaveBeenCalledWith(new Error('onFrame boom'));
   });
 
-  it('resolves stop within 150 ms if the worklet never answers flush', async () => {
+  it('resolves stop within the flush timeout if the worklet never answers flush', async () => {
     vi.useFakeTimers();
     const onError = vi.fn();
     const session = await startAudioRecording(undefined, () => {}, {
@@ -283,7 +283,10 @@ describe('startAudioRecording taps', () => {
       return recording;
     });
 
-    await vi.advanceTimersByTimeAsync(155);
+    await vi.advanceTimersByTimeAsync(PCM_FLUSH_TIMEOUT_MS - 5);
+    expect(resolved).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10);
     await expect(stopPromise).resolves.toMatchObject({ durationMs: 700 });
 
     expect(resolved).toBe(true);
