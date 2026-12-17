@@ -361,9 +361,15 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     return { owner, panel, preview: states.at(-1) as Extract<AssistantPanelState, { phase: 'preview' }> };
   }
 
+  it('marks a command that is not read-only so the card can warn', () => {
+    expect(propose('Remove-Item C:/temp/old.log').preview).toMatchObject({ run: true, changes: true });
+  });
+
   it('shows the whole command, runs nothing until Run, and runs it once', async () => {
     const { owner, panel, preview } = propose('ipconfig | Select-String IPv4');
     expect(preview).toMatchObject({ phase: 'preview', title: 'Run this PowerShell command', command: 'ipconfig | Select-String IPv4', run: true });
+    // A command on the read-only allowlist carries no warning.
+    expect(preview.changes).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1000);
     expect(mocks.run).not.toHaveBeenCalled();
     send('desktop-assistant:control', panel, preview.id, 'approve', 'wrong token');

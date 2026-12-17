@@ -4,7 +4,7 @@ import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, s
 import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
-import { isDesktopAssistantCommandApproval, runsWithoutApproval, type DesktopAssistantCommandApproval } from './desktopAssistantCommandSafety';
+import { isDesktopAssistantCommandApproval, isReadOnlyDesktopAssistantCommand, runsWithoutApproval, type DesktopAssistantCommandApproval } from './desktopAssistantCommandSafety';
 import { matchInstalledPrograms, plainProgramName, readInstalledPrograms } from './desktopAssistantAppVersions';
 import { appLabelKey, spokenAppMatches, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS, DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS } from './desktopAssistantApproval';
@@ -668,7 +668,9 @@ export function createDesktopAssistant(deps: {
       overlay?.setFocusable(false);
       update({ id, phase: 'preview', token, title: 'Click Settings', command: 'Yap Yap', click: true });
     } else if ('shell' in action) {
-      update({ id, phase: 'preview', token, title: 'Run this PowerShell command', command: action.shell, run: true });
+      // The prompt asks for read-only commands, but only code can be trusted to say when one is not.
+      update({ id, phase: 'preview', token, title: 'Run this PowerShell command', command: action.shell, run: true,
+        ...(isReadOnlyDesktopAssistantCommand(action.shell) ? {} : { changes: true as const }) });
     } else if ('control' in action) {
       clickPreview = true;
       overlay?.setFocusable(false);

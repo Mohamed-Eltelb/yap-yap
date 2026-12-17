@@ -19,7 +19,9 @@ export type AssistantPanelState =
   | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering' | 'running'; targetLabel?: string; message?: string; attachment?: AssistantAttachment }
   | { phase: 'error' | 'ended'; id: string; message: string }
   | { phase: 'marking'; id: string }
-  | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean; click?: boolean; run?: true };
+  | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean; click?: boolean; run?: true;
+      /** The command is not on the read-only allowlist, so it may change the PC. */
+      changes?: true };
 
 export type AssistantOwnerEvent =
   | { kind: 'start'; id: string; session: string; image?: true }

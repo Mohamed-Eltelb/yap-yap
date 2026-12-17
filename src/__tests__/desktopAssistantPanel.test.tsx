@@ -133,6 +133,15 @@ it('shows the exact command only as text and sends approval or rejection only fr
   expect(control.mock.calls).toEqual([['reject', 'action-1'], ['approve', 'action-1'], ['stop']]);
 });
 
+it('warns on the card when a command can change the PC, and only then', () => {
+  const state = { phase: 'preview' as const, id: 's', token: 't', title: 'Run this PowerShell command', command: 'Remove-Item C:/temp/x', run: true as const };
+  const view = render(<DesktopAssistantPanelView state={{ ...state, changes: true }} control={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Run' }).getAttribute('aria-describedby')).toContain('-changes');
+  expect(screen.getByRole('group', { name: 'Command approval' }).textContent).toContain('This command can change your PC.');
+  view.rerender(<DesktopAssistantPanelView state={{ ...state, command: 'ipconfig' }} control={vi.fn()} />);
+  expect(screen.getByRole('group', { name: 'Command approval' }).textContent).not.toContain('can change your PC');
+});
+
 it('renders command preview values with React text escaping and passes a replacement approval token', () => {
   const control = vi.fn();
   const command = '<not-html>fixed</not-html>';

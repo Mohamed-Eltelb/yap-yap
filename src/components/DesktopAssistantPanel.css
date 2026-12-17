@@ -236,6 +236,18 @@ html.desktop-assistant-mode #splash { display: none; }
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.yy-assistant-command-warning {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 8px 0 0;
+  color: #ff9b8f;
+  font-size: 13px;
+}
+.yy-assistant-command-warning svg {
+  flex: none;
+  margin-top: 2px;
+}
 .yy-assistant-approval-actions {
   display: flex;
   flex-wrap: wrap;

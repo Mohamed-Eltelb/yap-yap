@@ -166,6 +166,12 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
             {state.click
               ? <p id={commandId} className="yy-assistant-command-where">In {state.command}</p>
               : <code id={commandId}>{state.command}</code>}
+            {state.changes && (
+              <p id={commandId + '-changes'} className="yy-assistant-command-warning">
+                <CircleAlert size={14} aria-hidden="true" />
+                This command can change your PC. Run it only if that is what you asked for.
+              </p>
+            )}
             <div className="yy-assistant-approval-actions">
               <button
                 type="button"
@@ -178,7 +184,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
               <button
                 type="button"
                 className="yy-assistant-command-button yy-assistant-approve"
-                aria-describedby={commandId}
+                aria-describedby={state.changes ? `${commandId} ${commandId}-changes` : commandId}
                 onClick={() => control('approve', state.token)}
               >
                 {state.click ? 'Click' : state.opening ? 'Open' : state.run ? 'Run' : 'Run command'}
