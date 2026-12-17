@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
-import type { AssistantPanelAction, AssistantPanelState } from '../../electron/desktopAssistantProtocol';
+import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
@@ -60,11 +60,12 @@ function LiveAnswer({ text }: { text: string }) {
 type Props = {
   state: AssistantPanelState;
   control(action: AssistantPanelAction, token?: string): void;
+  subscribeLevel?: DesktopAssistantBridge['onLevel'];
   copyResponse?(): Promise<boolean>;
   setHitRegions?(rects: HudHitRect[]): void;
 };
 
-export function DesktopAssistantPanelView({ state, control, copyResponse, setHitRegions }: Props) {
+export function DesktopAssistantPanelView({ state, control, subscribeLevel, copyResponse, setHitRegions }: Props) {
   const visualState = state.phase === 'thinking' ? state.activity ?? 'thinking' : state.phase;
   const title = state.phase === 'thinking' && state.activity === 'opening' && state.targetLabel
     ? `Opening ${state.targetLabel}…`
@@ -120,6 +121,17 @@ export function DesktopAssistantPanelView({ state, control, copyResponse, setHit
     else if (!streaming && !before?.streaming && before?.answer !== answer) area.scrollTop = 0;
     scrollTurn.current = { id: state.id, streaming, answer };
   }, [answer, state.id, streaming]);
+
+  useLayoutEffect(() => {
+    const button = orb.current;
+    if (!button) return;
+    button.style.removeProperty('--yy-assistant-level');
+    if (state.phase !== 'listening') return;
+    return subscribeLevel?.(({ id, level }) => {
+      if (id !== state.id || !Number.isFinite(level)) return;
+      button.style.setProperty('--yy-assistant-level', String(Math.min(1, Math.max(0, level))));
+    });
+  }, [state.phase, state.id, subscribeLevel]);
 
   async function copy() {
     if (!answer || !copyResponse) return;
@@ -246,6 +258,7 @@ export function DesktopAssistantPanel() {
   return (
     <DesktopAssistantPanelView
       state={state}
+      subscribeLevel={api?.onLevel}
       setHitRegions={api?.setHitRegions}
       control={(action, token) => api?.control(state.id, action, token)}
       copyResponse={api ? () => api.copyResponse(state.id) : undefined}

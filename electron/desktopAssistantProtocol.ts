@@ -18,8 +18,10 @@ export type AssistantOwnerEvent =
   | { kind: 'start' | 'cancel'; id: string; session: string }
   | { kind: 'ask'; id: string; appNotFound?: true }
   | { kind: 'discard-speech'; id: string };
+export type AssistantMicLevel = { id: string; level: number };
 export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
+  | ({ phase: 'level' } & AssistantMicLevel)
   | { phase: 'answered' | 'answer-preview'; id: string; text: string }
   | { phase: 'propose-action'; id: string; action: DesktopAssistantDiagnostic }
   | { phase: 'propose-app'; id: string; name: string }
@@ -40,4 +42,5 @@ export interface DesktopAssistantBridge {
   copyResponse(id: string): Promise<boolean>;
   setHitRegions(rects: HudHitRect[]): void;
   onPanelState(cb: (state: AssistantPanelState) => void): () => void;
+  onLevel(cb: (sample: AssistantMicLevel) => void): () => void;
 }

@@ -416,7 +416,11 @@ export function createDesktopAssistant(deps: {
     const msg = value as AssistantOwnerUpdate;
     if (msg.id !== state.id) return;
     const id = state.id;
-    if (msg.phase === 'listening' && state.phase === 'starting') {
+    if (msg.phase === 'level') {
+      if (state.phase === 'listening' && overlay?.isVisible() && Number.isFinite(msg.level) && msg.level >= 0 && msg.level <= 1) {
+        overlay.webContents.send('desktop-assistant:level', { id, level: msg.level });
+      }
+    } else if (msg.phase === 'listening' && state.phase === 'starting') {
       update({ phase: 'listening', id, message: state.message });
     } else if (msg.phase === 'thinking' && state.phase === 'listening') {
       update({ phase: 'thinking', id, message: lastResult });

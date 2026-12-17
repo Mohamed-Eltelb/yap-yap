@@ -3,7 +3,7 @@ import type { HudAction, ShortcutPhase } from './hudActions';
 import type { LiveSocketEvent } from './liveSocket';
 import type { ShortcutGroup, TransformShortcut } from './shortcutBindings';
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AssistantOwnerEvent, AssistantPanelState, DesktopAssistantBridge } from './desktopAssistantProtocol';
+import type { AssistantMicLevel, AssistantOwnerEvent, AssistantPanelState, DesktopAssistantBridge } from './desktopAssistantProtocol';
 
 function subscribeAssistant<T>(channel: string, cb: (state: T) => void): () => void {
   const handler = (_event: Electron.IpcRendererEvent, state: T) => cb(state);
@@ -22,13 +22,14 @@ const desktopAssistant: DesktopAssistantBridge = {
   copyResponse: id => ipcRenderer.invoke('desktop-assistant:copy-response', id),
   setHitRegions: rects => ipcRenderer.send('desktop-assistant:hit-regions', rects),
   onPanelState: cb => subscribeAssistant<AssistantPanelState>('desktop-assistant:panel-state', cb),
+  onLevel: cb => subscribeAssistant<AssistantMicLevel>('desktop-assistant:level', cb),
 };
 
 const isAssistantPanel = process.argv.includes('--yapyap-desktop-assistant-ui') || window.location.hash === '#/desktop-assistant';
 if (process.platform === 'win32' && isAssistantPanel) {
   // This renderer does not have access to the main window’s provider/store/paste bridge.
-  const { panelReady, control, copyResponse, setHitRegions, onPanelState } = desktopAssistant;
-  contextBridge.exposeInMainWorld('yapyap', { isElectron: true, platform: process.platform, desktopAssistant: { panelReady, control, copyResponse, setHitRegions, onPanelState } });
+  const { panelReady, control, copyResponse, setHitRegions, onPanelState, onLevel } = desktopAssistant;
+  contextBridge.exposeInMainWorld('yapyap', { isElectron: true, platform: process.platform, desktopAssistant: { panelReady, control, copyResponse, setHitRegions, onPanelState, onLevel } });
 } else contextBridge.exposeInMainWorld('yapyap', {
   isElectron: true,
   platform: process.platform,

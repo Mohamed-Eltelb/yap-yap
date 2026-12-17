@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import { DesktopAssistantPanelView } from '../components/DesktopAssistantPanel';
 
 afterEach(cleanup);
@@ -51,6 +52,23 @@ it('keeps the orb artwork decorative inside the labeled stop button', () => {
   expect(sphere?.getAttribute('aria-hidden')).toBe('true');
   expect(sphere?.querySelector('circle')).toBeTruthy();
   expect(orb.querySelector('.yy-assistant-dismiss svg')?.closest('[aria-hidden]')?.getAttribute('aria-hidden')).toBe('true');
+});
+
+it('scales the orb from samples for the active listening turn only', () => {
+  const dispose = vi.fn();
+  const subscribe = vi.fn<DesktopAssistantBridge['onLevel']>(() => dispose);
+  const control = vi.fn();
+  const view = render(<DesktopAssistantPanelView state={{ phase: 'listening', id: 't' }} control={control} subscribeLevel={subscribe} />);
+  const orb = screen.getByRole('button', { name: 'Stop assistant' });
+  const sample = subscribe.mock.calls[0][0];
+  sample({ id: 'old-turn', level: 1 });
+  expect(orb.style.getPropertyValue('--yy-assistant-level')).toBe('');
+  sample({ id: 't', level: 2 });
+  expect(orb.style.getPropertyValue('--yy-assistant-level')).toBe('1');
+  view.rerender(<DesktopAssistantPanelView state={{ phase: 'thinking', id: 't' }} control={control} subscribeLevel={subscribe} />);
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(subscribe).toHaveBeenCalledOnce();
+  expect(orb.style.getPropertyValue('--yy-assistant-level')).toBe('');
 });
 
 it('keeps replies scrollable and lets the user copy them from the response card', async () => {

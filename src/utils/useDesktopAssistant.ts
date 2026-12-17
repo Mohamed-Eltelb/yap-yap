@@ -98,6 +98,9 @@ export function useDesktopAssistant(options: AssistantOptions) {
       const current: Turn = { id, abort: new AbortController(), phase: 'starting', voicedFrames: 0 };
       turn = current;
       let lastVoice = 0;
+      let speaking = false;
+      let lastLevel = 0;
+      let lastMeterAt = -Infinity;
       const finishAfterPause = () => {
         if (turn !== current || current.phase !== 'listening') return;
         const remaining = ASSISTANT_END_OF_SPEECH_MS - (performance.now() - lastVoice);
@@ -105,7 +108,9 @@ export function useDesktopAssistant(options: AssistantOptions) {
         else current.idle = setTimeout(finishAfterPause, remaining);
       };
       const onSpeechFrame = (voiced: boolean) => {
-        if (!voiced || turn !== current || current.phase !== 'listening') return;
+        if (turn !== current || current.phase !== 'listening') return;
+        speaking = voiced;
+        if (!voiced) return;
         const now = performance.now();
         // A few isolated clicks across a long pause are not an utterance.
         if (current.voicedFrames < ASSISTANT_MIN_VOICED_FRAMES && now - lastVoice > 250) current.voicedFrames = 0;
@@ -118,7 +123,15 @@ export function useDesktopAssistant(options: AssistantOptions) {
       try {
         const recorder = await startAudioRecording(
           picked.microphoneId === 'default' ? undefined : picked.microphoneId,
-          () => {},
+          levels => {
+            const now = performance.now();
+            if (turn !== current || current.phase !== 'listening' || now - lastMeterAt < 50) return;
+            const level = speaking ? Math.min(1, 2 * levels.reduce((sum, band) => sum + band, 0) / Math.max(1, levels.length)) : 0;
+            if (level === lastLevel) return;
+            lastLevel = level;
+            lastMeterAt = now;
+            bridge?.ownerUpdate({ id, phase: 'level', level });
+          },
           { strongNoiseReduction: picked.strongNoiseReduction, signal: current.abort.signal, onSpeechFrame, maxQuietLeadInMs: ASSISTANT_QUIET_LEAD_IN_MS },
         );
         if (turn !== current || current.abort.signal.aborted) {

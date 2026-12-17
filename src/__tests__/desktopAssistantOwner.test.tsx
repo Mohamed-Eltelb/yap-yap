@@ -80,6 +80,23 @@ it('immediately closes a recorder resolving after the turn was cancelled and sen
   expect(mocks.transcribe).not.toHaveBeenCalled();
 });
 
+it('reports speech strength and returns the meter to zero on quiet frames', async () => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+  const [, levels, { onSpeechFrame }] = mocks.record.mock.calls[0];
+  onSpeechFrame(false);
+  levels([0.4, 0.6]);
+  expect(report).toHaveBeenLastCalledWith({ id: 'a', phase: 'listening' });
+  onSpeechFrame(true);
+  levels([0.2, 0.4]);
+  expect(report).toHaveBeenLastCalledWith({ id: 'a', phase: 'level', level: expect.closeTo(0.6) });
+  vi.advanceTimersByTime(50);
+  onSpeechFrame(false);
+  levels([0.2, 0.4]);
+  expect(report).toHaveBeenLastCalledWith({ id: 'a', phase: 'level', level: 0 });
+});
+
 it('stays listening beyond the old quiet timeout, ignores isolated peaks, and hears a later command', async () => {
   const recorder = fakeRecorder();
   mocks.record.mockResolvedValueOnce(recorder);
