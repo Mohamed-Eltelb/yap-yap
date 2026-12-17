@@ -111,8 +111,10 @@ function parseTarget(hwnd: string, label: string, output: string): ClickTarget |
     || right - left < 6 || bottom - top < 6 || right - left > 640 || bottom - top > 320) return undefined;
   const name = tidy(rawName, 60);
   // The label matched by name, but re-check what the control actually calls itself.
-  if (!name || isRiskyDesktopAssistantControl(name)) return undefined;
-  return Object.freeze({ hwnd, label, stamp: stamp.trim(), left, top, right, bottom, name, window: tidy(rawWindow, 80) });
+  // "OK" in a "Delete this file?" dialog is still a delete, so the window title counts too.
+  const window = tidy(rawWindow, 80);
+  if (!name || isRiskyDesktopAssistantControl(name) || isRiskyDesktopAssistantControl(window)) return undefined;
+  return Object.freeze({ hwnd, label, stamp: stamp.trim(), left, top, right, bottom, name, window });
 }
 
 export function createDesktopAssistantControlClick(deps: Deps = { foreground: foregroundWindow, probe: runProbe }) {

@@ -36,6 +36,8 @@ it('refuses risky labels and controls whose real name is risky, and never acts o
   expect(await click.inspect('55', 'Send', () => true, signal)).toBeUndefined();
   expect(probe).not.toHaveBeenCalled();
   expect(await click.inspect('55', 'Account', () => true, signal)).toBeUndefined();
+  probe.mockResolvedValue(`${stamp}\nOK\nDelete this file?`);
+  expect(await click.inspect('55', 'OK', () => true, signal)).toBeUndefined();
   probe.mockResolvedValue(found);
   foreground = '77';
   expect(await click.inspect('55', 'Reload', () => true, signal)).toBeUndefined();

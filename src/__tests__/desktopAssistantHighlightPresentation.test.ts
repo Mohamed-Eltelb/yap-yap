@@ -28,9 +28,10 @@ class TestWindow extends EventEmitter {
   getBounds() {
     const { x = 0, y = 0, width = 800, height = 600 } = this.options as Partial<Record<'x' | 'y' | 'width' | 'height', number>>;
     // Like Electron, ignore any non-integer bound and fall back to the default.
+    // At 125% Windows also pads small frameless windows by about 5px.
     return boundsOverride ?? {
       x: Number.isInteger(x) ? x : 0, y: Number.isInteger(y) ? y : 0,
-      width: Number.isInteger(width) ? width : 800, height: Number.isInteger(height) ? height : 600,
+      width: Number.isInteger(width) ? width + 5 : 800, height: Number.isInteger(height) ? height + 5 : 600,
     };
   }
   isDestroyed() { return this.destroyed; }
@@ -186,7 +187,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     const { highlight } = await askForHighlight();
     const { x, y, width, height } = highlight.options as Record<'x' | 'y' | 'width' | 'height', number>;
     expect([x, y, width, height].every(Number.isInteger)).toBe(true);
-    expect(highlight.getBounds()).toEqual({ x, y, width, height });
+    expect(highlight.getBounds()).toMatchObject({ x, y });
     expect(x).toBeLessThanOrEqual(94 / 1.25 - 6);
     expect(height).toBeLessThan(80);
     expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');

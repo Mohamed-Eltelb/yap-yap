@@ -62,10 +62,12 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
     mark.webContents.on('will-frame-navigate', event => event.preventDefault());
     mark.webContents.on('render-process-gone', () => { if (window === mark) close(); });
     mark.on('closed', () => { if (window === mark) close(); });
-    // Windows may refuse or adjust bounds (fractions, DPI moves). A ring anywhere else would point at the wrong thing.
+    // Windows may refuse or move bounds (fractions fall back to a centred 600px window). The layout is
+    // anchored top-left, so the origin must hold exactly; scaled displays can pad the size by a few pixels.
     const actual = mark.getBounds();
-    if (next === 'highlight' && [actual.x - bounds.x, actual.y - bounds.y, actual.width - bounds.width, actual.height - bounds.height]
-      .some(delta => Math.abs(delta) > 1)) {
+    const grow = (got: number, wanted: number) => got - wanted >= -1 && got - wanted <= 16;
+    if (next === 'highlight' && (Math.abs(actual.x - bounds.x) > 1 || Math.abs(actual.y - bounds.y) > 1
+      || !grow(actual.width, bounds.width) || !grow(actual.height, bounds.height))) {
       close();
       return;
     }
