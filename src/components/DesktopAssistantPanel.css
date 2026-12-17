@@ -40,6 +40,26 @@ html.desktop-assistant-mode #splash { display: none; }
   /* A faint edge keeps the card distinct on dark desktops and dark app windows. */
   box-shadow: inset 0 0 0 1px #ffffff14;
 }
+/* Sits on its own small surface so it stays readable over any wallpaper. */
+.yy-assistant-caption {
+  flex: none;
+  max-width: min(100%, 320px);
+  margin: 0 0 -4px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--yy-assistant-surface);
+  box-shadow: inset 0 0 0 1px #ffffff14;
+  color: var(--yy-assistant-muted);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: yy-assistant-caption-in 160ms ease-out;
+}
+@keyframes yy-assistant-caption-in {
+  from { opacity: 0; }
+}
 .yy-assistant-alert {
   flex: none;
   margin: 7px 0 0 7px;
@@ -265,7 +285,8 @@ html.desktop-assistant-mode #splash { display: none; }
   .yy-assistant[data-phase="listening"] .yy-assistant-sphere { transform: none; }
 }
 @media (forced-colors: active) {
-  .yy-assistant-card { outline: 1px solid CanvasText; }
+  .yy-assistant-card,
+  .yy-assistant-caption { outline: 1px solid CanvasText; }
   .yy-assistant-dock::before { background: Canvas; backdrop-filter: none; mask-image: none; }
   .yy-assistant-sphere circle { fill: currentColor; stroke: none; }
   .yy-assistant-dismiss { filter: none; }

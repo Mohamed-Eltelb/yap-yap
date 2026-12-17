@@ -33,6 +33,9 @@ const activityOrbs: Record<Activity, OrbLook & { paused?: boolean }> = {
   ended: { state: 'base', paused: true },
 };
 
+// The orb can't tell these apart from plain thinking, so they also get a visible caption.
+const captioned = new Set<Activity>(['searching', 'opening', 'running']);
+
 const answerGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 function LiveAnswer({ text }: { text: string }) {
@@ -217,6 +220,10 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
             {feedback ? feedback.copied ? 'Response copied.' : 'Couldn’t copy the response.' : undefined}
           </span>
         </section>
+      )}
+      {captioned.has(visualState) && (
+        // The status region below already announces this; the caption is visual only.
+        <p className="yy-assistant-caption" aria-hidden="true">{title.endsWith('…') ? title : title + '…'}</p>
       )}
       <div className="yy-assistant-dock">
         {enableMarkup && (

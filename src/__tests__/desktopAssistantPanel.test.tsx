@@ -217,3 +217,17 @@ it('keeps a split accented character or emoji together in the newly animated tai
   expect(detail.querySelector('.yy-assistant-answer-tail')?.textContent).toBe('👩‍🔬');
   expect(detail.querySelector('p')?.getAttribute('dir')).toBe('auto');
 });
+
+it('captions only the activities the orb cannot show, without a second announcement', () => {
+  const { container, rerender } = render(<DesktopAssistantPanelView control={vi.fn()}
+    state={{ phase: 'thinking', id: 't', activity: 'opening', targetLabel: 'camera permissions' }} />);
+  const caption = () => container.querySelector('.yy-assistant-caption');
+  expect(caption()?.textContent).toBe('Opening camera permissions…');
+  expect(caption()?.getAttribute('aria-hidden')).toBe('true');
+  rerender(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'thinking', id: 't', activity: 'searching' }} />);
+  expect(caption()?.textContent).toBe('Searching the web…');
+  rerender(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'thinking', id: 't' }} />);
+  expect(caption()).toBeNull();
+  rerender(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'listening', id: 't' }} />);
+  expect(caption()).toBeNull();
+});
