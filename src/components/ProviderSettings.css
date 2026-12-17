@@ -194,6 +194,11 @@ html.dark .provider-icon:is([data-provider='groq'], [data-provider='openai'], [d
   color: var(--text-secondary);
   font-size: 12px;
 }
+/* The default image model can't be used: say why in place of the description. */
+.provider-default-description[data-warning] {
+  color: var(--text-primary);
+  font-weight: 500;
+}
 
 .provider-default .yy-select-value {
   display: flex;

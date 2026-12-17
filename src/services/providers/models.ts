@@ -13,6 +13,8 @@ interface CatalogModel {
   can_do_speech_to_text?: boolean;
   supportedGenerationMethods?: string[];
   architecture?: { input_modalities?: string[]; output_modalities?: string[] };
+  /** Anthropic's Models API. */
+  capabilities?: { image_input?: { supported?: boolean } };
 }
 
 export interface ModelPage {
@@ -29,6 +31,8 @@ const nonChat = /(?:^|[\/_.-])(?:embedding[s]?|embed|tts|realtime|live|native-au
 export function modelsFromPages(id: ProviderId, pages: (ModelPage | CatalogModel[])[]): ProviderModels {
   const speech = new Map<string, string>();
   const ai = new Map<string, string>();
+  // Only Anthropic and OpenRouter-style catalogs say whether a model reads images.
+  const vision = new Map<string, boolean>();
 
   for (const page of pages) {
     const rows = Array.isArray(page) ? page : page?.models ?? page?.stt ?? page?.data;
@@ -54,6 +58,7 @@ export function modelsFromPages(id: ProviderId, pages: (ModelPage | CatalogModel
           break;
         case 'anthropic':
           ai.set(model, name);
+          if (typeof row.capabilities?.image_input?.supported === 'boolean') vision.set(model, row.capabilities.image_input.supported);
           break;
         case 'gemini':
           if (!Array.isArray(row.supportedGenerationMethods) || !row.supportedGenerationMethods.includes('generateContent')) break;
@@ -75,7 +80,10 @@ export function modelsFromPages(id: ProviderId, pages: (ModelPage | CatalogModel
             break;
           }
           if (Array.isArray(inputs) && Array.isArray(outputs)) {
-            if (inputs.includes('text') && outputs.includes('text')) ai.set(model, name);
+            if (inputs.includes('text') && outputs.includes('text')) {
+              ai.set(model, name);
+              vision.set(model, inputs.includes('image'));
+            }
           } else if (!nonChat.test(model) && (id !== 'openai' || /^(?:gpt-|o[134](?:-|$)|ft:(?:gpt-|o[134]))/i.test(model))) {
             ai.set(model, name);
           }
@@ -86,6 +94,6 @@ export function modelsFromPages(id: ProviderId, pages: (ModelPage | CatalogModel
 
   return {
     speech: Array.from(speech, ([id, label]) => ({ id, label })),
-    ai: Array.from(ai, ([id, label]) => ({ id, label })),
+    ai: Array.from(ai, ([id, label]) => (vision.has(id) ? { id, label, vision: vision.get(id) } : { id, label })),
   };
 }

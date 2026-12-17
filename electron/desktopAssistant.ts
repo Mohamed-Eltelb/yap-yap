@@ -718,7 +718,8 @@ export function createDesktopAssistant(deps: {
     if (msg.phase === 'region-paused' && state.phase === 'region-pausing') {
       if (typeof msg.destination === 'string' && msg.destination.length > 0 && msg.destination.length <= 120) {
         showRegion(id, msg.destination);
-      } else nextTurn('Choose a supported image-capable model in Providers to ask about a screen area.');
+      } else nextTurn(typeof msg.reason === 'string' && msg.reason.length > 0 && msg.reason.length <= 240
+        ? msg.reason : 'Choose an image model in Providers to ask about a screen area.');
       return;
     }
     if (msg.phase === 'region-answered' && regionAnswerId === id && state.phase === 'thinking'

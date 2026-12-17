@@ -42,7 +42,7 @@ export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
   | ({ phase: 'level' } & AssistantMicLevel)
   | { phase: 'answered' | 'answer-preview' | 'region-answered'; id: string; text: string }
-  | { phase: 'region-paused'; id: string; destination?: string }
+  | { phase: 'region-paused'; id: string; destination?: string; reason?: string }
   | { phase: 'offer'; id: string; action: DesktopAssistantSettings; text: string }
   | { phase: 'propose-action'; id: string; action: DesktopAssistantDiagnostic }
   | { phase: 'propose-app'; id: string; name: string }

@@ -31,6 +31,7 @@ import { applyDictionaryReplacements, expandSnippets, snippetsSaidIn, snippetsFr
 import {
   detectWritingStyle,
   processTranscriptWithLlm,
+  resolveDesktopAssistantImageModel,
   transformSelectedText,
 } from './services/providers/engine';
 import { startLiveTranscription, type LiveTranscription } from './services/live';
@@ -198,6 +199,8 @@ export function App() {
     active: hydrated && !isHudRoute,
     provider: appState.providers[appState.settings.activeSttProvider],
     answerProvider: appState.settings.activeLlmProvider === 'none' ? undefined : appState.providers[appState.settings.activeLlmProvider],
+    imageModel: resolveDesktopAssistantImageModel(appState.providers, appState.settings.activeLlmProvider,
+      appState.settings.imageProvider),
     microphoneId: appState.settings.microphoneId,
     strongNoiseReduction: appState.settings.strongNoiseReduction,
     spokenLanguages: appState.settings.spokenLanguages,

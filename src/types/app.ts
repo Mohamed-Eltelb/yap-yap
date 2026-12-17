@@ -25,6 +25,8 @@ export type PersonalizationCategory =
 export interface ProviderModel {
   id: string;
   label: string;
+  /** Whether the provider reports that this model reads images; unset when it doesn't say. */
+  vision?: boolean;
 }
 
 export interface ProviderModels {
@@ -43,6 +45,8 @@ export interface ProviderConfig {
   statusMessage?: string;
   lastTestedAt?: string;
   discoveredModels?: ProviderModels;
+  /** Model that answers questions about a screen area; empty uses the AI model when it reads images. */
+  imageModel?: string;
   modelsSelected?: boolean;
 }
 
@@ -205,6 +209,8 @@ export interface SettingsState {
   cloudSyncMock: boolean;
   activeSttProvider: ProviderId;
   activeLlmProvider: ProviderId | 'none';
+  /** Answers questions about a screen area. Unset uses the AI provider when its model reads images. */
+  imageProvider?: ProviderId | 'none';
   dismissedQuickCard: boolean;
   /** The sidebar offer to import from Wispr Flow or Typeless was dismissed or used. */
   dismissedImportCard: boolean;

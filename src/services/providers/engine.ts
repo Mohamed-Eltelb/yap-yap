@@ -9,9 +9,9 @@ import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
 import { webUrl } from '../../../electron/webUrl';
 import { desktopAssistantActionInstructions } from '../../../electron/desktopAssistantActions';
-import { CleanupLevel, DictationMode, ProviderConfig, ProviderModels, StyleCorrections, WritingSample } from '../../types/app';
+import { CleanupLevel, DictationMode, ProviderConfig, ProviderId, ProviderModel, ProviderModels, StyleCorrections, WritingSample } from '../../types/app';
 import { builtInCategory, categoryForDestination, sourceKey, cleanWritingRule, MAX_WRITING_PREFERENCE_RULES, MAX_WRITING_PREFERENCES_LENGTH, parseWritingPreferences, readWritingRule, writeWritingRule, writingRulesFor, parseWritingSample, writingCategoryKey, MAX_CORRECTED_PHRASING_LENGTH, type StyleSampleSinceCorrection, WRITING_CATEGORIES, WRITING_TONES, type WritingDestination, type WritingProfile } from '../personalization';
-import { PROVIDER_CATALOG } from './catalog';
+import { isProviderConfigured, PROVIDER_CATALOG } from './catalog';
 import { modelsFromPages, type ModelPage } from './models';
 
 export interface HttpResponsePayload {
@@ -461,7 +461,34 @@ async function requestProviderModels(provider: ProviderConfig): Promise<Provider
   }
 
   const models = modelsFromPages(id, pages);
+  if (id === 'custom') await markOllamaVision(base, headers, models.ai, deadline);
   return { ok: true, message: 'Connected & verified', models };
+}
+
+/**
+ * Ollama's /v1/models doesn't say which models read images, but its /api/show lists a
+ * "vision" capability. Other servers don't answer it, and their models stay unmarked.
+ */
+async function markOllamaVision(base: string, headers: Record<string, string>, models: ProviderModel[], deadline: number) {
+  const root = base.replace(/\/v1$/, '');
+  for (const model of models.slice(0, 40)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || model.vision !== undefined) continue;
+    const res = await performRequest(`${root}/api/show`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: model.id }),
+      timeoutMs: remaining,
+    }).catch(() => undefined);
+    if (!res?.ok) return;
+    try {
+      const capabilities = (JSON.parse(res.text) as { capabilities?: unknown }).capabilities;
+      if (!Array.isArray(capabilities)) return;
+      model.vision = capabilities.includes('vision');
+    } catch {
+      return;
+    }
+  }
 }
 
 export async function listProviderModels(provider: ProviderConfig): Promise<ProviderConnectionResult> {
@@ -1884,29 +1911,86 @@ export function extractErrorMessage(bodyText: string, status: number): string {
 }
 
 
-/** Screen crops only go to the official endpoint named in the preview. */
-function desktopAssistantImageProvider(provider: ProviderConfig | undefined) {
-  if (!provider?.apiKey.trim() || !['openai', 'gemini', 'anthropic'].includes(provider.id)) return undefined;
-  const meta = PROVIDER_CATALOG[provider.id];
-  const base = meta.defaultBaseUrl;
-  if (!base || (provider.baseUrl?.trim() && provider.baseUrl.trim().replace(/\/+$/, '') !== base)) return undefined;
-  const model = provider.llmModel?.trim() || meta.llmModels[0]?.id || '';
-  const knownVision = provider.id === 'openai' ? /^gpt-(?:4o|4\.1|4-turbo|[56](?:[.-]|$))/i
-    : provider.id === 'gemini' ? /^gemini-[234](?:[.-]|$)/i : /^claude-(?:[345]|(?:haiku|sonnet|opus)-[345])(?:[.-]|$)/i;
-  if (!/^[a-z0-9][a-z0-9.-]{0,100}$/i.test(model) || !knownVision.test(model)
-    || /audio|realtime|transcrib|embedding|tts|speech|whisper|dall-e|image-gen|^gpt-image/i.test(model)) return undefined;
-  return { base, model, label: meta.name };
+// Model families known to read images (checked against provider docs, December 2026). Newer
+// open models are natively multimodal and no longer say "VL", so a model the user picks for
+// images is trusted even when it isn't listed here.
+const VISION_MODEL = new RegExp([
+  String.raw`(?:^|/)(?:gpt-(?:4o|4\.1|4\.5|4-turbo|[5-9])|o[134](?:-|$))`, // OpenAI (not gpt-oss)
+  String.raw`gemini-|gemma-?[34]|claude-`, // Google, Anthropic
+  String.raw`qwen[\d.]*-?vl|qwen(?:3\.[5-9]|[4-9])`, // Qwen VL; Qwen 3.5 and later are multimodal
+  String.raw`llama-?4|vision|llava|pixtral|minicpm-v|moondream|internvl|(?:^|[-_./:])vl(?:$|[-_./:])`,
+].join('|'), 'i');
+const NOT_VISION = /audio|realtime|transcrib|embedding|tts|speech|whisper|dall-e|image-gen|^gpt-image/i;
+const IMAGE_PROVIDERS: ProviderId[] = ['openai', 'groq', 'gemini', 'anthropic', 'custom'];
+
+/** Whether a model name is one known to read images. */
+export function modelReadsImages(model: string) {
+  return VISION_MODEL.test(model) && !NOT_VISION.test(model);
 }
 
-export function desktopAssistantImageDestination(provider: ProviderConfig | undefined): string | undefined {
-  return desktopAssistantImageProvider(provider)?.label;
+/**
+ * Whether a provider's model reads images: what the provider's model list says (Anthropic,
+ * OpenRouter, Ollama), else the documented model families for OpenAI, Groq and Gemini.
+ * Undefined when nothing says, as for most other OpenAI-compatible servers.
+ */
+export function modelImageSupport(provider: ProviderConfig, model: string): boolean | undefined {
+  if (!IMAGE_PROVIDERS.includes(provider.id) || NOT_VISION.test(model)) return false;
+  const listed = provider.discoveredModels?.ai.find((entry) => entry.id === model)?.vision;
+  if (listed !== undefined) return listed;
+  if (provider.id !== 'custom') return modelReadsImages(model);
+  return modelReadsImages(model) || undefined;
+}
+
+export type DesktopAssistantImageTarget = {
+  provider: ProviderConfig;
+  model: string;
+  base: string;
+  /** Shown on the consent step: where the crop goes. */
+  destination: string;
+};
+
+/**
+ * The model that answers questions about a screen area: the image model set on the chosen
+ * provider (the AI provider by default), or its AI model when that reads images.
+ */
+export function resolveDesktopAssistantImageModel(
+  providers: Record<ProviderId, ProviderConfig>,
+  aiProvider: ProviderId | 'none',
+  imageProvider?: ProviderId | 'none',
+): { target: DesktopAssistantImageTarget } | { reason: string } {
+  if (imageProvider === 'none') return { reason: 'Screen questions are off. Choose an image provider in Providers.' };
+  const id = imageProvider ?? aiProvider;
+  if (id === 'none') return { reason: 'Choose an AI or image provider in Providers to ask about a screen area.' };
+  const provider = providers[id];
+  if (!provider || !IMAGE_PROVIDERS.includes(id) || !isProviderConfigured(provider)) {
+    return { reason: `Connect ${provider?.name ?? 'a provider'} in Providers, or choose another image provider.` };
+  }
+  const picked = provider.imageModel?.trim();
+  const model = picked || provider.llmModel?.trim() || PROVIDER_CATALOG[id].llmModels[0]?.id || '';
+  const support = /^[\w][\w.:/@+-]{0,120}$/.test(model) ? modelImageSupport(provider, model) : false;
+  // A model the user picked for images is used unless its provider says it can't read them.
+  if (support === false || (!picked && !support)) {
+    return { reason: picked
+      ? `${provider.name} says ${model} can’t read images. Choose another image model in ${provider.name}.`
+      : `${provider.name}’s AI model (${model}) can’t read images. Choose an image model in ${provider.name}.` };
+  }
+  const meta = PROVIDER_CATALOG[id];
+  const base = (provider.baseUrl?.trim() || meta.defaultBaseUrl || '').replace(/\/+$/, '');
+  let url: URL;
+  try { url = new URL(base); } catch { return { reason: `Check the address for ${provider.name} in Providers.` }; }
+  const local = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i.test(url.hostname);
+  // Screenshots never travel unencrypted, except to this computer.
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
+    return { reason: `${provider.name} uses an unencrypted address. Use https, or a model on this computer.` };
+  }
+  const where = id !== 'custom' && base === meta.defaultBaseUrl ? provider.name : `${provider.name} (${url.host})`;
+  return { target: { provider, model, base, destination: `${where} · ${model}`.slice(0, 120) } };
 }
 
 export async function askDesktopAssistantImage(
-  question: string, pngDataUrl: string, provider: ProviderConfig, signal: AbortSignal,
+  question: string, pngDataUrl: string, target: DesktopAssistantImageTarget, signal: AbortSignal,
 ): Promise<string> {
-  const target = desktopAssistantImageProvider(provider);
-  if (!target) throw new Error('Select a supported vision model on the official provider endpoint.');
+  const { provider } = target;
   const prompt = question.trim();
   const prefix = 'data:image/png;base64,';
   const image = pngDataUrl.startsWith(prefix) ? pngDataUrl.slice(prefix.length) : '';
@@ -1920,10 +2004,13 @@ export async function askDesktopAssistantImage(
   let url: string;
   let body: unknown;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (provider.id === 'openai') {
+  const openAiFormat = provider.id === 'openai' || provider.id === 'groq' || provider.id === 'custom';
+  if (openAiFormat) {
     url = target.base + '/chat/completions';
-    headers.Authorization = 'Bearer ' + key;
-    body = { model: target.model, store: false, max_completion_tokens: 2048, messages: [
+    // Local servers (Ollama, LM Studio) often need no key.
+    if (key) headers.Authorization = 'Bearer ' + key;
+    const limit = provider.id === 'openai' ? { store: false, max_completion_tokens: 2048 } : { max_tokens: 2048 };
+    body = { model: target.model, ...limit, messages: [
       { role: 'system', content: system },
       { role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: pngDataUrl } }] },
     ] };
@@ -1947,20 +2034,27 @@ export async function askDesktopAssistantImage(
     const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body),
       redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
       signal: AbortSignal.any([signal, AbortSignal.timeout(35_000)]) });
-    if (!response.ok) throw new Error();
+    if (!response.ok) {
+      const detail = extractErrorMessage(await response.text().catch(() => ''), response.status).slice(0, 200);
+      throw new ImageModelError(`${target.destination} couldn’t answer: ${detail}`);
+    }
     const json = await response.json() as {
       choices?: Array<{ message?: { content?: string } }>;
       candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
       content?: Array<{ type?: string; text?: string }>;
     };
     signal.throwIfAborted();
-    const answer = (provider.id === 'openai' ? json.choices?.[0]?.message?.content
+    const answer = (openAiFormat ? json.choices?.[0]?.message?.content
       : provider.id === 'gemini' ? json.candidates?.[0]?.content?.parts?.filter(part => !part.thought).map(part => part.text ?? '').join('')
       : json.content?.filter(part => part.type === 'text').map(part => part.text ?? '').join(''))?.trim();
     if (!answer || /\[\[YAP_/i.test(answer)) throw new Error();
     return answer.slice(0, 1_500);
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
-    throw new Error('The vision provider could not answer. Check that the selected model accepts images.');
+    if (error instanceof ImageModelError) throw error;
+    throw new ImageModelError(`${target.destination} couldn’t answer. Check that the model reads images.`);
   }
 }
+
+/** A failure whose message is safe to show the user. */
+export class ImageModelError extends Error {}

@@ -3,7 +3,7 @@ import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/d
 import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { askDesktopAssistantImage, desktopAssistantImageDestination, processTranscriptWithLlm, transcribeAudio } from '../services/providers/engine';
+import { askDesktopAssistantImage, ImageModelError, processTranscriptWithLlm, transcribeAudio, type DesktopAssistantImageTarget } from '../services/providers/engine';
 import { startAudioRecording, type RecorderSession } from './audioRecorder';
 import { MicrophoneBusyError } from './microphoneLease';
 import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
@@ -28,6 +28,8 @@ interface AssistantOptions {
   active: boolean;
   provider: ProviderConfig | undefined;
   answerProvider?: ProviderConfig;
+  /** The model that answers about a screen area, or why there is none. */
+  imageModel?: { target: DesktopAssistantImageTarget } | { reason: string };
   microphoneId: string;
   strongNoiseReduction: boolean;
   spokenLanguages: string[];
@@ -42,7 +44,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
     if (!options.active || !bridge) return;
     let turn: Turn | undefined;
     let session: string | undefined;
-    let regionProvider: { id: string; provider: ProviderConfig } | undefined;
+    let regionProvider: { id: string; target: DesktopAssistantImageTarget } | undefined;
     let previous: { question: string; answer: string }[] = [];
     const clearTimers = (current: Turn) => {
       clearTimeout(current.idle);
@@ -238,12 +240,12 @@ export function useDesktopAssistant(options: AssistantOptions) {
       };
       try {
         const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]);
-        const answer = await askDesktopAssistantImage(event.question, event.pngDataUrl, consent.provider, signal);
+        const answer = await askDesktopAssistantImage(event.question, event.pngDataUrl, consent.target, signal);
         // Image replies are inert text. Do not parse or forward anything as a desktop action.
         const text = boundDesktopAssistantAnswer(answer.replace(/\[\[YAP_[^\r\n]*?\]\]/gi, ''), desktopAssistantAnswerBudget(event.question), true);
         show(text || 'The model did not return an answer about the screenshot.');
-      } catch {
-        show('Could not answer about the screenshot. Check the image-capable model in Providers and try again.');
+      } catch (error) {
+        show(error instanceof ImageModelError ? error.message : 'Could not answer about the screenshot. Check the image model in Providers and try again.');
       } finally {
         if (turn === current) turn = undefined;
       }
@@ -263,10 +265,16 @@ export function useDesktopAssistant(options: AssistantOptions) {
       } else if (event.kind === 'pause-for-region' && event.session === session && turn?.id === event.id) {
         // Unlike ordinary markup, never hide the mic HUD before capture really stops.
         cancel();
-        const provider = latest.current.answerProvider;
-        const destination = desktopAssistantImageDestination(provider);
-        regionProvider = provider && destination ? { id: event.id, provider: { ...provider } } : undefined;
-        bridge.ownerUpdate({ id: event.id, phase: 'region-paused', destination });
+        const choice = latest.current.imageModel ?? { reason: 'Choose an image model in Providers to ask about a screen area.' };
+        if ('target' in choice) {
+          // Freeze the target named on the consent step, so a settings change can't redirect the crop.
+          const target = { ...choice.target, provider: { ...choice.target.provider } };
+          regionProvider = { id: event.id, target };
+          bridge.ownerUpdate({ id: event.id, phase: 'region-paused', destination: target.destination });
+        } else {
+          regionProvider = undefined;
+          bridge.ownerUpdate({ id: event.id, phase: 'region-paused', reason: choice.reason });
+        }
       } else if (event.kind === 'ask-region') {
         void answerRegion(event);
       } else if (event.kind === 'pause' && turn?.id === event.id) {

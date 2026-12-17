@@ -14,7 +14,7 @@ import {
 import { providerLogos } from './ProviderIcon';
 import { providerGuideUrl } from '../data/links';
 import { isProviderConfigured, PROVIDER_CATALOG, PROVIDER_ORDER } from '../services/providers/catalog';
-import { listProviderModels, testProviderConnection } from '../services/providers/engine';
+import { listProviderModels, modelImageSupport, resolveDesktopAssistantImageModel, testProviderConnection } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, ProviderModel, SettingsState } from '../types/app';
 import { SelectMenu } from './SelectMenu';
 import './ProviderSettings.css';
@@ -94,6 +94,14 @@ export function ProviderSettings({ providers, settings, onUpdateProvider, onRemo
     .filter((id) => PROVIDER_CATALOG[id].supportsLlm)
     .map((id) => ({ value: id, label: providers[id].name, icon: <ProviderIcon id={id} /> }));
 
+  // Screen questions go to a provider; each provider's page picks its exact image model.
+  const imageProviders = configured.filter((id) => ['openai', 'groq', 'gemini', 'anthropic', 'custom'].includes(id));
+  const imageValue = settings.imageProvider ?? 'same';
+  const imageResult = resolveDesktopAssistantImageModel(providers, settings.activeLlmProvider, settings.imageProvider);
+  const imageNote = imageValue === 'none' ? 'Questions about a screen area are off'
+    : 'reason' in imageResult ? imageResult.reason
+    : `Uses ${imageResult.target.model}`;
+
   return (
     <div className="provider-settings">
       <header className="provider-heading provider-overview">
@@ -133,6 +141,25 @@ export function ProviderSettings({ providers, settings, onUpdateProvider, onRemo
                 options={[...aiOptions, { value: 'none', label: 'None' }]}
                 placeholder={aiOptions.length ? 'Select a provider' : 'Add an AI provider'}
                 onChange={(activeLlmProvider) => onUpdateSettings({ activeLlmProvider })}
+              />
+            </div>
+            <div className="provider-default">
+              <div className="provider-default-role">
+                <span className="provider-default-label">Images</span>
+                <span className="provider-default-description" data-warning={'reason' in imageResult && imageValue !== 'none' ? true : undefined}>
+                  {imageNote}
+                </span>
+              </div>
+              <SelectMenu
+                id="default-image-model"
+                label="Image provider"
+                value={imageValue === 'same' || imageValue === 'none' || imageProviders.includes(imageValue) ? imageValue : 'same'}
+                options={[
+                  { value: 'same', label: 'Same as AI' },
+                  ...imageProviders.map((id) => ({ value: id, label: providers[id].name, icon: <ProviderIcon id={id} /> })),
+                  { value: 'none', label: 'None' },
+                ]}
+                onChange={(value) => onUpdateSettings({ imageProvider: value === 'same' ? undefined : value as ProviderId | 'none' })}
               />
             </div>
           </section>
@@ -216,6 +243,7 @@ function ProviderForm({ provider, adding, onCancel, onRefresh, onRemove, onSave 
   const [baseUrl, setBaseUrl] = useState(provider.baseUrl ?? meta.defaultBaseUrl ?? '');
   const [sttModel, setSttModel] = useState(provider.sttModel);
   const [llmModel, setLlmModel] = useState(provider.llmModel);
+  const [imageModel, setImageModel] = useState(provider.imageModel ?? '');
   const [showKey, setShowKey] = useState(false);
   const [checking, setChecking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -264,6 +292,7 @@ function ProviderForm({ provider, adding, onCancel, onRefresh, onRemove, onSave 
     const models = {
       sttModel: sttModel.trim() || provider.sttModel,
       llmModel: llmModel.trim() || provider.llmModel,
+      imageModel: imageModel.trim() || undefined,
       modelsSelected: true,
     };
 
@@ -372,6 +401,15 @@ function ProviderForm({ provider, adding, onCancel, onRefresh, onRemove, onSave 
                 {meta.supportsLlm && (
                   <ModelField id="provider-ai-model" label="AI model" help="Cleans up transcripts when Smart Cleanup is enabled, translates text, and answers Ask Anything requests." value={llmModel} options={discovered?.ai.length ? discovered.ai : custom ? [] : meta.llmModels} onChange={setLlmModel} />
                 )}
+                {['openai', 'groq', 'gemini', 'anthropic', 'custom'].includes(provider.id) && (
+                  <ImageModelField
+                    provider={provider}
+                    models={discovered?.ai.length ? discovered.ai : custom ? [] : meta.llmModels}
+                    aiModel={llmModel.trim() || provider.llmModel}
+                    value={imageModel}
+                    onChange={setImageModel}
+                  />
+                )}
               </div>
               {canRefresh && connectionChanged && <p className="provider-model-note">Save the connection to load models for the new credentials.</p>}
               <p className="provider-model-note" role="status">{refreshMessage}</p>
@@ -432,6 +470,54 @@ function ProviderForm({ provider, adding, onCancel, onRefresh, onRemove, onSave 
         </dialog>
       )}
     </>
+  );
+}
+
+/**
+ * Picks the model for questions about a screen area. Lists only models the provider says
+ * read images, or that belong to a documented image-reading family. A server that says
+ * nothing (most OpenAI-compatible servers) lists all its models, marked unconfirmed.
+ */
+function ImageModelField({ provider, models, aiModel, value, onChange }: {
+  provider: ProviderConfig;
+  models: ProviderModel[];
+  aiModel: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const support = (id: string) => modelImageSupport(provider, id);
+  const confirmed = models.filter((model) => support(model.id) === true);
+  const unconfirmed = models.filter((model) => support(model.id) === undefined);
+  const options = [...confirmed, ...unconfirmed.map((model) => ({ ...model, label: `${model.label?.trim() || model.id} (not confirmed)` }))];
+  const aiReads = support(aiModel) === true;
+  const sameLabel = aiReads ? `Same as AI model (${aiModel})` : 'Same as AI model (can’t read images)';
+  const help = 'Answers questions about a screen area you select. The selection is sent to this model.';
+  const choices = [{ value: '', label: sameLabel }, ...options.map((model) => ({ value: model.id, label: model.label?.trim() || model.id }))];
+  if (value && !choices.some((option) => option.value === value)) choices.push({ value, label: support(value) === false ? `${value} (can’t read images)` : value });
+
+  return (
+    <div className="provider-field">
+      <div className="provider-field-label">
+        <div className="provider-model-label">
+          <label htmlFor="provider-image-model">Image model</label>
+          <span className="provider-model-help" tabIndex={0} aria-label={`Image model. ${help}`} data-tooltip={help}>
+            <Info size={14} aria-hidden="true" />
+          </span>
+        </div>
+      </div>
+      {options.length || value ? (
+        <SelectMenu id="provider-image-model" label="Image model" value={value} options={choices} onChange={onChange} />
+      ) : (
+        <input id="provider-image-model" type="text" placeholder="Model ID" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} />
+      )}
+      {!confirmed.length && !aiReads && (
+        <p className="provider-model-note">
+          {unconfirmed.length || provider.id === 'custom'
+            ? 'This server doesn’t say which models read images. Pick one you know does, such as a vision or VL model.'
+            : `None of ${provider.name}’s models read images.`}
+        </p>
+      )}
+    </div>
   );
 }
 
