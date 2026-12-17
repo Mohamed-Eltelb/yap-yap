@@ -40,6 +40,21 @@ export function usesFn(shortcuts: string[][][]): boolean {
 /** The two Mac settings Yap Yap needs, each with a button to its page in System Settings. */
 export function MacAccessList({ access, fn, explainPrompts = false }: { access: MacAccessState; fn: boolean; explainPrompts?: boolean }) {
   const open = (pane: 'accessibility' | 'keyboard') => void window.yapyap?.macAccess?.open(pane);
+  const [restarting, setRestarting] = useState(false);
+  const [restartError, setRestartError] = useState('');
+  const restart = async () => {
+    const api = window.yapyap?.macAccess;
+    if (!api || restarting) return;
+    setRestarting(true);
+    setRestartError('');
+    try {
+      if (await api.restart()) return;
+      setRestartError('Finish or cancel your dictation before restarting.');
+    } catch {
+      setRestartError('Could not restart Yap Yap.');
+    }
+    setRestarting(false);
+  };
   return (
     <ul className="yy-mac-access">
       <li data-ok={access.accessibility || undefined}>
@@ -62,8 +77,9 @@ export function MacAccessList({ access, fn, explainPrompts = false }: { access: 
           <span className="yy-mac-access-text">
             <strong>Shortcut keys</strong>
             <small>Yap Yap couldn’t start watching your shortcut keys yet. Restart it to finish.</small>
+            {restartError && <small role="alert">{restartError}</small>}
           </span>
-          <button type="button" className="yy-mac-access-open" onClick={() => void window.yapyap?.macAccess?.restart()}>Restart Yap Yap</button>
+          <button type="button" className="yy-mac-access-open" disabled={restarting} onClick={() => void restart()}>Restart Yap Yap</button>
         </li>
       )}
       {fn && (

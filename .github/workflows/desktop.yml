@@ -46,6 +46,9 @@ jobs:
         run: |
           mount="$RUNNER_TEMP/yapyap"
           hdiutil attach release/*.dmg -nobrowse -mountpoint "$mount" <<< Y
+          helper="$mount/Yap Yap.app/Contents/Resources/yapyap-keys.dylib"
+          test -f "$helper"
+          lipo -verify_arch arm64 "$helper"
           # An invalid signature makes macOS call a downloaded app "damaged".
           codesign --verify --deep --strict --verbose=2 "$mount/Yap Yap.app"
           "$mount/Yap Yap.app/Contents/MacOS/Yap Yap" >"$RUNNER_TEMP/app.log" 2>&1 &

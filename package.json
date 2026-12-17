@@ -16,6 +16,8 @@
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
+    "predev": "node native/macos/build-for-host.cjs",
+    "prebuild:electron": "node native/macos/build-for-host.cjs",
     "dev": "tsc -p tsconfig.electron.json && concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "dev:web": "vite",
     "build": "tsc --noEmit && vite build && tsc -p tsconfig.electron.json",
@@ -102,9 +104,10 @@
       ]
     },
     "mac": {
-      "target": "dmg",
+      "target": [{ "target": "dmg", "arch": ["arm64"] }],
       "artifactName": "Yap-Yap-${version}-macos-arm64.${ext}",
       "category": "public.app-category.productivity",
+      "minimumSystemVersion": "13.0",
       "identity": "-",
       "extraResources": [
         {

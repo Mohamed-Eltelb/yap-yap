@@ -55,6 +55,7 @@ let running = false;
 const pressed = new Map<number, number>();
 let pending: Binding | undefined;
 let maskMenus = true;
+let macFnCapture = false;
 // Never bound by apps, so tapping it has no effect of its own.
 const maskKey = UiohookKey.F24;
 
@@ -94,6 +95,36 @@ function syncSwallowedKeys() {
   if (nativeHook) setNativeSwallowedKeys({ ...keys, masks: active ? maskCodes : [] });
 }
 
+function needsShortcutHook(): boolean {
+  return bindings.length > 0 || maskCodes.length > 0;
+}
+
+function startOwnHook(): boolean {
+  return nativeKeyHookPlatform && startNativeKeyHook((down, code, time) => {
+    if (code === KEYS_RESET) forgetPressedKeys();
+    else if (down) handleKeyDown(code, time);
+    else handleKeyUp(code);
+  });
+}
+
+function startEditorOnlyHook(): void {
+  // uiohook cannot report Fn, so a failed native start must not fall back to it here.
+  if (!running) {
+    nativeHook = startOwnHook();
+    running = nativeHook;
+  }
+  syncSwallowedKeys();
+}
+
+/** While the focused macOS editor captures shortcuts, listen for Fn even with no hook bindings. */
+export function setMacFnCapture(active: boolean): void {
+  if (macFnCapture === active) return;
+  macFnCapture = active;
+  if (needsShortcutHook()) return;
+  if (active) startEditorOnlyHook();
+  else stopModifierShortcuts();
+}
+
 /**
  * maskCombos are the shortcuts Windows' own shortcut system handles. Their Alt or Windows
  * key still reaches the focused app, so the native hook masks it.
@@ -112,8 +143,11 @@ export function registerModifierShortcuts(
   maskCodes = process.platform === 'win32'
     ? maskKeys(maskCombos.filter(canHookShortcut).map((combo) => combo.map((key) => resolveKey(key)!)))
     : [];
-  if (bindings.length === 0 && maskCodes.length === 0) {
-    stopModifierShortcuts();
+  if (!needsShortcutHook()) {
+    if (macFnCapture) {
+      if (running && !nativeHook) stopModifierShortcuts();
+      startEditorOnlyHook();
+    } else stopModifierShortcuts();
     return;
   }
   pending = undefined;
@@ -121,11 +155,7 @@ export function registerModifierShortcuts(
   menuHeld = false;
   if (!running) {
     // On Windows and macOS Yap Yap's own hook watches keys, so it can swallow Right Alt and Fn.
-    nativeHook = nativeKeyHookPlatform && startNativeKeyHook((down, code, time) => {
-      if (code === KEYS_RESET) forgetPressedKeys();
-      else if (down) handleKeyDown(code, time);
-      else handleKeyUp(code);
-    });
+    nativeHook = startOwnHook();
     if (!nativeHook) {
       // uiohook cannot mask in time, so it is only worth starting for hook shortcuts.
       if (bindings.length === 0 || !keyHookAvailable) return;
@@ -175,7 +205,7 @@ function handleKeyDown(keycode: number, time: number) {
   // Holding a key repeats its key-down, and a repeated Alt re-arms the app's menu.
   const repeat = pressed.has(keycode);
   if (keycode === maskKey) return;
-  if (keycode === FN_KEY && !repeat && !maskMenus) handlers?.onEditorFnKey?.(true);
+  if (keycode === FN_KEY && !repeat && macFnCapture && !maskMenus) handlers?.onEditorFnKey?.(true);
   if (!repeat) {
     const windows = process.platform === 'win32';
     pressed.set(keycode, time);
@@ -191,7 +221,7 @@ function handleKeyDown(keycode: number, time: number) {
 
 function handleKeyUp(keycode: number) {
   if (keycode === maskKey || !pressed.delete(keycode)) return;
-  if (keycode === FN_KEY && !maskMenus) handlers?.onEditorFnKey?.(false);
+  if (keycode === FN_KEY && macFnCapture && !maskMenus) handlers?.onEditorFnKey?.(false);
   menuHeld = unmaskedMenuKeys();
   // Wait until the chord is fully released so held modifiers do not affect auto-paste.
   if (pressed.size > 0) return;
@@ -205,12 +235,15 @@ uIOhook.on('keyup', ({ keycode }) => handleKeyUp(keycode));
 
 /** True while Yap Yap's own hook keeps Right Alt or Fn and their chords from other apps. */
 export function swallowsKeys(): boolean {
-  return running && nativeHook;
+  return running && nativeHook && needsShortcutHook();
 }
 
 export function stopModifierShortcuts() {
-  if (running && nativeHook) stopNativeKeyHook();
-  else if (running) uIOhook.stop();
+  if (running && nativeHook) {
+    // A new native tap must not inherit the keys swallowed by its previous start.
+    setNativeSwallowedKeys({ leads: [], chords: [], masks: [] });
+    stopNativeKeyHook();
+  } else if (running) uIOhook.stop();
   nativeHook = false;
   swallowed = [];
   running = false;

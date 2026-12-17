@@ -27,7 +27,7 @@ The tests mock provider calls. For a shortcut or microphone change, also try one
 
 ## Build an installer
 
-Run `npm run build:electron` on the target platform. The installer goes into `release/`. The configured targets are Windows NSIS (`.exe`), macOS disk image (`.dmg`), and Linux AppImage. Windows x64 contributors can rebuild the bundled helper with `npm run build:keyhook` before packaging.
+Run `npm run build:electron` on the target platform. The installer goes into `release/`. The configured targets are Windows NSIS (`.exe`), macOS disk image (`.dmg`), and Linux AppImage. On Apple silicon, install Xcode Command Line Tools and use arm64 Node.js. Both `npm run dev` and `npm run build:electron` compile the Mac shortcut and paste helper automatically. The macOS installer targets arm64 only. Windows x64 contributors can rebuild the bundled helper with `npm run build:keyhook` before packaging.
 
 The **Desktop CI** workflow runs tests and builds on all three platforms. A maintainer can use **Actions → Desktop CI → Run workflow** to produce installer artifacts for testing. Download the artifact for each platform, extract it, and check installation, microphone access, shortcuts, and pasting on that OS. The workflow packages without publishing. For a public release, use a tag matching the package version (for example `v1.0.0`), identify each installer’s architecture and signing status, and attach the tested installers to its GitHub release. electron-builder names the installers (`artifactName` in `package.json`) and writes `latest.yml` and `latest-linux.yml`, which installed apps use to update in place. Upload these files unchanged; see [AGENTS.md](AGENTS.md#releasing-a-new-version) for the full list.
 

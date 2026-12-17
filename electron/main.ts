@@ -18,7 +18,8 @@ import { exec, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { pasteWithNativeKeys } from './nativeKeyHook';
-import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
+import { restartForMacAccess } from './macAccessRestart';
+import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMacFnCapture, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
 import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator, transformAccelerator, usableTransformShortcuts, type TransformShortcut } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
 import {
@@ -182,6 +183,9 @@ function syncShortcutSuspension() {
   const suspended = shortcutEditorOpen && isMainWindowFocused();
   globalShortcut.setSuspended(suspended);
   setMenuMasking(!suspended);
+  if (process.platform === 'darwin') {
+    setMacFnCapture(suspended && systemPreferences.isTrustedAccessibilityClient(false));
+  }
 }
 
 let escapeRegistered = false;
@@ -728,6 +732,7 @@ async function readMacAccess(): Promise<MacAccess | null> {
     stopModifierShortcuts();
     registerAppShortcuts(lastShortcuts.shortcuts, lastShortcuts.transforms);
   }
+  if (justAllowed && shortcutEditorOpen) syncShortcutSuspension();
   const globe = await new Promise<string>((resolve) => {
     execFile('defaults', ['read', 'com.apple.HIToolbox', 'AppleFnUsageType'], { timeout: 3000 },
       (error, stdout) => resolve(error ? '' : String(stdout).trim()));
@@ -1327,10 +1332,8 @@ app.whenReady().then(() => {
     }
   });
   ipcMain.handle('mac-access:restart', (event) => {
-    if (!fromMainFrame(event) || process.platform !== 'darwin') return;
-    isQuitting = true;
-    app.relaunch();
-    app.exit(0);
+    if (!fromMainFrame(event) || process.platform !== 'darwin' || isQuitting) return false;
+    return restartForMacAccess(app, hudPayload.state?.status);
   });
 
   ipcMain.on('shortcuts:editor', (event, open: boolean) => {

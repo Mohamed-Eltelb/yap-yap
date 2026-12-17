@@ -74,7 +74,7 @@ declare global {
       macAccess?: {
         get: () => Promise<{ accessibility: boolean; keyHookFailed: boolean; globeKey: 'nothing' | 'other' } | null>;
         open: (pane: 'accessibility' | 'keyboard' | 'microphone') => Promise<void>;
-        restart: () => Promise<void>;
+        restart: () => Promise<boolean>;
       };
       onHudState: (cb: (state: unknown) => void) => () => void;
       /** The HUD window was shown again, letting the mouse through until it is over the HUD. */
