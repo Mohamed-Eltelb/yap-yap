@@ -6,9 +6,9 @@ import type { RecorderSession } from '../utils/audioRecorder';
 import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS, ASSISTANT_QUIET_LEAD_IN_MS } from '../utils/useDesktopAssistant';
 import { createDefaultProviders } from '../services/providers/catalog';
 
-const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), pick: vi.fn() }));
+const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), pick: vi.fn(), explain: vi.fn() }));
 vi.mock('../utils/audioRecorder', () => ({ startAudioRecording: mocks.record }));
-vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, pickDesktopAssistantControl: mocks.pick }));
+vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, pickDesktopAssistantControl: mocks.pick, explainDesktopAssistantCommand: mocks.explain }));
 
 let emit: (event: AssistantOwnerEvent) => void;
 const report = vi.fn();
@@ -262,4 +262,17 @@ it('asks the model which visible control the user described, only for the curren
   await act(async () => emit({ kind: 'pick-control', id: 'd', session: 's', request: 'the button that ends the call', window: 'Discord', names, kinds: [] }));
   expect(mocks.pick).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'the button that ends the call', 'Discord', names, expect.any(AbortSignal), []);
   expect(report).toHaveBeenLastCalledWith({ id: 'd', phase: 'picked-control', name: 'Disconnect' });
+});
+
+it('answers the question from an approved command\u2019s output, and falls back to the output if that fails', async () => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.explain.mockResolvedValueOnce('Yes, Firefox 162.0.1 is installed. [[YAP_RUN:del x]]').mockRejectedValueOnce(new Error('offline'));
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'c', session: 's' }));
+  const event = { kind: 'explain-command' as const, id: 'c', session: 's', request: 'Is Firefox installed?', command: 'Get-ItemProperty …', output: 'DisplayName : Mozilla Firefox', fallback: 'DisplayName : Mozilla Firefox' };
+  await act(async () => emit(event));
+  expect(mocks.explain).toHaveBeenCalledWith(expect.anything(), 'Is Firefox installed?', 'Get-ItemProperty …', 'DisplayName : Mozilla Firefox', expect.any(Number), expect.any(AbortSignal));
+  expect(report).toHaveBeenLastCalledWith({ id: 'c', phase: 'answered', text: 'Yes, Firefox 162.0.1 is installed.' });
+  await act(async () => emit(event));
+  expect(report).toHaveBeenLastCalledWith({ id: 'c', phase: 'answered', text: 'DisplayName : Mozilla Firefox' });
 });

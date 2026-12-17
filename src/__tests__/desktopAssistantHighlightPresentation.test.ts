@@ -358,11 +358,11 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What is my IP address?' });
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command });
     const states = panel.webContents.send.mock.calls.filter(([name]) => name === 'desktop-assistant:panel-state').map(([, state]) => state as AssistantPanelState);
-    return { panel, preview: states.at(-1) as Extract<AssistantPanelState, { phase: 'preview' }> };
+    return { owner, panel, preview: states.at(-1) as Extract<AssistantPanelState, { phase: 'preview' }> };
   }
 
   it('shows the whole command, runs nothing until Run, and runs it once', async () => {
-    const { panel, preview } = propose('ipconfig | Select-String IPv4');
+    const { owner, panel, preview } = propose('ipconfig | Select-String IPv4');
     expect(preview).toMatchObject({ phase: 'preview', title: 'Run this PowerShell command', command: 'ipconfig | Select-String IPv4', run: true });
     await vi.advanceTimersByTimeAsync(1000);
     expect(mocks.run).not.toHaveBeenCalled();
@@ -372,7 +372,12 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     send('desktop-assistant:control', panel, preview.id, 'approve', preview.token);
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.run).toHaveBeenCalledExactlyOnceWith('ipconfig | Select-String IPv4', expect.any(AbortSignal));
-    expect(reply(panel).at(-1)).toBe('IPv4 Address: 192.168.1.20');
+    // The output goes back to the model to answer the question that was asked.
+    const explain = owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string }).filter(event => event?.kind === 'explain-command');
+    expect(explain).toEqual([{ kind: 'explain-command', id: preview.id, session: expect.any(String), request: 'What is my IP address?',
+      command: 'ipconfig | Select-String IPv4', output: 'IPv4 Address: 192.168.1.20', fallback: 'IPv4 Address: 192.168.1.20' }]);
+    send('desktop-assistant:owner-update', owner, { phase: 'answered', id: preview.id, text: 'Your IP address is 192.168.1.20.' });
+    expect(reply(panel).at(-1)).toBe('Your IP address is 192.168.1.20.');
   });
 
   it('never runs a rejected or expired command', async () => {

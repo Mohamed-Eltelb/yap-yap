@@ -61,11 +61,15 @@ const highlightMarker = '[[YAP_HIGHLIGHT:';
 export const desktopAssistantDrawMarker = '[[YAP_SCREEN:draw]]';
 const runMarker = '[[YAP_RUN:';
 
-/** A PowerShell command the model proposes. The main process shows it in full and runs it only after approval. */
+/**
+ * A PowerShell command the model proposes. The main process shows it in full and runs it only after approval.
+ * Models sometimes lead in with a sentence ("Let me check."); the one marker must end the reply.
+ */
 export function desktopAssistantRunProposal(text: string): string | undefined {
   const trimmed = text.trim();
-  if (!trimmed.startsWith(runMarker) || !trimmed.endsWith(']]')) return undefined;
-  const command = trimmed.slice(runMarker.length, -2).trim();
+  const start = trimmed.lastIndexOf(runMarker);
+  if (start < 0 || !trimmed.endsWith(']]') || trimmed.slice(0, start).includes('[[YAP_')) return undefined;
+  const command = trimmed.slice(start + runMarker.length, -2).trim();
   return command && !command.includes('[[YAP_') ? command : undefined;
 }
 export const desktopAssistantActionInstructions = [

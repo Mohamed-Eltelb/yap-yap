@@ -687,7 +687,15 @@ export function createDesktopAssistant(deps: {
     const current = () => working === 'command' && currentThinkingTurn(id);
     try {
       const result = await runDesktopAssistantCommand(command, abort.signal);
-      if (current()) nextTurn(describeDesktopAssistantCommandResult(result));
+      if (!current()) return;
+      const fallback = describeDesktopAssistantCommandResult(result);
+      if (!turnRequest || !session) { nextTurn(fallback); return; }
+      // The output answers the question the user asked ("Is Firefox installed?"), not the raw listing.
+      working = 'answering';
+      update({ id, phase: 'thinking', activity: 'answering' });
+      const output = (result.timedOut ? '[stopped after 40 seconds]\n' : '') + (result.exitCode ? `[exit code ${result.exitCode}]\n` : '')
+        + result.output.slice(0, 8_000) + (result.truncated || result.output.length > 8_000 ? '\n[output cut off]' : '');
+      sendToOwner({ kind: 'explain-command', id, session, request: turnRequest, command, output, fallback });
     } catch {
       if (current()) nextTurn('Windows couldn’t run that command.');
     } finally {

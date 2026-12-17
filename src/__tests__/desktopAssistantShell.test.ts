@@ -17,9 +17,9 @@ function harness() {
   return { child, spawnProcess, killTree, deps: { powerShell: () => 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', spawnProcess, killTree } };
 }
 
-it('reads only a whole run marker, and only commands a person can read on the card', () => {
+it('reads only a run marker that ends the reply, and only commands a person can read on the card', () => {
   expect(desktopAssistantRunProposal('[[YAP_RUN:Get-PSDrive C]]')).toBe('Get-PSDrive C');
-  expect(desktopAssistantRunProposal('Sure: [[YAP_RUN:whoami]]')).toBeUndefined();
+  expect(desktopAssistantRunProposal('Sure: [[YAP_RUN:whoami]] then more')).toBeUndefined();
   expect(desktopAssistantRunProposal('[[YAP_RUN:]]')).toBeUndefined();
   expect(desktopAssistantCommand('ipconfig /all')).toBe('ipconfig /all');
   expect(desktopAssistantCommand('Get-Date\r\nGet-Location')).toBe('Get-Date\nGet-Location');
@@ -83,4 +83,13 @@ describe.skipIf(process.platform !== 'win32')('on Windows', () => {
     expect(result.timedOut).toBe(true);
     expect(Date.now() - started).toBeLessThan(10_000);
   }, 20000);
+});
+
+it('accepts a command the model leads in with a sentence, but only as the reply\u2019s one marker at the end', async () => {
+  const { desktopAssistantRunProposal } = await import('../../electron/desktopAssistantActions');
+  expect(desktopAssistantRunProposal('Let me check.\n\n[[YAP_RUN:Get-Process firefox]]')).toBe('Get-Process firefox');
+  expect(desktopAssistantRunProposal('[[YAP_RUN:whoami]]')).toBe('whoami');
+  expect(desktopAssistantRunProposal('[[YAP_RUN:whoami]] and more')).toBeUndefined();
+  expect(desktopAssistantRunProposal('[[YAP_HIGHLIGHT:Reload]] [[YAP_RUN:whoami]]')).toBeUndefined();
+  expect(desktopAssistantRunProposal('No command here.')).toBeUndefined();
 });

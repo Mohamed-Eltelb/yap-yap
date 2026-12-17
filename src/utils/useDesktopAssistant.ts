@@ -3,7 +3,7 @@ import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/d
 import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { askDesktopAssistantImage, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, transcribeAudio, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import { askDesktopAssistantImage, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, transcribeAudio, type DesktopAssistantImageTarget } from '../services/providers/engine';
 import { startAudioRecording, type RecorderSession } from './audioRecorder';
 import { MicrophoneBusyError } from './microphoneLease';
 import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
@@ -184,7 +184,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
           signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted) return;
-            const content = desktopAssistantOffer(text)?.text ?? (isDesktopAssistantActionOutput(text) ? '' : text);
+            // Never stream a marker the reply ends with ("Let me check. [[YAP_RUN:…").
+            const content = desktopAssistantOffer(text)?.text ?? (isDesktopAssistantActionOutput(text) ? '' : text.split('[[YAP_')[0].trimEnd());
             const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(content, transcript, false), budget, false);
             if (!preview || preview === lastPreview) return;
             lastPreview = preview;
@@ -283,6 +284,14 @@ export function useDesktopAssistant(options: AssistantOptions) {
         cancel();
       } else if (event.kind === 'ask-region') {
         void answerRegion(event);
+      } else if (event.kind === 'explain-command' && event.session === session) {
+        const provider = latest.current.answerProvider;
+        const budget = desktopAssistantAnswerBudget(event.request);
+        const reply = (text: string) => bridge.ownerUpdate({ id: event.id, phase: 'answered', text });
+        if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply(event.fallback);
+        else void explainDesktopAssistantCommand(provider, event.request, event.command, event.output, budget.words, AbortSignal.timeout(30_000))
+          .then(text => boundDesktopAssistantAnswer(text.replace(/\[\[YAP_[\s\S]*?\]\]/g, '').trim(), budget, true) || event.fallback)
+          .then(reply, () => reply(event.fallback));
       } else if (event.kind === 'pick-control' && event.session === session) {
         const provider = latest.current.answerProvider;
         const reply = (name?: string) => bridge.ownerUpdate({ id: event.id, phase: 'picked-control', ...(name ? { name } : {}) });
