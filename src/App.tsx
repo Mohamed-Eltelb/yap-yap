@@ -195,6 +195,8 @@ export function App() {
 
   const isHudRoute =
     typeof window !== 'undefined' && window.location.hash === '#/hud';
+  const assistantDictionary = useMemo(() => dictionaryWordsFor(appState.dictionary, appState.settings.personalizationEnabled),
+    [appState.dictionary, appState.settings.personalizationEnabled]);
   useDesktopAssistant({
     active: hydrated && !isHudRoute,
     provider: appState.providers[appState.settings.activeSttProvider],
@@ -202,6 +204,7 @@ export function App() {
     imageModel: resolveDesktopAssistantImageModel(appState.providers, appState.settings.activeLlmProvider,
       appState.settings.imageProvider),
     commands: appState.settings.desktopAssistantCommands !== false,
+    dictionaryWords: assistantDictionary,
     microphoneId: appState.settings.microphoneId,
     strongNoiseReduction: appState.settings.strongNoiseReduction,
     spokenLanguages: appState.settings.spokenLanguages,

@@ -32,6 +32,8 @@ interface AssistantOptions {
   imageModel?: { target: DesktopAssistantImageTarget } | { reason: string };
   /** The assistant may suggest PowerShell commands; each one is shown for approval before it runs. */
   commands?: boolean;
+  /** The user's dictionary, so names like "Typeless" are heard and spelled their way. */
+  dictionaryWords?: string[];
   microphoneId: string;
   strongNoiseReduction: boolean;
   spokenLanguages: string[];
@@ -78,6 +80,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         }
         const text = (await transcribeAudio(result.blob, picked.provider, {
           signal: current.abort.signal, spokenLanguages: picked.spokenLanguages, languageVariants: picked.languageVariants,
+          dictionaryWords: latest.current.dictionaryWords,
         })).trim();
         if (turn !== current || current.abort.signal.aborted) return;
         if (!text) bridge?.ownerUpdate({ id: current.id, phase: 'empty-turn' });
@@ -179,7 +182,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         const budget = desktopAssistantAnswerBudget(transcript);
         let lastPreview = '';
         const result = await processTranscriptWithLlm(transcript, 'ask', provider, {
-          targetLanguages: [], dictionaryWords: [], smartCleanup: false, canOpenWebsites: false,
+          targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
           desktopAssistant: { previous, answerWords: budget.words, appNotFound, commands: latest.current.commands },
           signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
           onAnswerPreview: text => {

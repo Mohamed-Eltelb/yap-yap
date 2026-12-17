@@ -14,7 +14,7 @@ let emit: (event: AssistantOwnerEvent) => void;
 const report = vi.fn();
 function TestOwner({ commands = true }: { commands?: boolean }) {
   useDesktopAssistant({
-    active: true, commands,
+    active: true, commands, dictionaryWords: ['Typeless', 'Wispr Flow'],
     provider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
     answerProvider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
     microphoneId: 'default', strongNoiseReduction: false, spokenLanguages: [], languageVariants: [],
@@ -61,6 +61,8 @@ it('stops the mic and transcribes a finalized utterance after a pause without ma
   await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
   expect(recorder.stop).toHaveBeenCalledOnce();
   expect(recorder.stop.mock.invocationCallOrder[0]).toBeLessThan(mocks.transcribe.mock.invocationCallOrder[0]);
+  // The user's dictionary goes to speech-to-text, so names like Typeless are heard their way.
+  expect(mocks.transcribe).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ dictionaryWords: ['Typeless', 'Wispr Flow'] }));
   expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.' });
   await act(async () => emit({ kind: 'discard-speech', id: 'a' }));
   await act(async () => emit({ kind: 'ask', id: 'a' }));

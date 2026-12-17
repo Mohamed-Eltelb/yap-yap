@@ -456,6 +456,19 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app
     expect(asks()).toHaveLength(1);
     expect(reply(panel).at(-1)).toBe('I couldn’t find an installed app called “visual studio codium”. Say “list my apps” to see what I can open.');
   });
+  it.each([
+    ['Is Wispr Flow installed?', 'Yes, Wispr Flow is installed. Say “Open Wispr Flow” to open it.'],
+    ['Is Whisper Flow installed?', 'Yes, Wispr Flow is installed. Say “Open Wispr Flow” to open it.'],
+    ['Do I have Typless?', 'Yes, Typeless is installed. Say “Open Typeless” to open it.'],
+    ['Is Tavlis installed?', 'I don’t see “tavlis” among your installed apps. If it’s a tool without a Start menu entry, I can’t tell.'],
+  ])('answers "%s" from the app list, without the model or a command', async (said, answer) => {
+    mocks.classic.eligibleLabels.mockResolvedValue({ labels: ['Comet', 'Wispr Flow'], complete: true });
+    mocks.registered.mockResolvedValue([{ label: 'Typeless' }]);
+    const { panel, asks } = say(said);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reply(panel).at(-1)).toBe(answer);
+    expect(asks()).toEqual([]);
+  });
 });
 
 describe.skipIf(process.platform !== 'win32')('Desktop Assistant: highlighting a control by description', () => {

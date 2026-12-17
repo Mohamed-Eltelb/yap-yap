@@ -1,6 +1,7 @@
 export type DesktopAssistantAppQuery =
   | { kind: 'list' | 'more' }
-  | { kind: 'find'; name: string; explicit: boolean };
+  | { kind: 'find'; name: string; explicit: boolean }
+  | { kind: 'installed'; name: string };
 
 /** Only local app inventory requests, not shell commands or web searches. */
 export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssistantAppQuery | null {
@@ -9,6 +10,11 @@ export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssist
   if (/^(?:please )?(?:list|show(?: me)?)(?: my| the| all)? (?:installed )?(?:apps|applications|programs)$/.test(request)
       || /^what (?:apps|applications|programs) (?:are installed|do i have installed)$/.test(request)) return { kind: 'list' };
   if (/^(?:show(?: me)?|list) more (?:apps|applications|programs)$/.test(request)) return { kind: 'more' };
+  // "Is Typeless installed?", "Do I have Wispr Flow?": answered from the local app list, not a command.
+  const asked = /^(?:(?:can you )?(?:please )?check (?:if|whether) (?:the )?(.+?) (?:app |application |program )?(?:is|are) |(?:is|are) (?:the )?(.+?) (?:app |application |program )?)(?:installed|on (?:my|this) (?:pc|computer|laptop))(?: on (?:my|this) (?:pc|computer|laptop))?$/.exec(request)?.slice(1, 3).find(Boolean)
+    ?? /^(?:do i have|have i got|did i install)(?: the)? (.+?)(?: app| application| program)?(?: installed)?(?: on (?:my|this) (?:pc|computer|laptop))?$/.exec(request)?.[1];
+  if (asked && /^[\p{L}\p{N}][\p{L}\p{N} '+&.()_-]{0,60}$/u.test(asked) && asked.split(' ').length <= 5
+    && !/^(?:it|this|that|anything|something|everything)$/.test(asked)) return { kind: 'installed', name: asked };
   const match = /^(?:please )?find(?: me)?(?: the)? (.+?)( app| application| program)?$/.exec(request);
   const name = match?.[1];
   const explicit = Boolean(match?.[2]);
@@ -74,7 +80,15 @@ export function spokenAppMatches(labels: string[], spoken: string): string[] {
   const said = [...new Set(words(spoken))];
   if (!said.length) return [];
   const exact = matchLabels(labels, said, (a, b) => a === b);
-  return exact.length ? exact : matchLabels(labels, said, closeWord);
+  if (exact.length) return exact;
+  const close = matchLabels(labels, said, closeWord);
+  if (close.length) return close;
+  // Whole names, spaces dropped: "whisper flow" is two letters off "Wispr Flow" in one short word.
+  const compact = (text: string) => words(text).join('');
+  const heard = compact(spoken);
+  const whole = new Map<string, string>();
+  for (const label of labels) if (closeWord(heard, compact(label))) whole.set(appLabelKey(label), label);
+  return [...whole.values()];
 }
 
 function matchLabels(labels: string[], said: string[], same: (spoken: string, own: string) => boolean): string[] {

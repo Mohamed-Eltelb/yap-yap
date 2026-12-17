@@ -583,6 +583,7 @@ export function createDesktopAssistant(deps: {
       nextAppPage();
       return;
     }
+    if (request.kind === 'installed') { await answerInstalled(id, request.name); return; }
     const query = request.kind === 'find' ? request.name : '';
     try {
       const [classic, registered] = await Promise.all([
@@ -604,6 +605,27 @@ export function createDesktopAssistant(deps: {
       if (!current()) return;
       if (request.kind === 'find' && !request.explicit) askOwner(id);
       else nextTurn('Couldn’t check the local app list.');
+    }
+  }
+
+  /** "Is Typeless installed?" from the local app list, matching names speech-to-text misheard. */
+  async function answerInstalled(id: string, name: string) {
+    const current = () => currentThinkingTurn(id);
+    try {
+      const [classic, registered] = await Promise.all([
+        classicAppCatalog().eligibleLabels(current),
+        readRegisteredDesktopAssistantApps(current),
+      ]);
+      if (!current()) return;
+      sendToOwner({ kind: 'discard-speech', id });
+      const labels = [...classic.labels, ...registered.map(app => app.label)];
+      const exact = labels.find(label => rankDesktopAssistantApp(label, name) === 0);
+      const matches = exact ? [exact] : spokenAppMatches(labels, name);
+      if (matches.length === 1) nextTurn(`Yes, ${matches[0]} is installed. Say “Open ${matches[0]}” to open it.`);
+      else if (matches.length > 1) nextTurn(`I found ${matches.slice(0, 5).join(', ')}. Say “Open” and the name you want.`);
+      else nextTurn(`I don’t see “${name}” among your installed apps. If it’s a tool without a Start menu entry, I can’t tell.`);
+    } catch {
+      if (current()) nextTurn('Couldn’t check the local app list.');
     }
   }
 

@@ -39,3 +39,24 @@ it('matches a name speech-to-text misheard by a letter or two, but only when not
   expect(spokenAppMatches(installed, 'eams')).toEqual([]);
   expect(spokenAppMatches(installed, 'photos')).toEqual([]);
 });
+
+it('matches a whole name that is a few letters off once its spaces are dropped', () => {
+  expect(spokenAppMatches(['Wispr Flow', 'Typeless', 'Flow Launcher'], 'whisper flow')).toEqual(['Wispr Flow']);
+  expect(spokenAppMatches(['Wispr Flow', 'Typeless'], 'whisperflow')).toEqual(['Wispr Flow']);
+});
+
+it.each([
+  ['Is Typeless installed?', 'typeless'],
+  ['is the wispr flow app installed on my pc', 'wispr flow'],
+  ['Do I have Typeless?', 'typeless'],
+  ['Do I have Spotify installed on my computer?', 'spotify'],
+  ['check if firefox is installed', 'firefox'],
+  ['Is Discord on my laptop?', 'discord'],
+])('reads "%s" as an installed-app question', (said, name) => {
+  expect(parseDesktopAssistantAppQuery(said)).toEqual({ kind: 'installed', name });
+});
+
+it.each(['Is it installed?', 'Is this installed?', 'Do I have time to finish this report before the meeting starts tomorrow', 'is the update installed and ready to restart my computer now'])(
+  'does not read "%s" as an installed-app question', said => {
+    expect(parseDesktopAssistantAppQuery(said)?.kind).not.toBe('installed');
+  });
