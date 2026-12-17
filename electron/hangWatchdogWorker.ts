@@ -93,23 +93,56 @@ export interface WatchdogData {
   checkMs?: number;
 }
 
+/** Tries per restart-history read or write, when the file is briefly locked or out of handles. */
+export const HISTORY_ATTEMPTS = 3;
+/** The wait between those tries. */
+export const HISTORY_RETRY_MS = 250;
+/**
+ * File errors that usually clear by themselves on Windows: antivirus, backup or indexing tools
+ * holding the file, or a brief shortage of file handles. Anything else fails at once.
+ */
+const TRANSIENT_FILE_ERRORS = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN', 'EMFILE', 'ENFILE']);
+
+export function isTransientFileError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && TRANSIENT_FILE_ERRORS.has(code);
+}
+
 interface RecoveryActions {
   readState(): string;
   saveState(contents: string): void;
   spawnReplacement(): Pick<ChildProcess, 'once' | 'unref'>;
   terminate(): void;
   log(message: string): void;
+  /** Waits between history retries. Defaults to a timer. */
+  sleep?(ms: number): Promise<void>;
 }
 
-function readRelaunchHistory(readState: RecoveryActions['readState']): number[] {
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** Runs a history file operation, retrying transient file errors a bounded number of times. */
+async function withFileRetry<T>(what: string, operation: () => T, actions: RecoveryActions): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return operation();
+    } catch (error) {
+      if (!isTransientFileError(error) || attempt >= HISTORY_ATTEMPTS) throw error;
+      actions.log(`WARN  Could not ${what} the restart history (${String(error)}); trying again`);
+      await (actions.sleep ?? wait)(HISTORY_RETRY_MS);
+    }
+  }
+}
+
+async function readRelaunchHistory(actions: RecoveryActions): Promise<number[]> {
   let contents: string;
   try {
-    contents = readState();
+    contents = await withFileRetry('read', actions.readState, actions);
   } catch (error) {
     // A first run has no restart record. Any other read failure leaves the budget unknown.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
+  // Corrupt content is not retried: the file is replaced by rename, so a read never sees half a write.
   const history: unknown = JSON.parse(contents);
   if (!Array.isArray(history) || !history.every(time => Number.isSafeInteger(time) && time >= 0)) {
     throw new Error('Invalid restart history');
@@ -117,13 +150,17 @@ function readRelaunchHistory(readState: RecoveryActions['readState']): number[] 
   return history;
 }
 
-/** Persists a restart attempt before launching and leaves the current process alive on failure. */
+/**
+ * Persists a restart attempt before launching. If the history can't be read, is corrupt, or can't
+ * be saved after the retries, the restart budget is unknown: it neither launches nor kills.
+ */
 export async function recoverFromHang(stalled: number, now: number, actions: RecoveryActions): Promise<void> {
   let allowed: boolean;
   try {
-    const decision = allowRelaunch(readRelaunchHistory(actions.readState), now, RELAUNCH_WINDOW_MS, MAX_RELAUNCHES);
+    const decision = allowRelaunch(await readRelaunchHistory(actions), now, RELAUNCH_WINDOW_MS, MAX_RELAUNCHES);
     allowed = decision.allowed;
-    if (allowed) actions.saveState(JSON.stringify(decision.history));
+    const contents = JSON.stringify(decision.history);
+    if (allowed) await withFileRetry('save', () => actions.saveState(contents), actions);
   } catch (error) {
     actions.log(`ERROR Could not record the watchdog restart budget: ${String(error)}; leaving the app running`);
     return;
