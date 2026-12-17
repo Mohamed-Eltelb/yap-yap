@@ -27,6 +27,7 @@ it('acknowledges highlight after a mounted, nonempty ring has had a paint opport
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(30);
   const api = {
     ready: vi.fn(async () => 'highlight' as const),
+    layout: vi.fn(async () => ({ ring: { x: 0, y: 0, width: 53, height: 52 }, tip: { x: 26, y: 26 }, flipX: false, flipY: false })),
     highlightPresented: vi.fn(),
     pin: vi.fn(),
     close: vi.fn(),

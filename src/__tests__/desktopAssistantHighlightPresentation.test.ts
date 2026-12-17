@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
 const screenBounds = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
 let failHighlightLoad = false;
+let boundsOverride: { x: number; y: number; width: number; height: number } | undefined;
+let dipScale = 1;
 class TestWindow extends EventEmitter {
   visible = false;
   destroyed = false;
@@ -22,7 +24,15 @@ class TestWindow extends EventEmitter {
     setWindowOpenHandler: vi.fn(),
     isDestroyed: () => this.destroyed,
   });
-  constructor(readonly title: string) { super(); }
+  constructor(readonly title: string, readonly options: Record<string, unknown> = {}) { super(); }
+  getBounds() {
+    const { x = 0, y = 0, width = 800, height = 600 } = this.options as Partial<Record<'x' | 'y' | 'width' | 'height', number>>;
+    // Like Electron, ignore any non-integer bound and fall back to the default.
+    return boundsOverride ?? {
+      x: Number.isInteger(x) ? x : 0, y: Number.isInteger(y) ? y : 0,
+      width: Number.isInteger(width) ? width : 800, height: Number.isInteger(height) ? height : 600,
+    };
+  }
   isDestroyed() { return this.destroyed; }
   isVisible() { return this.visible; }
   show() { this.showInactive(); }
@@ -38,8 +48,8 @@ class TestWindow extends EventEmitter {
 
 vi.mock('electron', () => ({
   app: { on: vi.fn(), isPackaged: false },
-  BrowserWindow: function ({ title }: { title: string }) {
-    const window = new TestWindow(title);
+  BrowserWindow: function (options: { title: string }) {
+    const window = new TestWindow(options.title, options);
     windows.push(window);
     return window;
   },
@@ -51,7 +61,7 @@ vi.mock('electron', () => ({
     on: vi.fn(),
     getCursorScreenPoint: () => ({ x: 200, y: 200 }),
     getDisplayNearestPoint: () => ({ id: 1, bounds: screenBounds, workArea: screenBounds }),
-    screenToDipPoint: (point: { x: number; y: number }) => point,
+    screenToDipPoint: (point: { x: number; y: number }) => ({ x: point.x / dipScale, y: point.y / dipScale }),
   },
   powerMonitor: { on: vi.fn() },
   globalShortcut: {},
@@ -101,6 +111,8 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     mocks.bounds.mockReset().mockResolvedValue({ left: 150, top: 145, right: 210, bottom: 170 });
     windows.length = 0;
     failHighlightLoad = false;
+    boundsOverride = undefined;
+    dipScale = 1;
   });
   afterEach(() => {
     dispose?.();
@@ -165,5 +177,33 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     expect(highlight.isDestroyed()).toBe(true);
     expect(panel.isDestroyed()).toBe(true);
     expect(reply(panel)).toEqual([]);
+  });
+
+  it('snaps fractional DIP bounds to whole pixels so Electron keeps the ring on the control', async () => {
+    // A 125% display turns the probe's physical pixels into fractions; Electron ignores those.
+    dipScale = 1.25;
+    mocks.bounds.mockResolvedValue({ left: 94, top: 60, right: 135, bottom: 100 });
+    const { highlight } = await askForHighlight();
+    const { x, y, width, height } = highlight.options as Record<'x' | 'y' | 'width' | 'height', number>;
+    expect([x, y, width, height].every(Number.isInteger)).toBe(true);
+    expect(highlight.getBounds()).toEqual({ x, y, width, height });
+    expect(x).toBeLessThanOrEqual(94 / 1.25 - 6);
+    expect(height).toBeLessThan(80);
+    expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');
+    const { ring, tip } = invoke('assistant-markup:layout', highlight) as { ring: { x: number; y: number; width: number; height: number }; tip: { x: number; y: number } };
+    // The pointer rests inside the ring, on the control (screen 75–108 DIP wide, 48–80 tall).
+    expect(tip.x + x).toBeGreaterThan(94 / 1.25);
+    expect(tip.x + x).toBeLessThan(135 / 1.25);
+    expect(tip.y + y).toBeGreaterThan(60 / 1.25);
+    expect(tip.y + y).toBeLessThan(100 / 1.25);
+    expect(tip.x).toBeGreaterThan(ring.x);
+    expect(tip.y).toBeLessThan(ring.y + ring.height);
+  });
+
+  it('refuses to claim a highlight when Windows places the ring somewhere else', async () => {
+    boundsOverride = { x: 600, y: 150, width: 48, height: 600 };
+    const { panel, highlight } = await askForHighlight();
+    expect(highlight.isDestroyed()).toBe(true);
+    expect(reply(panel)).toEqual(['Could not show the highlight. Try again, or choose Mark screen.']);
   });
 });

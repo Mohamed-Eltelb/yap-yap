@@ -1,5 +1,6 @@
 import type { DesktopAssistantDiagnostic, DesktopAssistantSettings } from './desktopAssistantActions';
 import type { HudHitRect } from './hudBounds';
+import type { HighlightLayout } from './desktopAssistantHighlightGeometry';
 
 export const ASSISTANT_REGION_MAX_QUESTION = 500;
 export const ASSISTANT_REGION_MAX_DATA_URL = 4_000_000;
@@ -55,6 +56,7 @@ export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'a
 
 export interface AssistantMarkupBridge {
   ready(): Promise<'draw' | 'highlight' | null>;
+  layout(): Promise<HighlightLayout | null>;
   highlightPresented(): void;
   pin(toolbar: HudHitRect | null): void;
   close(): void;

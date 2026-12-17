@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from 'react';
 import { GripVertical, MousePointer2, Move, Pencil, Square, Trash2, Undo2, X } from 'lucide-react';
+import { isHighlightLayout, type HighlightLayout } from '../../electron/desktopAssistantHighlightGeometry';
 import type { AssistantMarkupBridge } from '../../electron/desktopAssistantProtocol';
 import './DesktopAssistantMarkup.css';
 
@@ -52,6 +53,7 @@ function Shape({ mark, index }: { mark: Mark; index?: number }) {
 
 export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: AssistantMarkupBridge }) {
   const [mode, setMode] = useState<'draw' | 'highlight' | null>(null);
+  const [layout, setLayout] = useState<HighlightLayout>();
   const [tool, setTool] = useState<Tool>('pen');
   const [pinned, setPinned] = useState(false);
   const [board, setBoard] = useState<{ marks: Mark[]; prior: Mark[][] }>({ marks: [], prior: [] });
@@ -72,6 +74,13 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
 
   useEffect(() => {
     if (mode !== 'highlight' || !api) return;
+    let live = true;
+    void api.layout().then(next => { if (live && isHighlightLayout(next)) setLayout(next); }).catch(() => {});
+    return () => { live = false; };
+  }, [api, mode]);
+
+  useEffect(() => {
+    if (mode !== 'highlight' || !api || !layout) return;
     // Main shows the transparent native window before returning this mode. Allow
     // its mounted ring a paint opportunity before acknowledging presentation.
     let second = 0;
@@ -82,7 +91,7 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
       });
     });
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
-  }, [api, mode]);
+  }, [api, mode, layout]);
 
   useLayoutEffect(() => {
     if (mode !== 'draw' || !api) return;
@@ -228,11 +237,17 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
     }
   }
 
-  if (mode === 'highlight') return (
-    <div ref={highlightRing} className="yy-markup-focus" aria-hidden="true">
-      <span className="yy-markup-pointer"><MousePointer2 size={12} /></span>
+  if (mode === 'highlight') return layout ? (
+    <div className="yy-markup-spot" aria-hidden="true">
+      <div ref={highlightRing} className="yy-markup-focus" style={{
+        left: layout.ring.x, top: layout.ring.y, width: layout.ring.width, height: layout.ring.height,
+      }} />
+      <svg className="yy-markup-pointer" viewBox="0 0 22 28" width="22" height="28" data-flip-x={layout.flipX} data-flip-y={layout.flipY}
+        style={{ left: layout.tip.x - (layout.flipX ? 20.5 : 1.5), top: layout.tip.y - (layout.flipY ? 26.5 : 1.5) }}>
+        <path d="M1.5 1.5v20.2l5.3-5 3.6 8.6 3.6-1.5-3.5-8.4h7.4z" />
+      </svg>
     </div>
-  );
+  ) : null;
   if (mode !== 'draw') return null;
   return (
     <main className="yy-markup" data-tool={tool} data-pinned={pinned} data-moving={preview?.kind === 'move'}>

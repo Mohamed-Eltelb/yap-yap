@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { BrowserWindow, ipcMain, screen, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from 'electron';
 import { cursorOverHud, type HudHitRect } from './hudBounds';
+import type { HighlightBox, HighlightLayout } from './desktopAssistantHighlightGeometry';
 
 export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () => void, cancelSession: () => void) {
   let window: BrowserWindow | undefined;
@@ -10,6 +11,7 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
   let toolbar: HudHitRect | undefined;
   let currentTarget: (() => boolean) | undefined;
   let pendingHighlight: ((shown: boolean) => void) | undefined;
+  let layout: HighlightLayout | undefined;
   let ignored = false;
 
   function close() {
@@ -18,6 +20,7 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
     window = undefined;
     mode = undefined;
     currentTarget = undefined;
+    layout = undefined;
     pendingHighlight?.(false);
     pendingHighlight = undefined;
     toolbar = undefined;
@@ -58,6 +61,13 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
     mark.webContents.on('will-frame-navigate', event => event.preventDefault());
     mark.webContents.on('render-process-gone', () => { if (window === mark) close(); });
     mark.on('closed', () => { if (window === mark) close(); });
+    // Windows may refuse or adjust bounds (fractions, DPI moves). A ring anywhere else would point at the wrong thing.
+    const actual = mark.getBounds();
+    if (next === 'highlight' && [actual.x - bounds.x, actual.y - bounds.y, actual.width - bounds.width, actual.height - bounds.height]
+      .some(delta => Math.abs(delta) > 1)) {
+      close();
+      return;
+    }
     timer = setTimeout(close, 8_000);
     const load = isDev ? mark.loadURL('http://localhost:5173/#/assistant-markup')
       : mark.loadFile(path.join(__dirname, '../dist/index.html'), { hash: '/assistant-markup' });
@@ -84,6 +94,7 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
       }
       return mode;
     });
+    ipcMain.handle('assistant-markup:layout', event => own(event) && mode === 'highlight' ? layout ?? null : null);
     ipcMain.on('assistant-markup:highlight-presented', event => {
       if (!own(event) || !window || mode !== 'highlight' || !pendingHighlight) return;
       if (!window.isVisible() || !currentTarget?.()) { close(); return; }
@@ -110,10 +121,11 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
   return {
     install, close, isDrawing: () => mode === 'draw',
     draw: () => show('draw', screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea),
-    highlight: (bounds: Rectangle, stillCurrent: () => boolean) => new Promise<boolean>(resolve => {
+    highlight: (target: { window: HighlightBox; layout: HighlightLayout }, stillCurrent: () => boolean) => new Promise<boolean>(resolve => {
       if (!stillCurrent()) { resolve(false); return; }
       try {
-        show('highlight', bounds, stillCurrent, resolve);
+        show('highlight', target.window, stillCurrent, resolve);
+        if (window && mode === 'highlight') layout = target.layout;
       } catch {
         close();
         resolve(false);

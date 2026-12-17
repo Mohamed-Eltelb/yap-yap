@@ -39,6 +39,7 @@ if (process.platform === 'win32' && isAssistantRegion) {
 } else if (process.platform === 'win32' && isAssistantMarkup) {
   const bridge: AssistantMarkupBridge = {
     ready: () => ipcRenderer.invoke('assistant-markup:ready'),
+    layout: () => ipcRenderer.invoke('assistant-markup:layout'),
     highlightPresented: () => ipcRenderer.send('assistant-markup:highlight-presented'),
     pin: rect => ipcRenderer.send('assistant-markup:pin', rect),
     close: () => ipcRenderer.send('assistant-markup:close'),

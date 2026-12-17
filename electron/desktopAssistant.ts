@@ -18,6 +18,7 @@ import { setAssistantOutputMute } from './systemAudio';
 import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
 import { createDesktopAssistantRegion } from './desktopAssistantRegion';
 import { findDesktopAssistantHighlight } from './desktopAssistantHighlight';
+import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
 import { nativeWindowId } from './windowFocus';
 import { foregroundWindow } from './win32';
@@ -393,12 +394,8 @@ export function createDesktopAssistant(deps: {
     const a = screen.screenToDipPoint({ x: physical.left, y: physical.top });
     const b = screen.screenToDipPoint({ x: physical.right - 1, y: physical.bottom - 1 });
     const display = screen.getDisplayNearestPoint(a);
-    const { x, y, width, height } = display.bounds;
-    if (screen.getDisplayNearestPoint(b).id !== display.id || b.x <= a.x || b.y <= a.y
-      || b.x - a.x >= width * 0.85 || b.y - a.y >= height * 0.65) return undefined;
-    const left = Math.max(x, a.x - 6), top = Math.max(y, a.y - 6);
-    const right = Math.min(x + width, b.x + 7), bottom = Math.min(y + height, b.y + 7);
-    return { x: left, y: top, width: right - left, height: bottom - top };
+    if (screen.getDisplayNearestPoint(b).id !== display.id || b.x <= a.x || b.y <= a.y) return undefined;
+    return highlightGeometry({ x: a.x, y: a.y, width: b.x - a.x + 1, height: b.y - a.y + 1 }, display.bounds);
   }
 
   async function previewOwnedClick(id: string) {

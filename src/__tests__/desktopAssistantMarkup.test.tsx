@@ -6,7 +6,7 @@ import { DesktopAssistantMarkup } from '../components/DesktopAssistantMarkup';
 afterEach(cleanup);
 
 function markupBridge() {
-  return { ready: vi.fn(async () => 'draw' as const), pin: vi.fn(), close: vi.fn(), cancelSession: vi.fn(), highlightPresented: vi.fn() };
+  return { ready: vi.fn(async () => 'draw' as const), layout: vi.fn(async () => null), pin: vi.fn(), close: vi.fn(), cancelSession: vi.fn(), highlightPresented: vi.fn() };
 }
 
 it('Escape in the drawing window cancels the assistant, not just markup', async () => {
