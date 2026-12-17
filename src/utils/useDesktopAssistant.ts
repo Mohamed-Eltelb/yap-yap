@@ -294,7 +294,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         const budget = desktopAssistantAnswerBudget(event.request);
         const reply = (text: string) => bridge.ownerUpdate({ id: event.id, phase: 'answered', text });
         if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply(event.fallback);
-        else void explainDesktopAssistantCommand(provider, event.request, event.command, event.output, budget.words, AbortSignal.timeout(45_000),
+        else void explainDesktopAssistantCommand(provider, event.request, event.steps, budget.words, AbortSignal.timeout(45_000),
           event.more === true && latest.current.commands === true, () => bridge.ownerUpdate({ id: event.id, phase: 'searching' }))
           .then(text => {
             // The output was not enough: the model asks for one more command, shown for approval like the first.

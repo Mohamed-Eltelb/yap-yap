@@ -64,7 +64,8 @@ export function createDesktopAssistant(deps: {
   let commandAbort: AbortController | undefined;
   let lastExternalWindow: string | undefined;
   /** What the user asked this turn, so a control can be picked by description. */
-  let commandSteps = 0;
+  // Commands run for the current question, so a follow-up sees what was already tried.
+  let commandSteps: { command: string; output: string }[] = [];
   /** The user's approval setting for this turn. Opening an installed app only launches it, so it needs no card unless it is "ask". */
   let turnApproval: DesktopAssistantCommandApproval = 'ask';
   let turnRequest: string | undefined;
@@ -743,10 +744,11 @@ export function createDesktopAssistant(deps: {
       update({ id, phase: 'thinking', activity: 'answering' });
       const output = (result.timedOut ? '[stopped after 40 seconds]\n' : '') + (result.exitCode ? `[exit code ${result.exitCode}]\n` : '')
         + result.output.slice(0, 8_000) + (result.truncated || result.output.length > 8_000 ? '\n[output cut off]' : '');
-      commandSteps += 1;
+      // Earlier outputs are shortened: the model needs to know what was tried, not every line it printed.
+      commandSteps = [...commandSteps.map(step => ({ command: step.command, output: step.output.slice(0, 2_000) })), { command, output }];
       timeWork();
       // A few commands per question, each approved, so the model can look somewhere else when the first misses.
-      sendToOwner({ kind: 'explain-command', id, session, request: turnRequest, command, output, fallback, more: commandSteps < DESKTOP_ASSISTANT_COMMAND_STEPS });
+      sendToOwner({ kind: 'explain-command', id, session, request: turnRequest, steps: commandSteps, fallback, more: commandSteps.length < DESKTOP_ASSISTANT_COMMAND_STEPS });
     } catch {
       if (current()) nextTurn('Windows couldn’t run that command.');
     } finally {
@@ -883,7 +885,7 @@ export function createDesktopAssistant(deps: {
       timeWork();
       turnRequest = msg.text.trim();
       turnApproval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
-      commandSteps = 0;
+      commandSteps = [];
       if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
         acceptOffer(id, offered.token);
         return;

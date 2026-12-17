@@ -375,7 +375,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     // The output goes back to the model to answer the question that was asked.
     const explain = owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string }).filter(event => event?.kind === 'explain-command');
     expect(explain).toEqual([{ kind: 'explain-command', id: preview.id, session: expect.any(String), request: 'What is my IP address?',
-      command: 'ipconfig | Select-String IPv4', output: 'IPv4 Address: 192.168.1.20', fallback: 'IPv4 Address: 192.168.1.20', more: true }]);
+      steps: [{ command: 'ipconfig | Select-String IPv4', output: 'IPv4 Address: 192.168.1.20' }], fallback: 'IPv4 Address: 192.168.1.20', more: true }]);
     send('desktop-assistant:owner-update', owner, { phase: 'answered', id: preview.id, text: 'Your IP address is 192.168.1.20.' });
     expect(reply(panel).at(-1)).toBe('Your IP address is 192.168.1.20.');
   });
@@ -383,7 +383,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
   it('lets the model run a few more commands, each approved, then stops offering more', async () => {
     const { owner, panel, preview } = propose('Get-Item C:/Typeless');
     const id = preview.id;
-    const explains = () => owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string; more?: boolean })
+    const explains = () => owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string; more?: boolean; steps?: { command: string }[] })
       .filter(event => event?.kind === 'explain-command');
     let token = preview.token;
     for (let step = 1; step <= 4; step++) {
@@ -391,6 +391,9 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
       await vi.advanceTimersByTimeAsync(0);
       expect(mocks.run).toHaveBeenCalledTimes(step);
       expect(explains().at(-1)?.more).toBe(step < 4);
+      // Each follow-up sees every command tried so far, so it does not repeat one that missed.
+      expect(explains().at(-1)?.steps?.map(({ command }) => command))
+        .toEqual(['Get-Item C:/Typeless', ...Array.from({ length: step - 1 }, (_, index) => `Get-ChildItem step${index + 1}`)]);
       if (step === 4) break;
       send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command: `Get-ChildItem step${step}` });
       const state = panel.webContents.send.mock.calls.at(-1)?.[1] as Extract<AssistantPanelState, { phase: 'preview' }>;
