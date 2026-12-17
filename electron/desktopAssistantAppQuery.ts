@@ -47,17 +47,45 @@ const words = (text: string) => appLabelKey(text).split(/[\s:–—-]+/).filter(
  * labels whose words all appear in what was said, or that contain every spoken word. Only the
  * labels that match the most words are returned, so one result is a confident match.
  */
+/** Letters apart, stopping early once past `limit`. */
+function editDistance(a: string, b: string, limit: number): number {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    if (Math.min(...row) > limit) return limit + 1;
+    previous = row;
+  }
+  return previous[b.length];
+}
+
+/** Speech-to-text mishears names ("typless" for Typeless): allow a letter off in 4+ letter words, two in 8+. */
+function closeWord(spoken: string, own: string): boolean {
+  if (spoken === own) return true;
+  const shorter = Math.min(spoken.length, own.length);
+  if (shorter < 4 || spoken[0] !== own[0]) return false;
+  return editDistance(spoken, own, shorter >= 8 ? 2 : 1) <= (shorter >= 8 ? 2 : 1);
+}
+
 export function spokenAppMatches(labels: string[], spoken: string): string[] {
-  const said = new Set(words(spoken));
-  if (!said.size) return [];
+  const said = [...new Set(words(spoken))];
+  if (!said.length) return [];
+  const exact = matchLabels(labels, said, (a, b) => a === b);
+  return exact.length ? exact : matchLabels(labels, said, closeWord);
+}
+
+function matchLabels(labels: string[], said: string[], same: (spoken: string, own: string) => boolean): string[] {
   const best = new Map<string, { label: string; score: number }>();
   for (const label of labels) {
     const own = words(label);
     if (!own.length) continue;
-    const inSpeech = own.every(word => said.has(word));
-    const inLabel = [...said].every(word => own.includes(word));
+    const inSpeech = own.every(word => said.some(heard => same(heard, word)));
+    const inLabel = said.every(heard => own.some(word => same(heard, word)));
     if (!inSpeech && !inLabel) continue;
-    const score = own.filter(word => said.has(word)).length;
+    const score = own.filter(word => said.some(heard => same(heard, word))).length;
     const keyed = appLabelKey(label);
     if (!best.has(keyed) || best.get(keyed)!.score < score) best.set(keyed, { label, score });
   }

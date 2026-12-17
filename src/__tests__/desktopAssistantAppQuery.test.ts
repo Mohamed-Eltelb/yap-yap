@@ -25,3 +25,17 @@ it('matches a spoken name with extra words to the one installed app it names', (
   expect(spokenAppMatches(installed, 'visual studio')).toEqual(['Visual Studio Code', 'Visual Studio 2022']);
   expect(spokenAppMatches(installed, 'firefox')).toEqual([]);
 });
+
+it('matches a name speech-to-text misheard by a letter or two, but only when nothing matches exactly', () => {
+  const installed = ['Typeless', 'Notion', 'Steam', 'Teams', 'Spotify', 'Obsidian', 'Photoshop', 'Note'];
+  expect(spokenAppMatches(installed, 'typless')).toEqual(['Typeless']);
+  expect(spokenAppMatches(installed, 'the typless app')).toEqual(['Typeless']);
+  expect(spokenAppMatches(installed, 'spotfy')).toEqual(['Spotify']);
+  expect(spokenAppMatches(installed, 'obsidain')).toEqual(['Obsidian']);
+  expect(spokenAppMatches(installed, 'note')).toEqual(['Note']);
+  // Too far off, too short, or a different first letter.
+  expect(spokenAppMatches(installed, 'typo')).toEqual([]);
+  expect(spokenAppMatches(installed, 'stem')).toEqual(['Steam']);
+  expect(spokenAppMatches(installed, 'eams')).toEqual([]);
+  expect(spokenAppMatches(installed, 'photos')).toEqual([]);
+});
