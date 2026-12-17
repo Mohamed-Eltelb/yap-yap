@@ -8,7 +8,7 @@ import { appLabelKey, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, 
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS } from './desktopAssistantApproval';
 import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './desktopAssistantSessionClock';
 import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
-import { desktopAssistantHighlightLabel, desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
+import { desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName, type DesktopAssistantAppResult } from './desktopAssistantAppCatalog';
 import { desktopAssistantRequest } from './desktopAssistantRequest';
 import { clearDesktopAssistantGlass, setDesktopAssistantGlass } from './desktopAssistantGlass';
@@ -16,7 +16,9 @@ import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwn
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
 import { setAssistantOutputMute } from './systemAudio';
 import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
+import { createDesktopAssistantRegion } from './desktopAssistantRegion';
 import { findDesktopAssistantHighlight } from './desktopAssistantHighlight';
+import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
 import { nativeWindowId } from './windowFocus';
 import { foregroundWindow } from './win32';
 
@@ -31,7 +33,7 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
   Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame);
 
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
-type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp };
+type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { ownedButton: DesktopAssistantOwnedButton };
 
 export function createDesktopAssistant(deps: {
   owner(): BrowserWindow | null;
@@ -45,6 +47,7 @@ export function createDesktopAssistant(deps: {
   let shortcut: DesktopAssistantShortcut = 'off';
   let registeredShortcut: string | undefined;
   let working: 'opening' | 'answering' | 'inventory' | 'diagnostic' | 'highlight' | undefined;
+  let regionAnswerId: string | undefined;
   let session: string | undefined;
   let appPages: { labels: string[]; index: number } | undefined;
   const approval = desktopAssistantApproval<ReviewedAction>();
@@ -61,6 +64,13 @@ export function createDesktopAssistant(deps: {
   let glassUnavailable = false;
   const sessionClock = createDesktopAssistantSessionClock(endSession);
   let resumeAfterMarkup = false;
+  const regionCapture = createDesktopAssistantRegion(deps.isDev);
+  let clickPreview = false;
+  const ownedClick = createDesktopAssistantOwnedClick(() => {
+    const owner = deps.owner();
+    return owner && !owner.isDestroyed() && owner.isVisible() && owner.webContents === readyOwner
+      ? nativeWindowId(owner.getNativeWindowHandle()) : undefined;
+  });
   const markup = createDesktopAssistantMarkup(deps.isDev, () => {
     if (resumeAfterMarkup && !markup.isDrawing() && state?.phase === 'marking' && session && overlay && !overlay.isDestroyed()) {
       resumeAfterMarkup = false;
@@ -100,7 +110,12 @@ export function createDesktopAssistant(deps: {
     if (!phaseChanged) return;
     if (next.phase === 'starting') timerFor(38_000);
     else if (next.phase === 'listening') clearTimeout(timer);
-    else if (next.phase === 'marking') clearTimeout(timer);
+    else if (next.phase === 'marking' || next.phase === 'selecting-region') clearTimeout(timer);
+    else if (next.phase === 'region-pausing') timerFor(4_000, () => {
+      if (state?.id === next.id && state.phase === 'region-pausing') {
+        nextTurn('Could not pause the microphone. Nothing was captured.');
+      }
+    });
     else if (next.phase === 'thinking') timeWork();
     else if (next.phase === 'error' || next.phase === 'ended') timerFor(12_000);
     else if (next.phase === 'preview') timerFor(DESKTOP_ASSISTANT_APPROVAL_MS, () => {
@@ -109,6 +124,9 @@ export function createDesktopAssistant(deps: {
   }
 
   function stopCapture() {
+    regionCapture.close();
+    regionAnswerId = undefined;
+    clearOwnedClickPreview();
     sessionClock.stop();
     if (state && session) sendToOwner({ kind: 'cancel', id: state.id, session });
     session = undefined;
@@ -181,6 +199,8 @@ export function createDesktopAssistant(deps: {
 
   function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings) {
     if (!state || !session || !overlay?.isVisible()) return;
+    regionAnswerId = undefined;
+    clearOwnedClickPreview();
     started = false;
     working = undefined;
     rearming = defer;
@@ -230,7 +250,7 @@ export function createDesktopAssistant(deps: {
     window.webContents.on('will-frame-navigate', event => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.on('closed', () => { if (overlay === window) close(); });
-    window.on('hide', () => { if (overlay === window && state?.phase !== 'marking') close(); });
+    window.on('hide', () => { if (overlay === window && state?.phase !== 'marking' && state?.phase !== 'selecting-region') close(); });
     window.webContents.on('render-process-gone', () => { if (overlay === window) close(); });
     const load = deps.isDev
       ? window.loadURL('http://localhost:5173/#/desktop-assistant')
@@ -296,6 +316,50 @@ export function createDesktopAssistant(deps: {
     return state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
   }
 
+  function beginRegion() {
+    if (state?.phase !== 'listening' || !overlay?.isVisible() || !session) return;
+    const { id } = state;
+    sessionClock.verifyActivity();
+    approval.clear();
+    offered = undefined;
+    update({ phase: 'region-pausing', id });
+    sendToOwner({ kind: 'pause-for-region', id, session });
+  }
+
+  function showRegion(id: string, destination: string) {
+    const window = overlay;
+    if (!window?.isVisible() || !session || state?.id !== id || state.phase !== 'region-pausing') return;
+    const ownerSession = session;
+    markup.close();
+    update({ phase: 'selecting-region', id });
+    window.hide();
+    const current = () => session === ownerSession && state?.id === id && state.phase === 'selecting-region'
+      && overlay === window && !window.isDestroyed();
+    try {
+      regionCapture.show(destination, {
+        dismiss(message) {
+          if (!current()) return;
+          window.showInactive();
+          nextTurn(message);
+        },
+        send(question, pngDataUrl) {
+          if (!current()) return;
+          window.showInactive();
+          if (!window.isVisible()) { close(); return; }
+          regionAnswerId = id;
+          sessionClock.verifyActivity();
+          update({ phase: 'thinking', id, activity: 'answering' });
+          sendToOwner({ kind: 'ask-region', id, session: ownerSession, question, pngDataUrl });
+        },
+        cancelSession: close,
+      });
+    } catch {
+      if (!current()) return;
+      window.showInactive();
+      nextTurn('Could not open screen selection. Nothing was sent.');
+    }
+  }
+
   function startDrawing() {
     if (!state || !session || !overlay?.isVisible()) return;
     markup.close();
@@ -318,7 +382,71 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  async function highlight(id: string, label: string) {
+  function clearOwnedClickPreview() {
+    if (!clickPreview) return;
+    clickPreview = false;
+    markup.close();
+    if (overlay && !overlay.isDestroyed()) overlay.setFocusable(true);
+  }
+
+  function highlightBounds(physical: { left: number; top: number; right: number; bottom: number }) {
+    const a = screen.screenToDipPoint({ x: physical.left, y: physical.top });
+    const b = screen.screenToDipPoint({ x: physical.right - 1, y: physical.bottom - 1 });
+    const display = screen.getDisplayNearestPoint(a);
+    const { x, y, width, height } = display.bounds;
+    if (screen.getDisplayNearestPoint(b).id !== display.id || b.x <= a.x || b.y <= a.y
+      || b.x - a.x >= width * 0.85 || b.y - a.y >= height * 0.65) return undefined;
+    const left = Math.max(x, a.x - 6), top = Math.max(y, a.y - 6);
+    const right = Math.min(x + width, b.x + 7), bottom = Math.min(y + height, b.y + 7);
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  }
+
+  async function previewOwnedClick(id: string) {
+    if (!currentThinkingTurn(id)) return;
+    working = 'highlight';
+    const abort = new AbortController();
+    commandAbort = abort;
+    const current = () => currentThinkingTurn(id) && deps.canStart();
+    try {
+      const button = await ownedClick.inspect(current, abort.signal);
+      if (!currentThinkingTurn(id)) return;
+      const bounds = button && highlightBounds(button);
+      if (!button || !bounds || !current()) {
+        nextTurn('Bring Yap Yap to the front with its Settings button visible, then try again.');
+        return;
+      }
+      const pointed = await markup.highlight(bounds, () => !abort.signal.aborted && state?.id === id
+        && Boolean(overlay?.isVisible()) && foregroundWindow() === button.hwnd);
+      if (!currentThinkingTurn(id)) return;
+      if (!pointed || !current() || foregroundWindow() !== button.hwnd) {
+        nextTurn('Couldn’t verify the Settings button. Nothing was clicked.');
+        return;
+      }
+      showActionPreview(id, { ownedButton: button });
+    } catch {
+      if (currentThinkingTurn(id)) nextTurn('Couldn’t verify the Settings button. Nothing was clicked.');
+    } finally {
+      if (commandAbort === abort) commandAbort = undefined;
+    }
+  }
+
+  async function activateOwnedClick(id: string, button: DesktopAssistantOwnedButton) {
+    working = 'diagnostic';
+    const abort = new AbortController();
+    commandAbort = abort;
+    update({ id, phase: 'thinking', activity: 'opening', targetLabel: 'Yap Yap Settings' });
+    const current = () => working === 'diagnostic' && currentThinkingTurn(id) && deps.canStart();
+    try {
+      const invoked = await ownedClick.activate(button, current, abort.signal);
+      if (currentThinkingTurn(id)) nextTurn(invoked ? 'Opened Yap Yap Settings.' : 'The Settings target changed or couldn’t be activated. Try again.');
+    } catch {
+      if (currentThinkingTurn(id)) nextTurn('Couldn’t open Yap Yap Settings.');
+    } finally {
+      if (commandAbort === abort) commandAbort = undefined;
+    }
+  }
+
+  async function highlight(id: string, label: string, manualClick = false) {
     const hwnd = foregroundWindow();
     if (!hwnd || hwnd === '0' || (overlay && hwnd === nativeWindowId(overlay.getNativeWindowHandle()))) {
       nextTurn('Click the page you want to highlight, then ask me again. You can also mark it by hand.');
@@ -332,25 +460,17 @@ export function createDesktopAssistant(deps: {
     try {
       const physical = await findDesktopAssistantHighlight(hwnd, label, abort.signal);
       if (!currentThinkingTurn(id)) return;
-      if (physical && sameWindow()) {
-        const a = screen.screenToDipPoint({ x: physical.left, y: physical.top });
-        const b = screen.screenToDipPoint({ x: physical.right - 1, y: physical.bottom - 1 });
-        const display = screen.getDisplayNearestPoint(a);
-        const { x, y, width, height } = display.bounds;
-        if (screen.getDisplayNearestPoint(b).id === display.id && b.x > a.x && b.y > a.y
-          && b.x - a.x < width * 0.85 && b.y - a.y < height * 0.65) {
-          const left = Math.max(x, a.x - 6), top = Math.max(y, a.y - 6);
-          const right = Math.min(x + width, b.x + 7), bottom = Math.min(y + height, b.y + 7);
-          const shown = await markup.highlight({ x: left, y: top, width: right - left, height: bottom - top }, sameWindow);
-          if (!currentThinkingTurn(id)) return;
-          const targetStillActive = sameWindow();
-          nextTurn(shown && targetStillActive
-            ? 'I highlighted the control for a few seconds.'
-            : targetStillActive
-              ? 'Could not show the highlight. Try again, or choose Mark screen.'
-              : 'Keep the target window active, then try highlighting again.');
-          return;
-        }
+      const bounds = physical && sameWindow() && highlightBounds(physical);
+      if (bounds) {
+        const shown = await markup.highlight(bounds, sameWindow);
+        if (!currentThinkingTurn(id)) return;
+        const targetStillActive = sameWindow();
+        nextTurn(shown && targetStillActive
+          ? (manualClick ? 'I pointed to the control. Click it yourself if you want to continue.' : 'I highlighted the control for a few seconds.')
+          : targetStillActive
+            ? 'Could not show the highlight. Try again, or choose Mark screen.'
+            : 'Keep the target window active, then try highlighting again.');
+        return;
       }
       nextTurn('I couldn’t find one visible control with that name. Try the label shown on screen, or choose Mark screen.');
     } catch {
@@ -417,6 +537,11 @@ export function createDesktopAssistant(deps: {
     const token = approval.issue(id, action);
     if ('diagnostic' in action) {
       update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(action.diagnostic), opening: isDesktopAssistantSettings(action.diagnostic) });
+    } else if ('ownedButton' in action) {
+      // Clicking Approve must not itself move focus away from the verified app.
+      clickPreview = true;
+      overlay?.setFocusable(false);
+      update({ id, phase: 'preview', token, title: 'Click Yap Yap Settings', command: 'Yap Yap · Settings button only', opening: true });
     } else {
       update({ id, phase: 'preview', token, title: 'Open this installed app', command: action.app.label, opening: true });
     }
@@ -429,6 +554,7 @@ export function createDesktopAssistant(deps: {
     sessionClock.verifyActivity();
     if (!accepted) { nextTurn('Not run.'); return; }
     if ('diagnostic' in action) void runDiagnostic(id, action.diagnostic);
+    else if ('ownedButton' in action) void activateOwnedClick(id, action.ownedButton);
     else void launchResolvedApp(id, action.app);
   }
 
@@ -530,6 +656,18 @@ export function createDesktopAssistant(deps: {
     const msg = value as AssistantOwnerUpdate;
     if (msg.id !== state.id) return;
     const id = state.id;
+    if (regionAnswerId === id && msg.phase !== 'region-answered') return;
+    if (msg.phase === 'region-paused' && state.phase === 'region-pausing') {
+      if (typeof msg.destination === 'string' && msg.destination.length > 0 && msg.destination.length <= 120) {
+        showRegion(id, msg.destination);
+      } else nextTurn('Choose a supported image-capable model in Providers to ask about a screen area.');
+      return;
+    }
+    if (msg.phase === 'region-answered' && regionAnswerId === id && state.phase === 'thinking'
+      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
+      nextTurn(msg.text);
+      return;
+    }
     if (msg.phase === 'level') {
       if (state.phase === 'listening' && overlay?.isVisible() && Number.isFinite(msg.level) && msg.level >= 0 && msg.level <= 1) {
         overlay.webContents.send('desktop-assistant:level', { id, level: msg.level });
@@ -572,6 +710,9 @@ export function createDesktopAssistant(deps: {
         case 'open-app': void openInstalledApp(id, request.name); break;
         case 'mark-screen': startDrawing(); break;
         case 'highlight': void highlight(id, request.label); break;
+        case 'point-to-click': void highlight(id, request.label, true); break;
+        case 'click-own-settings': void previewOwnedClick(id); break;
+        case 'click-unavailable': nextTurn('Name one ordinary control to point to. I can only click Yap Yap’s Settings button.'); break;
         case 'ask': askOwner(id); break;
       }
     } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {
@@ -584,11 +725,9 @@ export function createDesktopAssistant(deps: {
       if (name) void openInstalledApp(id, name, true);
       else nextTurn('Which installed app should I open?');
     } else if (msg.phase === 'highlight' && currentThinkingTurn(id) && working === 'answering') {
-      const label = desktopAssistantHighlightLabel(msg.label);
-      if (label) void highlight(id, label);
-      else nextTurn('Which visible control should I highlight?');
+      nextTurn('Say “highlight” followed by the control’s visible label.');
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
-      startDrawing();
+      nextTurn('Say “draw on my screen” or choose Mark screen.');
     } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'
       && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
       update({ phase: 'thinking', id, activity: 'answering', message: msg.text });
@@ -604,6 +743,7 @@ export function createDesktopAssistant(deps: {
   function install() {
     if (process.platform !== 'win32') return;
     markup.install();
+    regionCapture.install();
     ipcMain.on('desktop-assistant:owner-ready', event => {
       if (!isOwnFrame(event, deps.owner())) return;
       const sender = event.sender;
@@ -642,6 +782,7 @@ export function createDesktopAssistant(deps: {
       if (!isOwnFrame(event, overlay) || !state || id !== state.id) return;
       if (action === 'cancel' || action === 'stop') close();
       else if (action === 'accept-offer' && (state.phase === 'starting' || state.phase === 'listening')) acceptOffer(state.id, token);
+      else if (action === 'select-screen-region') beginRegion();
       else if (action === 'mark-screen' && (state.phase === 'starting' || state.phase === 'listening') && overlay?.isVisible()) startDrawing();
       else if (action === 'approve' || action === 'reject') actOnPreview(state.id, token, action === 'approve');
     });
@@ -657,7 +798,7 @@ export function createDesktopAssistant(deps: {
     });
     ipcMain.on('desktop-assistant:hit-regions', (event, value: unknown) => {
       if (!overlay || !isOwnFrame(event, overlay) || !Array.isArray(value)) return;
-      const rects = value.slice(0, 3).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
+      const rects = value.slice(0, 4).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
         && [rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite));
       hitRegions = hudWindowShape(rects, overlay.getContentBounds()).map(({ x, y, width, height }) => ({
         left: x, top: y, right: x + width, bottom: y + height,

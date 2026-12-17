@@ -15,6 +15,17 @@ export function desktopAssistantRequest(transcript: string) {
   const named = /^(?:please )?(?:highlight|point out) (?:the )?(.+ (?:button|link|checkbox|toggle|switch|field|tab))$/i.exec(screen)?.[1];
   const label = desktopAssistantHighlightLabel(visible ?? named);
   if (label) return { kind: 'highlight', label } as const;
+  const click = /^(?:(?:can|could|would) you )?(?:please )?(?:click|press|activate)\b(?: (.+?))?(?: for me| please)?$/i.exec(screen);
+  if (click) {
+    const target = click[1]?.replace(/^the /i, '').trim() ?? '';
+    if (/^(?:yap yap|yapyap)(?:['’]s)? settings(?: button)?$/i.test(target)) return { kind: 'click-own-settings' } as const;
+    const label = desktopAssistantHighlightLabel(target);
+    if (!label || !/^\p{L}[\p{L}\p{N} ._'’()+&-]*$/u.test(label)
+      || /^(?:at |it$|this$|that$)/i.test(label)
+      || /\b(?:password|security|reset|format|erase|delete|remove|send|submit|pay|purchase|buy|checkout|confirm|authorize|sign in|grant|allow|install|uninstall|execute|run)\b/i.test(label)
+      || /\b(?:then|and (?:click|press|activate|open|close))\b/i.test(label)) return { kind: 'click-unavailable' } as const;
+    return { kind: 'point-to-click', label } as const;
+  }
   const opening = normalizeDesktopAssistantOpenSpeech(intent);
   const settings = parseDesktopAssistantSettings(opening);
   if (settings) return { kind: 'settings', settings } as const;

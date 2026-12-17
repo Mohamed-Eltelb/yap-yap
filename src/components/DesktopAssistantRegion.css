@@ -1,0 +1,102 @@
+html.assistant-region-mode,
+html.assistant-region-mode body,
+html.assistant-region-mode #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+html.assistant-region-mode #splash { display: none; }
+.yy-region {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  color: #edf2fb;
+  font: 14px/1.42 "Segoe UI", system-ui, sans-serif;
+}
+.yy-region-scene {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  background: #10213b55;
+}
+.yy-region-selection {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid #b5caff;
+  background: #9bb9fc28;
+  box-shadow: inset 0 0 0 1px #14294b;
+}
+.yy-region-hint, .yy-region-preview {
+  border: 1px solid #555f72;
+  background: #232630;
+  box-shadow: 0 10px 36px #11172175;
+}
+.yy-region-hint {
+  position: absolute;
+  inset-block-start: 20px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 20px);
+  padding: 7px 8px 7px 13px;
+  border-radius: 12px;
+}
+.yy-region-preview {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(560px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  overflow: auto;
+  padding: 16px;
+  border-radius: 16px;
+}
+.yy-region-title, .yy-region-actions { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.yy-region-title > div { min-width: 0; }
+.yy-region-preview h1 { margin: 0 0 2px; font-size: 19px; font-weight: 650; }
+.yy-region-preview p { margin: 0; color: #c0c8d8; }
+.yy-region-preview figure {
+  display: grid;
+  place-items: center;
+  margin: 2px 0;
+  border: 1px solid #545e73;
+  border-radius: 8px;
+  background: #141922;
+  min-height: 52px;
+}
+.yy-region-preview img { display: block; max-width: 100%; max-height: min(43vh, 340px); object-fit: contain; }
+.yy-region-preview label { font-size: 13px; font-weight: 650; }
+.yy-region-preview textarea {
+  background: #181d27;
+  color: #edf2fb;
+  border: 1px solid #67758f;
+  border-radius: 8px;
+  padding: 8px;
+  resize: vertical;
+  user-select: text;
+}
+.yy-region button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 32px;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 7px;
+  background: #393f50;
+  color: #edf2fb;
+  cursor: pointer;
+}
+.yy-region button[type=submit] { color: #172236; background: #b4c8fb; }
+.yy-region button:disabled { opacity: .55; cursor: default; }
+.yy-region :is(button, textarea):focus-visible { outline: 2px solid #c5d4ff; outline-offset: 2px; }
+.yy-region-actions { justify-content: end; }

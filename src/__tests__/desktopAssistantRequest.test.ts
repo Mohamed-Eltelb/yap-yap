@@ -22,6 +22,16 @@ it('keeps direct app and diagnostic requests while sending questions to the assi
   expect(desktopAssistantRequest('Open ms-settings:network-wifi?name=custom').kind).toBe('ask');
 });
 
+it('only offers approved activation for the exact trusted Yap Yap Settings request', () => {
+  expect(desktopAssistantRequest('Can you please click Yap Yap’s Settings button?')).toEqual({ kind: 'click-own-settings' });
+  expect(desktopAssistantRequest('Click the Save button.')).toEqual({ kind: 'point-to-click', label: 'Save button' });
+  expect(desktopAssistantRequest('Click the Windows Settings Back button.')).toEqual({ kind: 'point-to-click', label: 'Windows Settings Back button' });
+  expect(desktopAssistantRequest('Click at 280, 100.')).toEqual({ kind: 'click-unavailable' });
+  expect(desktopAssistantRequest('Press Delete account.')).toEqual({ kind: 'click-unavailable' });
+  expect(desktopAssistantRequest('Click Save then click Buy.')).toEqual({ kind: 'click-unavailable' });
+  expect(desktopAssistantRequest('What happens if I click Settings?').kind).toBe('ask');
+});
+
 it('routes explicit screen and camera tasks without treating ordinary requests to summarize as screen commands', () => {
   expect(desktopAssistantRequest('Draw on my screen')).toEqual({ kind: 'mark-screen' });
   expect(desktopAssistantRequest('Highlight the Save button.')).toEqual({ kind: 'highlight', label: 'Save button' });

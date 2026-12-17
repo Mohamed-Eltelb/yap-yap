@@ -88,6 +88,7 @@ html.desktop-assistant-mode #splash { display: none; }
   color: var(--yy-assistant-muted);
   cursor: pointer;
 }
+.yy-assistant-select-region { inset-inline-start: auto; inset-inline-end: calc(100% + 8px); }
 .yy-assistant-mark-screen:hover {
   background: #2f2f2f;
   color: var(--yy-assistant-ink);

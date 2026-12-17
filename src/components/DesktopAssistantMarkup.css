@@ -100,6 +100,19 @@ html.assistant-markup-mode #splash { display: none; }
   box-shadow: 0 0 0 1px var(--yy-markup-marker-edge), inset 0 0 0 1px var(--yy-markup-marker-edge);
   animation: yy-markup-arrive 420ms cubic-bezier(.2, .7, .2, 1);
 }
+.yy-markup-pointer {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  display: grid;
+  place-items: center;
+  width: min(18px, 100%);
+  height: min(18px, 100%);
+  border-radius: 0 0 6px 0;
+  background: var(--yy-markup-marker);
+  color: #231b00;
+  pointer-events: none;
+}
 @keyframes yy-markup-arrive {
   from { opacity: 0; inset: -4px; }
   to { opacity: 1; inset: 2px; }
@@ -117,4 +130,5 @@ html.assistant-markup-mode #splash { display: none; }
   .yy-markup-box { fill: transparent; }
   .yy-markup-dot { fill: Highlight; }
   .yy-markup-focus { border-color: Highlight; box-shadow: none; }
+  .yy-markup-pointer { background: Highlight; color: HighlightText; }
 }

@@ -228,7 +228,11 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
     }
   }
 
-  if (mode === 'highlight') return <div ref={highlightRing} className="yy-markup-focus" aria-hidden="true" />;
+  if (mode === 'highlight') return (
+    <div ref={highlightRing} className="yy-markup-focus" aria-hidden="true">
+      <span className="yy-markup-pointer"><MousePointer2 size={12} /></span>
+    </div>
+  );
   if (mode !== 'draw') return null;
   return (
     <main className="yy-markup" data-tool={tool} data-pinned={pinned} data-moving={preview?.kind === 'move'}>

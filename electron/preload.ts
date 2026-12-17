@@ -3,7 +3,7 @@ import type { HudAction, ShortcutPhase } from './hudActions';
 import type { LiveSocketEvent } from './liveSocket';
 import type { ShortcutGroup, TransformShortcut } from './shortcutBindings';
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AssistantMarkupBridge, AssistantMicLevel, AssistantOwnerEvent, AssistantPanelState, DesktopAssistantBridge } from './desktopAssistantProtocol';
+import type { AssistantMarkupBridge, AssistantRegionBridge, AssistantMicLevel, AssistantOwnerEvent, AssistantPanelState, DesktopAssistantBridge } from './desktopAssistantProtocol';
 
 function subscribeAssistant<T>(channel: string, cb: (state: T) => void): () => void {
   const handler = (_event: Electron.IpcRendererEvent, state: T) => cb(state);
@@ -27,7 +27,16 @@ const desktopAssistant: DesktopAssistantBridge = {
 
 const isAssistantPanel = process.argv.includes('--yapyap-desktop-assistant-ui') || window.location.hash === '#/desktop-assistant';
 const isAssistantMarkup = process.argv.includes('--yapyap-assistant-markup');
-if (process.platform === 'win32' && isAssistantMarkup) {
+const isAssistantRegion = process.argv.includes('--yapyap-assistant-region');
+if (process.platform === 'win32' && isAssistantRegion) {
+  const bridge: AssistantRegionBridge = {
+    ready: () => ipcRenderer.invoke('assistant-region:ready'),
+    capture: rect => ipcRenderer.invoke('assistant-region:capture', rect),
+    send: (token, question) => ipcRenderer.invoke('assistant-region:send', token, question),
+    cancel: session => ipcRenderer.invoke('assistant-region:cancel', session),
+  };
+  contextBridge.exposeInMainWorld('yapRegion', bridge);
+} else if (process.platform === 'win32' && isAssistantMarkup) {
   const bridge: AssistantMarkupBridge = {
     ready: () => ipcRenderer.invoke('assistant-markup:ready'),
     highlightPresented: () => ipcRenderer.send('assistant-markup:highlight-presented'),

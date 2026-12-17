@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
-import type { AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
+import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { processTranscriptWithLlm, transcribeAudio } from '../services/providers/engine';
+import { askDesktopAssistantImage, desktopAssistantImageDestination, processTranscriptWithLlm, transcribeAudio } from '../services/providers/engine';
 import { startAudioRecording, type RecorderSession } from './audioRecorder';
 import { MicrophoneBusyError } from './microphoneLease';
 import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
@@ -42,6 +42,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
     if (!options.active || !bridge) return;
     let turn: Turn | undefined;
     let session: string | undefined;
+    let regionProvider: { id: string; provider: ProviderConfig } | undefined;
     let previous: { question: string; answer: string }[] = [];
     const clearTimers = (current: Turn) => {
       clearTimeout(current.idle);
@@ -226,15 +227,48 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
     }
 
+    async function answerRegion(event: Extract<AssistantOwnerEvent, { kind: 'ask-region' }>) {
+      const consent = regionProvider;
+      if (event.session !== session || !consent || consent.id !== event.id) return;
+      regionProvider = undefined;
+      const current: Turn = { id: event.id, abort: new AbortController(), phase: 'answering', voicedFrames: 0 };
+      turn = current;
+      const show = (text: string) => {
+        if (turn === current && !current.abort.signal.aborted) bridge?.ownerUpdate({ id: event.id, phase: 'region-answered', text });
+      };
+      try {
+        const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]);
+        const answer = await askDesktopAssistantImage(event.question, event.pngDataUrl, consent.provider, signal);
+        // Image replies are inert text. Do not parse or forward anything as a desktop action.
+        const text = boundDesktopAssistantAnswer(answer.replace(/\[\[YAP_[^\r\n]*?\]\]/gi, ''), desktopAssistantAnswerBudget(event.question), true);
+        show(text || 'The model did not return an answer about the screenshot.');
+      } catch {
+        show('Could not answer about the screenshot. Check the image-capable model in Providers and try again.');
+      } finally {
+        if (turn === current) turn = undefined;
+      }
+    }
+
     const stop = bridge.onOwnerEvent(event => {
       if (event.kind === 'start') {
+        regionProvider = undefined;
         if (session !== event.session) previous = [];
         session = event.session;
         void start(event.id, latest.current);
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
         previous = [];
+        regionProvider = undefined;
         cancel();
+      } else if (event.kind === 'pause-for-region' && event.session === session && turn?.id === event.id) {
+        // Unlike ordinary markup, never hide the mic HUD before capture really stops.
+        cancel();
+        const provider = latest.current.answerProvider;
+        const destination = desktopAssistantImageDestination(provider);
+        regionProvider = provider && destination ? { id: event.id, provider: { ...provider } } : undefined;
+        bridge.ownerUpdate({ id: event.id, phase: 'region-paused', destination });
+      } else if (event.kind === 'ask-region') {
+        void answerRegion(event);
       } else if (event.kind === 'pause' && turn?.id === event.id) {
         cancel();
       } else if (event.kind === 'discard-speech' && turn?.id === event.id && turn.phase === 'awaiting') {
