@@ -102,6 +102,16 @@ if (isWayland) {
   app.commandLine.appendSwitch('enable-features', [features, 'GlobalShortcutsPortal'].filter(Boolean).join(','));
 }
 
+if (process.platform === 'win32') {
+  // Draw without the graphics card on Windows. When a graphics driver updates or resets, a window
+  // created while it is swapped out can freeze the whole app, and its HUD and shortcuts with it.
+  // Yap Yap's windows are simple enough that software drawing costs little.
+  app.disableHardwareAcceleration();
+  // Chromium still runs a separate drawing process. Keep restarting it however often it crashes
+  // during driver churn, instead of giving up and closing the app.
+  app.commandLine.appendSwitch('disable-gpu-process-crash-limit');
+}
+
 const isDev = !app.isPackaged;
 const swayHud = isWayland && Boolean(process.env.SWAYSOCK);
 const iconsPath = path.join(__dirname, isDev ? '../public/icons' : '../dist/icons');
