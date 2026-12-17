@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
-import { MousePointer2, Move, Pencil, Square, Trash2, Undo2, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from 'react';
+import { GripVertical, MousePointer2, Move, Pencil, Square, Trash2, Undo2, X } from 'lucide-react';
 import type { AssistantMarkupBridge } from '../../electron/desktopAssistantProtocol';
 import './DesktopAssistantMarkup.css';
 
@@ -58,6 +58,10 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
   const [preview, setPreview] = useState<Gesture>();
   const toolbar = useRef<HTMLDivElement>(null);
   const active = useRef<{ pointer: number; gesture: Gesture } | undefined>(undefined);
+  // Toolbar position in window pixels; undefined keeps it centred at the top.
+  const [place, setPlace] = useState<Point>();
+  const [dragging, setDragging] = useState(false);
+  const grab = useRef<{ pointer: number; offset: Point } | undefined>(undefined);
 
   useEffect(() => {
     let live = true;
@@ -69,12 +73,66 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
     if (mode !== 'draw' || !api) return;
     const publish = () => {
       const bounds = toolbar.current?.getBoundingClientRect();
-      api.pin(pinned && bounds ? { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom } : null);
+      // While dragging, the whole window takes the mouse so the drag can't fall through to apps.
+      api.pin(pinned && !dragging && bounds ? { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom } : null);
     };
     publish();
     window.addEventListener('resize', publish);
     return () => window.removeEventListener('resize', publish);
-  }, [api, mode, pinned]);
+  }, [api, mode, pinned, dragging, place]);
+
+  /** Keep the whole toolbar inside the window. */
+  function clamp(next: Point): Point {
+    const bar = toolbar.current?.getBoundingClientRect();
+    const width = bar?.width ?? 0, height = bar?.height ?? 0;
+    return {
+      x: Math.round(Math.max(0, Math.min(window.innerWidth - width, next.x))),
+      y: Math.round(Math.max(0, Math.min(window.innerHeight - height, next.y))),
+    };
+  }
+
+  function currentPlace(): Point {
+    const bar = toolbar.current?.getBoundingClientRect();
+    return place ?? { x: bar?.left ?? 0, y: bar?.top ?? 0 };
+  }
+
+  function startGrab(event: PointerEvent<HTMLButtonElement>) {
+    if (event.button !== 0 || grab.current) return;
+    const from = currentPlace();
+    grab.current = { pointer: event.pointerId, offset: { x: event.clientX - from.x, y: event.clientY - from.y } };
+    setPlace(from);
+    setDragging(true);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* The drag still follows moves over the handle. */ }
+  }
+
+  function moveGrab(event: PointerEvent<HTMLButtonElement>) {
+    const held = grab.current;
+    if (!held || held.pointer !== event.pointerId) return;
+    setPlace(clamp({ x: event.clientX - held.offset.x, y: event.clientY - held.offset.y }));
+  }
+
+  function endGrab(event: PointerEvent<HTMLButtonElement>) {
+    if (grab.current?.pointer !== event.pointerId) return;
+    grab.current = undefined;
+    setDragging(false);
+  }
+
+  function nudge(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    const step = event.shiftKey ? 40 : 10;
+    const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const from = currentPlace();
+    setPlace(clamp({ x: from.x + delta[0], y: from.y + delta[1] }));
+  }
+
+  // Keep a moved toolbar on screen when the window changes size.
+  useEffect(() => {
+    if (!place) return;
+    const keep = () => setPlace(current => current && clamp(current));
+    window.addEventListener('resize', keep);
+    return () => window.removeEventListener('resize', keep);
+  }, [place]);
 
   function undo() {
     setBoard(current => {
@@ -164,7 +222,15 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
         ))}
         {preview?.kind === 'draw' && <Shape mark={preview.mark} />}
       </svg>
-      <div className="yy-markup-toolbar" role="group" aria-label="Screen markup" ref={toolbar}>
+      <div className="yy-markup-toolbar" role="group" aria-label="Screen markup" ref={toolbar}
+        data-placed={Boolean(place)} data-dragging={dragging}
+        style={place ? { left: place.x, top: place.y } : undefined}>
+        <button type="button" className="yy-markup-grip" title="Move toolbar (arrow keys, double-click to reset)"
+          aria-label="Move toolbar" onPointerDown={startGrab} onPointerMove={moveGrab}
+          onPointerUp={endGrab} onPointerCancel={endGrab} onLostPointerCapture={endGrab}
+          onKeyDown={nudge} onDoubleClick={() => setPlace(undefined)}>
+          <GripVertical size={16} aria-hidden="true" />
+        </button>
         {tools.map(({ id, label, Icon }) => (
           <button key={id} type="button" title={label} aria-label={label} aria-pressed={tool === id && !pinned}
             onClick={() => { setTool(id); setPinned(false); }}><Icon size={16} aria-hidden="true" /></button>

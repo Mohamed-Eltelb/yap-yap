@@ -82,6 +82,11 @@ html.assistant-markup-mode #splash { display: none; }
   background: var(--yy-markup-pressed);
   color: var(--yy-markup-pressed-ink);
 }
+.yy-markup-toolbar[data-placed=true] { transform: none; }
+.yy-markup-toolbar[data-dragging=true] { box-shadow: inset 0 0 0 1px #ffffff1f, 0 10px 28px #00000066; }
+.yy-markup-toolbar .yy-markup-grip { width: 20px; color: #8a8a8a; cursor: grab; touch-action: none; }
+.yy-markup-toolbar .yy-markup-grip:hover:enabled { background: transparent; color: var(--yy-markup-muted); }
+.yy-markup-toolbar[data-dragging=true] .yy-markup-grip { cursor: grabbing; color: var(--yy-markup-ink); }
 .yy-markup-toolbar button:focus-visible { outline: 2px solid var(--yy-markup-pressed); outline-offset: 2px; }
 .yy-markup-toolbar button:disabled { opacity: .35; cursor: default; }
 .yy-markup-divider { width: 1px; height: 18px; margin: 0 4px; background: #ffffff1f; }
