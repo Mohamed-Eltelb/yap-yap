@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
-import { MousePointer2, Move, Pencil, SquareDashed, Trash2, Undo2, X } from 'lucide-react';
+import { MousePointer2, Move, Pencil, Square, Trash2, Undo2, X } from 'lucide-react';
 import type { AssistantMarkupBridge } from '../../electron/desktopAssistantProtocol';
 import './DesktopAssistantMarkup.css';
 
@@ -11,9 +11,11 @@ type Point = { x: number; y: number };
 type Tool = 'pen' | 'box' | 'move';
 type Mark = { kind: 'pen' | 'box'; points: Point[]; offset: Point };
 type Gesture = { kind: 'draw'; mark: Mark } | { kind: 'move'; index: number; from: Point; to: Point };
+// Smaller boxes are almost always an accidental click with the box tool.
+const MIN_BOX = 4;
 const tools = [
   { id: 'pen', label: 'Draw', Icon: Pencil },
-  { id: 'box', label: 'Highlight area', Icon: SquareDashed },
+  { id: 'box', label: 'Highlight area', Icon: Square },
   { id: 'move', label: 'Move mark', Icon: Move },
 ] as const;
 
@@ -21,16 +23,29 @@ function shift(mark: Mark, from: Point, to: Point): Mark {
   return { ...mark, offset: { x: mark.offset.x + to.x - from.x, y: mark.offset.y + to.y - from.y } };
 }
 
+function isBox(mark: Mark) {
+  const start = mark.points[0], end = mark.points[mark.points.length - 1];
+  return mark.points.length > 1 && Math.abs(end.x - start.x) >= MIN_BOX && Math.abs(end.y - start.y) >= MIN_BOX;
+}
+
 function Shape({ mark, index }: { mark: Mark; index?: number }) {
   const start = mark.points[0], end = mark.points[mark.points.length - 1];
+  const line = mark.points.map(point => point.x + ',' + point.y).join(' ');
   return (
     <g data-mark={index} transform={'translate(' + mark.offset.x + ', ' + mark.offset.y + ')'}>
       {mark.kind === 'box'
         ? <rect x={Math.min(start.x, end.x)} y={Math.min(start.y, end.y)}
           width={Math.abs(start.x - end.x)} height={Math.abs(start.y - end.y)} rx={4} className="yy-markup-box" />
         : mark.points.length === 1
-          ? <circle cx={start.x} cy={start.y} r={2.5} className="yy-markup-dot" />
-          : <polyline points={mark.points.map(point => point.x + ',' + point.y).join(' ')} className="yy-markup-stroke" />}
+          ? <>
+            <circle cx={start.x} cy={start.y} r={10} className="yy-markup-hit" />
+            <circle cx={start.x} cy={start.y} r={2.5} className="yy-markup-dot" />
+          </>
+          : <>
+            {/* A wide invisible stroke makes thin lines easy to grab with Move. */}
+            <polyline points={line} className="yy-markup-hit" />
+            <polyline points={line} className="yy-markup-stroke" />
+          </>}
     </g>
   );
 }
@@ -131,7 +146,7 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
     if (gesture.kind === 'move') {
       if (gesture.from.x === gesture.to.x && gesture.from.y === gesture.to.y) return;
       commit(marks => marks.map((mark, index) => index === gesture.index ? shift(mark, gesture.from, gesture.to) : mark));
-    } else if (gesture.mark.kind === 'pen' || gesture.mark.points.length > 1) {
+    } else if (gesture.mark.kind === 'pen' || isBox(gesture.mark)) {
       commit(marks => [...marks.slice(-79), gesture.mark]);
     }
   }
@@ -139,7 +154,7 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
   if (mode === 'highlight') return <div className="yy-markup-focus" aria-hidden="true" />;
   if (mode !== 'draw') return null;
   return (
-    <main className="yy-markup" data-tool={tool} data-pinned={pinned}>
+    <main className="yy-markup" data-tool={tool} data-pinned={pinned} data-moving={preview?.kind === 'move'}>
       <svg className="yy-markup-canvas" aria-hidden="true" onPointerDown={begin} onPointerMove={track}
         onPointerUp={event => finish(event, true)} onPointerCancel={event => finish(event, false)}
         onLostPointerCapture={event => finish(event, false)}>

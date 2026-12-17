@@ -30,7 +30,12 @@ html.assistant-markup-mode #splash { display: none; }
 }
 .yy-markup[data-pinned=true] { background: transparent; box-shadow: none; }
 .yy-markup-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
-.yy-markup[data-tool=move] .yy-markup-canvas { cursor: move; }
+/* Move only acts on marks, so only marks show the grab cursor. */
+.yy-markup[data-tool=move] .yy-markup-canvas { cursor: default; }
+.yy-markup[data-tool=move] [data-mark] { cursor: grab; }
+.yy-markup[data-moving=true] .yy-markup-canvas,
+.yy-markup[data-moving=true] [data-mark] { cursor: grabbing; }
+.yy-markup-hit { fill: transparent; stroke: transparent; stroke-width: 18px; stroke-linecap: round; stroke-linejoin: round; }
 .yy-markup[data-pinned=true] .yy-markup-canvas { pointer-events: none; }
 
 .yy-markup-stroke,
