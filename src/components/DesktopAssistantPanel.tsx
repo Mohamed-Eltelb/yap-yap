@@ -216,7 +216,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           disabled={!state.id}
           onClick={() => control('stop')}
         >
-          <Orb {...activityOrbs[visualState]} size={52} className="yy-assistant-sphere" />
+          <Orb {...activityOrbs[visualState]} size={56} className="yy-assistant-sphere" />
           <span className="yy-assistant-dismiss" aria-hidden="true"><X size={21} /></span>
         </button>
       </div>

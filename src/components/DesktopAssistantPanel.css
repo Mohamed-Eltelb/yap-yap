@@ -191,10 +191,18 @@ html.desktop-assistant-mode #splash { display: none; }
 .yy-assistant-sphere,
 .yy-assistant-dismiss {
   grid-area: 1 / 1;
-  filter: drop-shadow(0 0.65px 0 #151515a6);
   pointer-events: none;
 }
-.yy-assistant-dismiss { visibility: hidden; }
+.yy-assistant-sphere circle {
+  fill: #7a7a7a;
+  stroke: #f0f0f0;
+  stroke-width: 1.15px;
+  paint-order: stroke;
+}
+.yy-assistant-dismiss {
+  filter: drop-shadow(0 0.65px 0 #151515a6);
+  visibility: hidden;
+}
 .yy-assistant[data-phase="listening"] .yy-assistant-sphere {
   transform: scale(calc(1 + 0.22 * var(--yy-assistant-level, 0)));
   transition: transform 120ms ease-out;
@@ -225,7 +233,7 @@ html.desktop-assistant-mode #splash { display: none; }
 @media (forced-colors: active) {
   .yy-assistant-card { outline: 1px solid CanvasText; }
   .yy-assistant-dock::before { background: Canvas; backdrop-filter: none; mask-image: none; }
-  .yy-assistant-sphere,
+  .yy-assistant-sphere circle { fill: currentColor; stroke: none; }
   .yy-assistant-dismiss { filter: none; }
   .yy-assistant-command-button,
   .yy-assistant-copy { border-color: ButtonText; }

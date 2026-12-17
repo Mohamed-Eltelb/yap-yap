@@ -203,7 +203,7 @@ const DOTS: OrbRender = {
         el.setAttribute("cx", x.toFixed(2));
         el.setAttribute("cy", y.toFixed(2));
         el.setAttribute("r", Math.max(0.45, r).toFixed(2));
-        el.setAttribute("fill-opacity", o);
+        el.setAttribute("opacity", o);
       },
     };
   },
