@@ -14,8 +14,13 @@
 
 /** How long the HUD sits idle before its window is replaced anyway. */
 export const HUD_IDLE_REFRESH_MS = 15 * 60_000;
-/** Waits for a burst of display, power or GPU events to settle before replacing the window once. */
+/**
+ * Waits for a burst of display or GPU events to settle before replacing the window once. Long,
+ * since a driver update resets the displays several times over tens of seconds.
+ */
 export const HUD_EVENT_REFRESH_DELAY_MS = 10_000;
+/** The wait after events that do not come from the graphics stack (resume, unlock, a retry). */
+export const HUD_QUICK_REFRESH_DELAY_MS = 2000;
 /** How long the GPU process must have been running before a window is created. */
 export const HUD_GPU_SETTLE_MS = 10_000;
 /** How often a replacement that is waiting for the GPU checks again. */
@@ -42,12 +47,17 @@ export class HudRefresher {
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private pending: string | undefined;
   private gpuWaitStart: number | undefined;
+  private eventDue: number | undefined;
 
   constructor(private readonly options: Options) {}
 
-  /** Something happened that can break the window's surface. */
-  request(reason: string): void {
-    this.schedule(reason, HUD_EVENT_REFRESH_DELAY_MS);
+  /**
+   * Something happened that can break the window's surface. A quick request never shortens the
+   * wait of a display or GPU event that is already pending.
+   */
+  request(reason: string, delay = HUD_EVENT_REFRESH_DELAY_MS): void {
+    const due = Math.max(Date.now() + delay, this.eventDue ?? 0);
+    this.schedule(reason, due - Date.now());
   }
 
   /** The HUD emptied: replace the window now if that was waiting, and start the idle wait. */
@@ -70,8 +80,10 @@ export class HudRefresher {
 
   private schedule(reason: string, delay: number): void {
     clearTimeout(this.eventTimer);
+    this.eventDue = Date.now() + delay;
     this.eventTimer = setTimeout(() => {
       this.eventTimer = undefined;
+      this.eventDue = undefined;
       this.fire(reason);
     }, delay);
   }

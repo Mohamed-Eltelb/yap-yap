@@ -44,7 +44,7 @@ import {
   isAskAnswerHud,
   type HudHitRect,
 } from './hudBounds';
-import { gpuProcessSettled, HudRefresher } from './hudRefresh';
+import { gpuProcessSettled, HUD_QUICK_REFRESH_DELAY_MS, HudRefresher } from './hudRefresh';
 import { pasteIntoWindowsField, prepareWindowsPaste } from './windowsPaste';
 import { copyPlanFor, copySelection, isExcel, type CopiedSelection } from './selectionCopy';
 import { webUrl } from './webUrl';
@@ -414,7 +414,7 @@ function swapInHudReplacement(): void {
   if (!hudIsIdle()) {
     hudLog().info(`HUD window ${next.id} dropped: the HUD is showing`);
     next.destroy();
-    hudRefresher.request('retry');
+    hudRefresher.request('retry', HUD_QUICK_REFRESH_DELAY_MS);
     return;
   }
   const previous = hudWindow;
@@ -1208,6 +1208,19 @@ app.on('second-instance', (_event, argv) => {
 });
 
 app.whenReady().then(() => {
+  // Restarts the app, hidden in the tray, if the main thread freezes (as it did once when a
+  // graphics driver update reset the displays). Started first, so a restart that lands while the
+  // driver is still settling is watched while it creates its windows. Dev runs stop at
+  // breakpoints, so they skip it.
+  if (app.isPackaged && process.platform === 'win32') {
+    stopHangWatchdog = startHangWatchdog({
+      exe: process.execPath,
+      args: [LOGIN_HIDDEN_FLAG],
+      logDir: app.getPath('logs'),
+      stateFile: path.join(app.getPath('userData'), 'hang-restarts.json'),
+      onError: error => hudLog().warn(`Hang watchdog failed: ${String(error)}`),
+    });
+  }
   if (isDev) app.dock?.setIcon(appIconPath);
   warmDictationContext();
   createTray();
@@ -1219,17 +1232,6 @@ app.whenReady().then(() => {
   createMainWindow({ startHidden });
   createHudWindow();
   if (app.isPackaged) void updates.check(true);
-  // Restarts the app, hidden in the tray, if the main thread freezes (as it did once when a
-  // graphics driver update reset the displays). Dev runs stop at breakpoints, so they skip it.
-  if (app.isPackaged && process.platform === 'win32') {
-    stopHangWatchdog = startHangWatchdog({
-      exe: process.execPath,
-      args: [LOGIN_HIDDEN_FLAG],
-      logDir: app.getPath('logs'),
-      stateFile: path.join(app.getPath('userData'), 'hang-restarts.json'),
-      onError: error => hudLog().warn(`Hang watchdog failed: ${String(error)}`),
-    });
-  }
 
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
   ipcMain.on('window:maximize', () => {
@@ -1487,17 +1489,17 @@ app.whenReady().then(() => {
   });
 
   // Events that can leave the HUD window drawing nothing on screen (see hudRefresh.ts).
-  const refreshHudOn = (reason: string) => () => {
+  const refreshHudOn = (reason: string, delay?: number) => () => {
     hudLog().info(`HUD: ${reason}`);
-    hudRefresher.request(reason);
+    hudRefresher.request(reason, delay);
   };
   powerMonitor.on('resume', () => {
     resetModifierShortcuts();
-    refreshHudOn('resume')();
+    refreshHudOn('resume', HUD_QUICK_REFRESH_DELAY_MS)();
   });
   powerMonitor.on('unlock-screen', () => {
     resetModifierShortcuts();
-    refreshHudOn('unlock-screen')();
+    refreshHudOn('unlock-screen', HUD_QUICK_REFRESH_DELAY_MS)();
   });
   screen.on('display-added', refreshHudOn('display-added'));
   screen.on('display-removed', refreshHudOn('display-removed'));

@@ -6,6 +6,7 @@ import {
   HUD_GPU_RECHECK_MS,
   HUD_GPU_SETTLE_MS,
   HUD_IDLE_REFRESH_MS,
+  HUD_QUICK_REFRESH_DELAY_MS,
   HudRefresher,
 } from '../../electron/hudRefresh';
 
@@ -134,4 +135,19 @@ it('counts the GPU as settled only once its process has run for a while', () => 
   expect(gpuProcessSettled([{ type: 'Browser', creationTime: 0 }], now)).toBe(false);
   expect(gpuProcessSettled([{ type: 'GPU', creationTime: now - HUD_GPU_SETTLE_MS + 1 }], now)).toBe(false);
   expect(gpuProcessSettled([{ type: 'GPU', creationTime: now - HUD_GPU_SETTLE_MS }], now)).toBe(true);
+});
+it('replaces the window soon after an unlock, which does not come from the graphics stack', () => {
+  refresher.request('unlock-screen', HUD_QUICK_REFRESH_DELAY_MS);
+  vi.advanceTimersByTime(HUD_QUICK_REFRESH_DELAY_MS);
+  expect(refresh).toHaveBeenCalledWith('unlock-screen', false);
+});
+
+it('does not let a quick request cut short the wait after a display change', () => {
+  refresher.request('display-added');
+  vi.advanceTimersByTime(1000);
+  refresher.request('unlock-screen', HUD_QUICK_REFRESH_DELAY_MS);
+  vi.advanceTimersByTime(HUD_EVENT_REFRESH_DELAY_MS - 1001);
+  expect(refresh).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(refresh).toHaveBeenCalledTimes(1);
 });
