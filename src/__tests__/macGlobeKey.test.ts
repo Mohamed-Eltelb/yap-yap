@@ -37,11 +37,33 @@ describe('Globe key take-over on macOS', () => {
     expect(mac.state.setting).toBe(1);
   });
 
+  it('saves a setting the user changed after a crashed run', () => {
+    const mac = fakeMac(1, 2);
+    takeOverGlobeKey(mac.deps);
+    expect(mac.state).toEqual({ setting: 0, backup: 1 });
+  });
+
   it('leaves a user who already chose Do Nothing alone', () => {
     const mac = fakeMac(0);
     expect(takeOverGlobeKey(mac.deps)).toBe(true);
     restoreGlobeKey(mac.deps);
     expect(mac.state).toEqual({ setting: 0, backup: undefined });
+  });
+
+  it('keeps a setting the user chose while Yap Yap was running', () => {
+    const mac = fakeMac(2);
+    takeOverGlobeKey(mac.deps);
+    mac.state.setting = 1;  // changed in System Settings
+    restoreGlobeKey(mac.deps);
+    expect(mac.state).toEqual({ setting: 1, backup: undefined });
+  });
+
+  it('keeps the backup when the helper cannot read the setting', () => {
+    const mac = fakeMac(2);
+    takeOverGlobeKey(mac.deps);
+    mac.deps.get = () => undefined;
+    restoreGlobeKey(mac.deps);
+    expect(mac.state.backup).toBe(2);
   });
 
   it('does nothing without the helper', () => {

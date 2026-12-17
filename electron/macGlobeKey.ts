@@ -18,19 +18,23 @@ export interface GlobeKeyDeps {
 
 /** Sets the Globe key to Do Nothing, first saving the user's setting unless it is already saved. */
 export function takeOverGlobeKey(deps: GlobeKeyDeps): boolean {
-  // A backup left by a crashed run holds the user's setting; the live one is then our own.
-  if (deps.readBackup() === undefined) {
-    const original = deps.get();
-    if (original === undefined) return false;
-    if (original === DO_NOTHING) return true;
-    deps.writeBackup(original);
-  }
+  const current = deps.get();
+  if (current === undefined) return false;
+  // A backup left by a crashed run holds the user's setting while the live one is still our
+  // Do Nothing. A live setting other than Do Nothing is the user's newest choice.
+  if (current !== DO_NOTHING) deps.writeBackup(current);
+  else if (deps.readBackup() === undefined) return true;
   return deps.set(DO_NOTHING);
 }
 
-/** Puts back the setting saved by takeOverGlobeKey; nothing when there is none. */
+/**
+ * Puts back the setting saved by takeOverGlobeKey; nothing when there is none. A setting the
+ * user changed since (it is no longer Do Nothing) is theirs, so it stays and the saved one goes.
+ */
 export function restoreGlobeKey(deps: GlobeKeyDeps): void {
   const original = deps.readBackup();
   if (original === undefined) return;
-  if (deps.set(original)) deps.clearBackup();
+  const current = deps.get();
+  if (current === undefined) return;
+  if (current !== DO_NOTHING || deps.set(original)) deps.clearBackup();
 }
