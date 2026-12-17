@@ -4,6 +4,7 @@ import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, s
 import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
+import { matchInstalledPrograms, plainProgramName, readInstalledPrograms } from './desktopAssistantAppVersions';
 import { appLabelKey, spokenAppMatches, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS, DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS } from './desktopAssistantApproval';
 import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './desktopAssistantSessionClock';
@@ -584,6 +585,7 @@ export function createDesktopAssistant(deps: {
       return;
     }
     if (request.kind === 'installed') { await answerInstalled(id, request.name); return; }
+    if (request.kind === 'version') { await answerVersion(id, request.name); return; }
     const query = request.kind === 'find' ? request.name : '';
     try {
       const [classic, registered] = await Promise.all([
@@ -626,6 +628,23 @@ export function createDesktopAssistant(deps: {
       else nextTurn(`I don’t see “${name}” among your installed apps. If it’s a tool without a Start menu entry, I can’t tell.`);
     } catch {
       if (current()) nextTurn('Couldn’t check the local app list.');
+    }
+  }
+
+  /** "What version of Typeless do I have?" from Windows' list of installed programs, the one Settings → Apps shows. */
+  async function answerVersion(id: string, name: string) {
+    const current = () => currentThinkingTurn(id);
+    try {
+      const programs = await readInstalledPrograms(AbortSignal.timeout(12_000));
+      if (!current()) return;
+      sendToOwner({ kind: 'discard-speech', id });
+      const found = matchInstalledPrograms(programs, name);
+      if (found.length === 1) nextTurn(`${plainProgramName(found[0])} ${found[0].version} is installed.`);
+      else if (found.length > 1) {
+        nextTurn(`Installed: ${found.slice(0, 4).map(program => `${program.name.includes(program.version) ? program.name : `${program.name} ${program.version}`}`).join('; ')}.`);
+      } else nextTurn(`I couldn’t find “${name}” in Windows’ list of installed programs, so I can’t tell its version.`);
+    } catch {
+      if (current()) nextTurn('Couldn’t read the list of installed programs.');
     }
   }
 

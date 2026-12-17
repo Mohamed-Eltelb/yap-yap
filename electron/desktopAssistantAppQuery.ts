@@ -1,7 +1,8 @@
 export type DesktopAssistantAppQuery =
   | { kind: 'list' | 'more' }
   | { kind: 'find'; name: string; explicit: boolean }
-  | { kind: 'installed'; name: string };
+  | { kind: 'installed'; name: string }
+  | { kind: 'version'; name: string };
 
 /** Only local app inventory requests, not shell commands or web searches. */
 export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssistantAppQuery | null {
@@ -10,6 +11,15 @@ export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssist
   if (/^(?:please )?(?:list|show(?: me)?)(?: my| the| all)? (?:installed )?(?:apps|applications|programs)$/.test(request)
       || /^what (?:apps|applications|programs) (?:are installed|do i have installed)$/.test(request)) return { kind: 'list' };
   if (/^(?:show(?: me)?|list) more (?:apps|applications|programs)$/.test(request)) return { kind: 'more' };
+  // "What version of Typeless do I have?": answered from Windows' list of installed programs.
+  const pc = '(?: on (?:my|this) (?:pc|computer|laptop))?';
+  const versionOf = [
+    new RegExp(`^(?:what|which) version of (?:the )?(.+?)(?: app| application| program)?(?: (?:is installed|do i have(?: installed)?|am i (?:on|running|using)|is this|is it))?${pc}$`),
+    new RegExp(`^(?:what(?:'s|’s| is) |(?:can you )?(?:please )?(?:check|tell me|show me|find) )(?:the |my )?version of (?:the )?(.+?)(?: app| application| program)?(?: (?:that )?(?:is installed|installed|i have))?${pc}$`),
+    new RegExp(`^(?:what(?:'s|’s| is) |(?:can you )?(?:please )?(?:check|tell me|show me|find) )(?:the |my )?(.+?)(?:'s|’s)?(?: app| application| program)? version${pc}$`),
+  ].map(pattern => pattern.exec(request)?.[1]).find(Boolean);
+  if (versionOf && /^[\p{L}\p{N}][\p{L}\p{N} '+&.()_-]{0,60}$/u.test(versionOf) && versionOf.split(' ').length <= 5
+    && !/^(?:the|a|my|it|this|that|windows|this app|my pc|my computer)$/.test(versionOf)) return { kind: 'version', name: versionOf };
   // "Is Typeless installed?", "Do I have Wispr Flow?": answered from the local app list, not a command.
   const asked = /^(?:(?:can you )?(?:please )?check (?:if|whether) (?:the )?(.+?) (?:app |application |program )?(?:is|are) |(?:is|are) (?:the )?(.+?) (?:app |application |program )?)(?:installed|on (?:my|this) (?:pc|computer|laptop))(?: on (?:my|this) (?:pc|computer|laptop))?$/.exec(request)?.slice(1, 3).find(Boolean)
     ?? /^(?:do i have|have i got|did i install)(?: the)? (.+?)(?: app| application| program)?(?: installed)?(?: on (?:my|this) (?:pc|computer|laptop))?$/.exec(request)?.[1];
