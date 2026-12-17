@@ -1,7 +1,7 @@
 const asksForDetail = /\b(?:in detail|more detail|more background|go deeper|elaborate|step[- ]by[- ]step|walk me through|long(?:er)? answer|comprehensive|thorough(?:ly)?|in depth)\b|(?:بالتفصيل|تفاصيل أكتر|تفاصيل أكثر|خطوة بخطوة|شرح مفصل)/iu;
 
 export function desktopAssistantAnswerBudget(transcript: string): { words: number; characters: number } {
-  return asksForDetail.test(transcript) ? { words: 100, characters: 680 } : { words: 30, characters: 220 };
+  return asksForDetail.test(transcript) ? { words: 200, characters: 1_500 } : { words: 65, characters: 560 };
 }
 
 /** Do not show a model simply echoing the original speech before its answer. */
@@ -28,7 +28,8 @@ export function boundDesktopAssistantAnswer(text: string, budget: ReturnType<typ
   if (!clean) return '';
   const words = clean.match(/\S+/gu) ?? [];
   if (words.length <= budget.words && clean.length <= budget.characters) return clean;
-  const withinChars = Array.from(clean).slice(0, budget.characters - (final ? 1 : 0)).join('');
+  let withinChars = clean.slice(0, budget.characters - (final ? 1 : 0));
+  if (/[\uD800-\uDBFF]$/.test(withinChars)) withinChars = withinChars.slice(0, -1);
   const withinWords = Array.from(withinChars.matchAll(/\S+/gu));
   const excess = withinWords[budget.words]?.index;
   let bounded = excess === undefined ? withinChars : withinChars.slice(0, excess);

@@ -1,3 +1,5 @@
+import type { DesktopAssistantDiagnostic } from './desktopAssistantActions';
+
 export const DESKTOP_ASSISTANT_SHORTCUTS = ['off', 'Control+Shift+F10', 'Control+Shift+F11'] as const;
 export type DesktopAssistantShortcut = (typeof DESKTOP_ASSISTANT_SHORTCUTS)[number];
 
@@ -7,7 +9,7 @@ export function isDesktopAssistantShortcut(value: unknown): value is DesktopAssi
 
 export type AssistantPanelState =
   | { phase: 'starting' | 'listening'; id: string; message?: string }
-  | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering'; targetLabel?: string; message?: string }
+  | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering' | 'running'; targetLabel?: string; message?: string }
   | { phase: 'error' | 'ended'; id: string; message: string }
   | { phase: 'preview'; id: string; token: string; title: string; command: string };
 
@@ -17,6 +19,7 @@ export type AssistantOwnerEvent =
 export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
   | { phase: 'answered' | 'answer-preview'; id: string; text: string }
+  | { phase: 'propose-action'; id: string; action: DesktopAssistantDiagnostic }
   | { phase: 'level'; id: string; level: number }
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }

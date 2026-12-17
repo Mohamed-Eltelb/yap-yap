@@ -1,6 +1,6 @@
 export type DesktopAssistantAppQuery =
   | { kind: 'list' | 'more' }
-  | { kind: 'find'; name: string };
+  | { kind: 'find'; name: string; explicit: boolean };
 
 /** Only local app inventory requests, not shell commands or web searches. */
 export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssistantAppQuery | null {
@@ -9,9 +9,12 @@ export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssist
   if (/^(?:please )?(?:list|show(?: me)?)(?: my| the| all)? (?:installed )?(?:apps|applications|programs)$/.test(request)
       || /^what (?:apps|applications|programs) (?:are installed|do i have installed)$/.test(request)) return { kind: 'list' };
   if (/^(?:show(?: me)?|list) more (?:apps|applications|programs)$/.test(request)) return { kind: 'more' };
-  const name = /^(?:please )?find(?: me)?(?: the)? (.+?)(?: app| application| program)?$/.exec(request)?.[1];
+  const match = /^(?:please )?find(?: me)?(?: the)? (.+?)( app| application| program)?$/.exec(request);
+  const name = match?.[1];
+  const explicit = Boolean(match?.[2]);
   return name && /^[\p{L}\p{N}][\p{L}\p{N} '+&.()_-]{0,76}$/u.test(name)
-    && !/\b(?:and open|then)\b/.test(name) ? { kind: 'find', name } : null;
+    && (explicit || !name.includes(' ')) && !/\b(?:and open|then)\b/.test(name)
+    ? { kind: 'find', name, explicit } : null;
 }
 
 export function appLabelKey(label: string): string {

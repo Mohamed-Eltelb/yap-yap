@@ -3,7 +3,7 @@ import type { AssistantPanelAction, AssistantPanelState } from '../../electron/d
 import './DesktopAssistantPanel.css';
 
 type SubscribeLevel = (listener: (level: number) => void) => () => void;
-type Activity = 'starting' | 'listening' | 'thinking' | 'answering' | 'searching' | 'opening' | 'preview' | 'error' | 'ended';
+type Activity = 'starting' | 'listening' | 'thinking' | 'answering' | 'searching' | 'opening' | 'running' | 'preview' | 'error' | 'ended';
 
 const activityLabels: Record<Activity, string> = {
   starting: 'Getting ready',
@@ -12,6 +12,7 @@ const activityLabels: Record<Activity, string> = {
   answering: 'Answering',
   searching: 'Searching the web',
   opening: 'Opening',
+  running: 'Running command',
   preview: 'Review command',
   error: "Couldn't complete that",
   ended: 'Listening stopped',

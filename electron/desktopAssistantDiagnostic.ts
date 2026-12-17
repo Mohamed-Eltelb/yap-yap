@@ -1,15 +1,21 @@
 import * as os from 'node:os';
+import { execFile } from 'node:child_process';
 import { statfs } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { isDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantActions';
 
-export type DesktopAssistantDiagnostic = 'windows-version' | 'system-drive-space';
-type DiagnosticPreview = { title: string; command: string };
+export { describeDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantActions';
 type DiagnosticResult = { ok: boolean; message: string };
 type StillApproved = () => boolean;
 
-const previews: Record<DesktopAssistantDiagnostic, DiagnosticPreview> = {
-  'windows-version': { title: 'Read the Windows version and build', command: 'system.windows-version' },
-  'system-drive-space': { title: 'Read free space on the Windows system drive', command: 'system.system-drive-space' },
+const systemCommands = {
+  'current-user': { file: 'whoami.exe', args: [] },
+  'power-plan': { file: 'powercfg.exe', args: ['/getactivescheme'] },
 };
+type SystemCommand = keyof typeof systemCommands;
+const settingsPages = { 'display-settings': 'ms-settings:display', 'sound-settings': 'ms-settings:sound' } as const;
+type SettingsPage = typeof settingsPages[keyof typeof settingsPages];
 const versionPhrases = new Set([
   'windows version',
   'check windows version',
@@ -27,24 +33,22 @@ const diskPhrases = new Set([
   'how much free space is on the system drive',
   'how much free space do i have',
   'how much disk space do i have',
+  'check drive space',
 ]);
-
-function isDiagnostic(id: unknown): id is DesktopAssistantDiagnostic {
-  return id === 'windows-version' || id === 'system-drive-space';
-}
 
 export function parseDesktopAssistantDiagnostic(transcript: string): DesktopAssistantDiagnostic | null {
   if (transcript.length > 100 || /[\r\n]/.test(transcript)) return null;
   const normalized = transcript.normalize('NFKC').trim().toLowerCase().replace(/[ \t]+/g, ' ');
-  if (!/^[a-z ]+[.?!]?$/.test(normalized)) return null;
   const phrase = normalized.replace(/[.?!]$/, '').replace(/^please /, '').replace(/ please$/, '');
   if (versionPhrases.has(phrase)) return 'windows-version';
   if (diskPhrases.has(phrase)) return 'system-drive-space';
+  if (/^(?:run|execute) whoami(?:\.exe)?$/.test(phrase)) return 'current-user';
+  if (/^(?:run|execute) powercfg(?:\.exe)? \/getactivescheme$/.test(phrase)) return 'power-plan';
+  if (/^(?:check|show(?: me)?) (?:my )?(?:memory|ram)(?: usage)?$/.test(phrase)) return 'memory';
+  if (/^(?:check|show(?: me)?) (?:system |windows )?uptime$/.test(phrase)) return 'uptime';
+  if (/^(?:open|show(?: me)?) (?:the )?(?:windows )?display settings$/.test(phrase)) return 'display-settings';
+  if (/^(?:open|show(?: me)?) (?:the )?(?:windows )?sound settings$/.test(phrase)) return 'sound-settings';
   return null;
-}
-
-export function describeDesktopAssistantDiagnostic(id: DesktopAssistantDiagnostic): DiagnosticPreview {
-  return { ...previews[id] };
 }
 
 export type DesktopAssistantDiagnosticDeps = {
@@ -52,6 +56,10 @@ export type DesktopAssistantDiagnosticDeps = {
   readWindowsRelease(): string;
   fixedSystemDrive(stillApproved: StillApproved): Promise<string | null>;
   availableBytes(root: string): Promise<bigint>;
+  readMemory(): { free: number; total: number };
+  readUptime(): number;
+  runCommand(command: SystemCommand, signal: AbortSignal): Promise<string>;
+  openSettings(page: SettingsPage): Promise<void>;
 };
 
 async function fixedSystemDrive(stillApproved: StillApproved): Promise<string | null> {
@@ -75,15 +83,47 @@ async function fixedSystemDrive(stillApproved: StillApproved): Promise<string | 
   }
 }
 
-const defaultDeps: DesktopAssistantDiagnosticDeps = {
+async function runSystemCommand(id: SystemCommand, signal: AbortSignal): Promise<string> {
+  const koffi = await import('koffi');
+  signal.throwIfAborted();
+  const kernel = koffi.load('kernel32.dll');
+  try {
+    const getSystemDirectory = kernel.func('__stdcall', 'GetSystemDirectoryW', 'uint', ['void *', 'uint']);
+    const getDriveType = kernel.func('__stdcall', 'GetDriveTypeW', 'uint', ['str16']);
+    const capacity = 260;
+    const buffer = Buffer.alloc(capacity * 2);
+    const length: number = getSystemDirectory(buffer, capacity);
+    if (!length || length >= capacity) throw new Error('Cannot find Windows system directory');
+    const directory = buffer.toString('utf16le', 0, length * 2);
+    const root = /^[a-z]:\\/i.exec(directory)?.[0];
+    if (!root || getDriveType(root) !== 3) throw new Error('Windows system directory is not on a fixed drive');
+    const { file, args } = systemCommands[id];
+    const { stdout } = await promisify(execFile)(path.win32.join(directory, file), args, {
+      cwd: directory, shell: false, windowsHide: true, timeout: 5_000, maxBuffer: 8192, signal, encoding: 'buffer',
+    });
+    if (!stdout.length) return '';
+    // Windows console utilities can emit text in the local OEM code page.
+    const decode = kernel.func('__stdcall', 'MultiByteToWideChar', 'int', ['uint', 'ulong', 'void *', 'int', 'void *', 'int']);
+    const decoded = Buffer.alloc(stdout.length * 2);
+    const units: number = decode(1 /* CP_OEMCP */, 0, stdout, stdout.length, decoded, stdout.length);
+    return units > 0 ? decoded.toString('utf16le', 0, units * 2) : stdout.toString('utf8');
+  } finally {
+    kernel.unload();
+  }
+}
+
+const defaultDeps = {
   platform: process.platform,
   readWindowsRelease: os.release,
   fixedSystemDrive,
-  async availableBytes(root) {
+  async availableBytes(root: string) {
     const { bsize, bavail } = await statfs(root, { bigint: true });
     if (bsize <= 0n || bavail < 0n) throw new Error('Invalid Windows filesystem statistics');
     return bsize * bavail;
   },
+  readMemory: () => ({ free: os.freemem(), total: os.totalmem() }),
+  readUptime: os.uptime,
+  runCommand: runSystemCommand,
 };
 
 function formatGiB(bytes: bigint): string {
@@ -95,11 +135,14 @@ function formatGiB(bytes: bigint): string {
 export async function runDesktopAssistantDiagnostic(
   id: DesktopAssistantDiagnostic,
   stillApproved: StillApproved,
-  deps: DesktopAssistantDiagnosticDeps = defaultDeps,
+  overrides: Partial<DesktopAssistantDiagnosticDeps> = {},
+  signal = new AbortController().signal,
 ): Promise<DiagnosticResult> {
+  const deps = { ...defaultDeps, ...overrides };
   const expired = { ok: false, message: 'Command approval expired.' };
-  if (!isDiagnostic(id)) return { ok: false, message: 'That command is not supported.' };
-  if (!stillApproved()) return expired;
+  const current = () => !signal.aborted && stillApproved();
+  if (!isDesktopAssistantDiagnostic(id)) return { ok: false, message: 'That command is not supported.' };
+  if (!current()) return expired;
   if (deps.platform !== 'win32') return { ok: false, message: 'This command is only available on Windows.' };
   try {
     if (id === 'windows-version') {
@@ -108,15 +151,40 @@ export async function runDesktopAssistantDiagnostic(
       if (!parsed) return { ok: false, message: 'Could not read the Windows version.' };
       return { ok: true, message: 'Windows build ' + parsed[2] + ' (kernel ' + parsed[1] + ').' };
     }
-    const root = await deps.fixedSystemDrive(stillApproved);
-    if (!stillApproved()) return expired;
+    if (id === 'memory') {
+      const { free, total } = deps.readMemory();
+      return { ok: true, message: formatGiB(BigInt(free)) + ' GiB available of ' + formatGiB(BigInt(total)) + ' GiB of memory.' };
+    }
+    if (id === 'uptime') {
+      const minutes = Math.floor(deps.readUptime() / 60);
+      const days = Math.floor(minutes / 1440);
+      const hours = Math.floor(minutes / 60) % 24;
+      const time = [days && days + 'd', hours && hours + 'h', minutes % 60 + 'm'].filter(Boolean).join(' ');
+      return { ok: true, message: 'Windows has been running for ' + time + '.' };
+    }
+    if (id === 'current-user' || id === 'power-plan') {
+      const output = (await deps.runCommand(id, signal)).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
+      if (!current()) return expired;
+      return output ? { ok: true, message: output } : { ok: false, message: 'Windows returned no output.' };
+    }
+    if (id === 'display-settings' || id === 'sound-settings') {
+      if (!deps.openSettings) return { ok: false, message: 'Windows settings are unavailable.' };
+      await deps.openSettings(settingsPages[id]);
+      if (!current()) return expired;
+      return { ok: true, message: 'Asked Windows to open ' + (id === 'display-settings' ? 'display' : 'sound') + ' settings.' };
+    }
+    const root = await deps.fixedSystemDrive(current);
+    if (!current()) return expired;
     if (!root || !/^[A-Z]:\\$/.test(root)) return { ok: false, message: 'Could not identify the local Windows system drive.' };
     const bytes = await deps.availableBytes(root);
-    if (!stillApproved()) return expired;
+    if (!current()) return expired;
     if (bytes < 0n) throw new Error('Invalid free-space result');
     return { ok: true, message: formatGiB(bytes) + ' GiB available on the Windows system drive (' + root.slice(0, 2) + ').' };
   } catch {
-    if (!stillApproved()) return expired;
-    return { ok: false, message: id === 'windows-version' ? 'Could not read the Windows version.' : 'Could not read free space on the Windows system drive.' };
+    if (!current()) return expired;
+    const message = id === 'windows-version' ? 'Could not read the Windows version.'
+      : id === 'system-drive-space' ? 'Could not read free space on the Windows system drive.'
+        : 'Windows couldn’t complete that command.';
+    return { ok: false, message };
   }
 }

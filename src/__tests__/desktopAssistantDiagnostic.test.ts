@@ -67,6 +67,26 @@ describe('desktop assistant diagnostics', () => {
     expect(deps.availableBytes).toHaveBeenCalledExactlyOnceWith('C:\\');
   });
 
+  it('dispatches only a known command or settings ID after approval', async () => {
+    const deps = {
+      ...mockDeps(),
+      runCommand: vi.fn<DesktopAssistantDiagnosticDeps['runCommand']>(async () => '  Active plan  '),
+      openSettings: vi.fn<DesktopAssistantDiagnosticDeps['openSettings']>(async () => {}),
+    };
+    const signal = new AbortController().signal;
+    expect(parseDesktopAssistantDiagnostic('Run powercfg.exe /getactivescheme.')).toBe('power-plan');
+    expect(parseDesktopAssistantDiagnostic('run powercfg /getactivescheme & whoami')).toBeNull();
+    expect(parseDesktopAssistantDiagnostic('run whoami.exe /all')).toBeNull();
+    await runDesktopAssistantDiagnostic('power-plan', () => false, deps, signal);
+    expect(deps.runCommand).not.toHaveBeenCalled();
+    await expect(runDesktopAssistantDiagnostic('power-plan', () => true, deps, signal)).resolves.toEqual({
+      ok: true, message: 'Active plan',
+    });
+    expect(deps.runCommand).toHaveBeenCalledExactlyOnceWith('power-plan', signal);
+    await runDesktopAssistantDiagnostic('display-settings', () => true, deps, signal);
+    expect(deps.openSettings).toHaveBeenCalledExactlyOnceWith('ms-settings:display');
+  });
+
   it.each([null, '\\\\server\\docs\\', 'C:\\private\\', 'C:', '..\\'])('refuses a missing or non-root filesystem target %j', async (root) => {
     const deps = mockDeps();
     deps.fixedSystemDrive.mockResolvedValue(root);

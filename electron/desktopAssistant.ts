@@ -8,6 +8,7 @@ import { appLabelKey, parseDesktopAssistantAppQuery, rankDesktopAssistantApp, so
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS } from './desktopAssistantApproval';
 import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './desktopAssistantSessionClock';
 import { parseDesktopAssistantDiagnostic, describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
+import { isDesktopAssistantDiagnostic } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName } from './desktopAssistantAppCatalog';
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
 
@@ -38,6 +39,7 @@ export function createDesktopAssistant(deps: {
   const approval = desktopAssistantApproval<DesktopAssistantDiagnostic>();
   let started = false;
   let timer: NodeJS.Timeout | undefined;
+  let commandAbort: AbortController | undefined;
   let rearming = false;
   let lastResult: string | undefined;
   const sessionClock = createDesktopAssistantSessionClock(endSession);
@@ -47,22 +49,26 @@ export function createDesktopAssistant(deps: {
     if (owner && !owner.isDestroyed()) owner.webContents.send('desktop-assistant:owner-event', event);
   }
 
-  function timerFor(ms: number) {
+  function timerFor(ms: number, expire = close) {
     clearTimeout(timer);
-    timer = setTimeout(close, ms);
+    timer = setTimeout(expire, ms);
   }
 
   function update(next: AssistantPanelState) {
+    const phaseChanged = state?.id !== next.id || state.phase !== next.phase;
     state = next;
     if (overlay && !overlay.isDestroyed()) {
       overlay.webContents.send('desktop-assistant:panel-state', state);
       if (next.phase !== 'listening') overlay.webContents.send('desktop-assistant:level', 0);
     }
+    if (!phaseChanged) return;
     if (next.phase === 'starting') timerFor(38_000);
     else if (next.phase === 'listening') clearTimeout(timer);
     else if (next.phase === 'thinking') timerFor(45_000);
     else if (next.phase === 'error' || next.phase === 'ended') timerFor(12_000);
-    else if (next.phase === 'preview') timerFor(DESKTOP_ASSISTANT_APPROVAL_MS);
+    else if (next.phase === 'preview') timerFor(DESKTOP_ASSISTANT_APPROVAL_MS, () => {
+      nextTurn('Command review expired. Ask again to run it.');
+    });
   }
 
   function stopCapture() {
@@ -71,6 +77,8 @@ export function createDesktopAssistant(deps: {
     session = undefined;
     appPages = undefined;
     approval.clear();
+    commandAbort?.abort();
+    commandAbort = undefined;
     started = false;
     rearming = false;
     working = undefined;
@@ -129,7 +137,7 @@ export function createDesktopAssistant(deps: {
   function start(): boolean {
     if (process.platform !== 'win32') return false;
     if (state) {
-      const restart = state.phase === 'ended';
+      const restart = state.phase === 'ended' || state.phase === 'error';
       close();
       if (!restart) return true;
     }
@@ -178,6 +186,7 @@ export function createDesktopAssistant(deps: {
 
   function configure(value: unknown): boolean {
     if (!isDesktopAssistantShortcut(value)) return false;
+    if (value === shortcut && registeredShortcut) return true;
     if (registeredShortcut) globalShortcut.unregister(registeredShortcut);
     shortcut = value;
     return registerShortcut();
@@ -199,7 +208,7 @@ export function createDesktopAssistant(deps: {
       canLaunch: () => current() && deps.canStart(),
     }).catch(() => ({ ok: false as const, error: 'launch-failed' as const }));
     if (!current()) return;
-    if (result.ok) nextTurn(`Opened ${targetLabel}.`);
+    if (result.ok) nextTurn('Asked Windows to open ' + targetLabel + '.');
     else nextTurn(result.error === 'not-found'
       ? `${desktopAssistantTargetLabel(selected)} was not found in a supported location.`
       : 'Windows could not open that target.');
@@ -220,6 +229,11 @@ export function createDesktopAssistant(deps: {
     return state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
   }
 
+  function askOwner(id: string) {
+    working = 'answering';
+    sendToOwner({ kind: 'ask', id });
+  }
+
   function nextAppPage() {
     if (!appPages || appPages.index >= appPages.labels.length) {
       nextTurn('No more results. Say “list installed apps” to start again.');
@@ -235,7 +249,11 @@ export function createDesktopAssistant(deps: {
     if (!currentThinkingTurn(id) || working) return;
     working = 'inventory';
     const current = () => currentThinkingTurn(id);
-    if (request.kind === 'more') { nextAppPage(); return; }
+    if (request.kind === 'more') {
+      sendToOwner({ kind: 'discard-speech', id });
+      nextAppPage();
+      return;
+    }
     const query = request.kind === 'find' ? request.name : '';
     try {
       const [classic, registered] = await Promise.all([
@@ -244,6 +262,8 @@ export function createDesktopAssistant(deps: {
       ]);
       if (!current()) return;
       const labels = sortedDesktopAssistantAppLabels([...classic.labels, ...registered.map(app => app.label)], query);
+      if (!labels.length && request.kind === 'find' && !request.explicit) { askOwner(id); return; }
+      sendToOwner({ kind: 'discard-speech', id });
       if (!labels.length) { nextTurn('Couldn’t find any eligible apps for that request.'); return; }
       if (request.kind === 'find') {
         nextTurn(`Found: ${labels.slice(0, 5).join(', ')}. Say “Open” and the exact name.`);
@@ -252,12 +272,15 @@ export function createDesktopAssistant(deps: {
         nextAppPage();
       }
     } catch {
-      if (current()) nextTurn('Couldn’t check the local app list.');
+      if (!current()) return;
+      if (request.kind === 'find' && !request.explicit) askOwner(id);
+      else nextTurn('Couldn’t check the local app list.');
     }
   }
 
   function showDiagnosticPreview(id: string, diagnostic: DesktopAssistantDiagnostic) {
-    if (!currentThinkingTurn(id) || working) return;
+    if (!currentThinkingTurn(id) || (working && working !== 'answering')) return;
+    working = undefined;
     const token = approval.issue(id, diagnostic);
     update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(diagnostic) });
   }
@@ -269,13 +292,19 @@ export function createDesktopAssistant(deps: {
     sessionClock.verifyActivity();
     if (!accepted) { nextTurn('Not run.'); return; }
     working = 'diagnostic';
-    update({ id, phase: 'thinking' });
+    const abort = new AbortController();
+    commandAbort = abort;
+    update({ id, phase: 'thinking', activity: 'running', targetLabel: describeDesktopAssistantDiagnostic(diagnostic).title });
     const current = () => working === 'diagnostic' && currentThinkingTurn(id);
     try {
-      const result = await runDesktopAssistantDiagnostic(diagnostic, current);
-      if (current()) nextTurn(result.message.slice(0, 650));
+      const result = await runDesktopAssistantDiagnostic(diagnostic, current, {
+        openSettings: page => shell.openExternal(page),
+      }, abort.signal);
+      if (current()) nextTurn(result.message.slice(0, 1_500));
     } catch {
-      if (current()) nextTurn('Windows couldn’t run that check.');
+      if (current()) nextTurn('Windows couldn’t run that command.');
+    } finally {
+      if (commandAbort === abort) commandAbort = undefined;
     }
   }
 
@@ -336,7 +365,7 @@ export function createDesktopAssistant(deps: {
     } else if (msg.phase === 'listening' && state.phase === 'starting') {
       update({ phase: 'listening', id, message: state.message });
     } else if (msg.phase === 'thinking' && state.phase === 'listening') {
-      update({ phase: 'thinking', id });
+      update({ phase: 'thinking', id, message: lastResult });
     } else if (msg.phase === 'error' && !working && (state.phase === 'starting' || state.phase === 'listening' || state.phase === 'thinking')
       && Object.hasOwn(errors, msg.code)) {
       stopCapture();
@@ -353,26 +382,25 @@ export function createDesktopAssistant(deps: {
       const intent = normalizeDesktopAssistantIntent(msg.text);
       const opening = normalizeDesktopAssistantOpenSpeech(intent);
       const isOpen = /^open(?:\s|[.!?,]|$)/i.test(opening);
-      const isRun = /^(?:run|execute)(?:\s|$)/i.test(intent);
       const diagnostic = parseDesktopAssistantDiagnostic(intent);
       const query = parseDesktopAssistantAppQuery(intent);
       const command = parseDesktopAssistantCommand(opening);
       const name = !command && parseDesktopAssistantAppName(opening);
-      if (diagnostic || query || command || name || isOpen || isRun) sendToOwner({ kind: 'discard-speech', id });
+      if (diagnostic || command || name || isOpen) sendToOwner({ kind: 'discard-speech', id });
       if (diagnostic) showDiagnosticPreview(id, diagnostic);
       else if (query) void findInstalledApps(id, query);
       else if (command) void openCommand(id, command);
       else if (name) void openInstalledApp(id, name);
       else if (isOpen) {
         nextTurn('Say “open” followed by one app name.');
-      } else if (isRun) {
-        nextTurn('Only built-in Windows checks are supported. Try “check Windows version” or “check drive space”.');
       } else {
-        working = 'answering';
-        sendToOwner({ kind: 'ask', id });
+        askOwner(id);
       }
     } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {
-      update({ phase: 'thinking', id, activity: 'searching' });
+      update({ phase: 'thinking', id, activity: 'searching', message: lastResult });
+    } else if (msg.phase === 'propose-action' && state.phase === 'thinking' && working === 'answering'
+      && isDesktopAssistantDiagnostic(msg.action)) {
+      showDiagnosticPreview(id, msg.action);
     } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'
       && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
       update({ phase: 'thinking', id, activity: 'answering', message: msg.text });

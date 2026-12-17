@@ -1,8 +1,16 @@
 # Yap Yap Desktop Assistant — Windows-first implementation plan
 
-**Status:** Windows preview implemented in this worktree; screen capture and further actions remain proposals. The installed app is unchanged.
+**Status:** The Windows preview supports spoken follow-ups, app and folder launching, and reviewed local commands. Screen capture remains a separate proposal.
 **Starting point:** `feat/desktop-assistant` from local `main` at `9e9bdd434b82d4da38c9bccbea392fb21d6f36be`.
-**Goal:** Press a shortcut, speak to a small floating gem, and get a useful answer or one explicit desktop action without leaving the app in front.
+**Goal:** Press a shortcut, speak to the floating orb, and get a useful answer or one explicit desktop action without leaving the app in front.
+
+## Preview improvements
+
+1. Route exact local requests directly and let the configured AI recognize supported Windows actions from everyday speech. Keep ordinary questions and follow-ups on the answer path.
+2. Show a review for Windows version, drive space, memory, uptime, the current account, the active power plan, and Display or Sound settings. Test cancellation, stale reviews, and command output on Windows.
+3. Give responses a scrollable card above the orb. Keep the microphone status visible and show the dismiss icon when the orb is hovered or focused.
+
+Try “How long has Windows been running?”, “Run whoami”, “Run powercfg /getactivescheme”, or “Open sound settings.” The review names the exact operation. A model can suggest a built-in action by ID. The app keeps the arguments and local output in the main process and panel.
 
 ## V1: the experience
 

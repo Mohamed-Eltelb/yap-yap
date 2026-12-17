@@ -166,3 +166,27 @@ it('hands questions to Ask Anything only after main requests it, aborting when t
   await act(async () => resolve({ answer: 'Old result must not display' }));
   expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'answered' }));
 });
+
+it.each([
+  { answer: '[[YAP_ACTION:memory]]', expected: 'propose-action' },
+  { answer: '[[YAP_ACTION:memory]]', searchedWeb: true, expected: 'answered' },
+  { answer: '[[YAP_ACTION:memory]]\n[[YAP_ACTION:uptime]]', expected: 'answered' },
+  { answer: '[[YAP_ACTION:run-shell]]', expected: 'answered' },
+])('only sends an exact allowlisted model reply for local review: %j', async ({ expected, ...reply }) => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.transcribe.mockResolvedValueOnce('How much RAM is left on this laptop?');
+  mocks.answer.mockImplementationOnce((_q, _mode, _provider, options) => {
+    for (const text of ['[', '[[YAP_ACTION:', reply.answer]) options.onAnswerPreview(text);
+    return Promise.resolve(reply);
+  });
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'ram', session: 's' }));
+  const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
+  frame(true); frame(true); frame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  await act(async () => emit({ kind: 'ask', id: 'ram' }));
+  expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'answer-preview' }));
+  expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
+    id: 'ram', phase: expected, ...(expected === 'propose-action' ? { action: 'memory' } : {}),
+  }));
+});

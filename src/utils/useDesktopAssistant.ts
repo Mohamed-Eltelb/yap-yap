@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
+import { desktopAssistantActionProposal, isDesktopAssistantActionOutput } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { processTranscriptWithLlm, transcribeAudio } from '../services/providers/engine';
@@ -41,7 +42,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
     if (!options.active || !bridge) return;
     let turn: Turn | undefined;
     let session: string | undefined;
-    let previous: { question: string; answer: string } | undefined;
+    let previous: { question: string; answer: string }[] = [];
     const clearTimers = (current: Turn) => {
       clearTimeout(current.idle);
       clearTimeout(current.max);
@@ -166,7 +167,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
           desktopAssistant: { previous, answerWords: budget.words },
           signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
           onAnswerPreview: text => {
-            if (turn !== current || current.abort.signal.aborted) return;
+            if (turn !== current || current.abort.signal.aborted || isDesktopAssistantActionOutput(text)) return;
             const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(text, transcript, false), budget, false);
             if (!preview || preview === lastPreview) return;
             lastPreview = preview;
@@ -177,8 +178,18 @@ export function useDesktopAssistant(options: AssistantOptions) {
           },
         });
         if (turn !== current || current.abort.signal.aborted) return;
-        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(result.answer || result.finalText, transcript, true), budget, true);
-        if (text) previous = { question: transcript.slice(0, 500), answer: text };
+        const output = result.answer || result.finalText;
+        const action = desktopAssistantActionProposal(output);
+        if (action && !result.searchedWeb) {
+          bridge?.ownerUpdate({ id: current.id, phase: 'propose-action', action });
+          return;
+        }
+        if (output && isDesktopAssistantActionOutput(output)) {
+          show('Couldn’t identify a supported command. Try “check memory” or “open sound settings”.');
+          return;
+        }
+        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(output, transcript, true), budget, true);
+        if (text) previous = [...previous.slice(-2), { question: transcript.slice(0, 500), answer: text }];
         show(text || 'The AI did not return an answer. Try again.');
       } catch {
         show('Could not get an answer. Check the AI provider or try again.');
@@ -187,12 +198,12 @@ export function useDesktopAssistant(options: AssistantOptions) {
 
     const stop = bridge.onOwnerEvent(event => {
       if (event.kind === 'start') {
-        if (session !== event.session) previous = undefined;
+        if (session !== event.session) previous = [];
         session = event.session;
         void start(event.id, latest.current);
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
-        previous = undefined;
+        previous = [];
         cancel();
       } else if (event.kind === 'discard-speech' && turn?.id === event.id && turn.phase === 'awaiting') {
         turn.transcript = undefined;
