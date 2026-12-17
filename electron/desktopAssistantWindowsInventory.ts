@@ -53,21 +53,26 @@ export function isRegisteredDesktopAssistantStoreFamily(family: string): boolean
   return process.platform === 'win32' && storePackageCheck()(family);
 }
 
-const fixedScript = '$ErrorActionPreference="Stop"; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Import-Module (Join-Path $PSHOME "Modules\\StartLayout\\StartLayout.psd1"); ConvertTo-Json -Compress -InputObject @(StartLayout\\Get-StartApps | Select-Object -First 2049 Name,AppID)';
-export async function readRegisteredDesktopAssistantApps(isCurrent: () => boolean): Promise<RegisteredDesktopAssistantApp[]> {
-  if (process.platform !== 'win32' || !isCurrent()) return [];
-  let systemDirectory: string;
+export function desktopAssistantPowerShell(): string | undefined {
+  if (process.platform !== 'win32') return undefined;
   try {
     const ffi = require('koffi') as Koffi;
     const getSystemDirectory = ffi.load('kernel32.dll').func('__stdcall', 'GetSystemDirectoryW', 'uint32', ['void *', 'uint32']);
     const capacity = 512;
     const buffer = Buffer.alloc(capacity * 2);
     const length: number = getSystemDirectory(buffer, capacity);
-    if (!length || length >= capacity) return [];
-    systemDirectory = buffer.toString('utf16le', 0, length * 2);
-    if (!/^[a-z]:\\[^:*?"<>|\r\n]+$/i.test(systemDirectory) || path.normalize(systemDirectory) !== systemDirectory) return [];
-  } catch { return []; }
-  const exe = path.join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    if (!length || length >= capacity) return undefined;
+    const systemDirectory = buffer.toString('utf16le', 0, length * 2);
+    if (!/^[a-z]:\\[^:*?"<>|\r\n]+$/i.test(systemDirectory) || path.normalize(systemDirectory) !== systemDirectory) return undefined;
+    return path.join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  } catch { return undefined; }
+}
+
+const fixedScript = '$ErrorActionPreference="Stop"; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Import-Module (Join-Path $PSHOME "Modules\\StartLayout\\StartLayout.psd1"); ConvertTo-Json -Compress -InputObject @(StartLayout\\Get-StartApps | Select-Object -First 2049 Name,AppID)';
+export async function readRegisteredDesktopAssistantApps(isCurrent: () => boolean): Promise<RegisteredDesktopAssistantApp[]> {
+  if (!isCurrent()) return [];
+  const exe = desktopAssistantPowerShell();
+  if (!exe) return [];
   const script = Buffer.from(fixedScript, 'utf16le').toString('base64');
   const abort = new AbortController();
   const timer = setInterval(() => { if (!isCurrent()) abort.abort(); }, 75);

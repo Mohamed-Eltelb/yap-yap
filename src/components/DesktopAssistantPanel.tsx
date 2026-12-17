@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Copy, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Pencil, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
@@ -58,25 +58,28 @@ function LiveAnswer({ text }: { text: string }) {
 }
 
 type Props = {
-  state: AssistantPanelState;
+  state: Exclude<AssistantPanelState, { phase: 'marking' }>;
   control(action: AssistantPanelAction, token?: string): void;
   subscribeLevel?: DesktopAssistantBridge['onLevel'];
   copyResponse?(): Promise<boolean>;
   setHitRegions?(rects: HudHitRect[]): void;
+  enableMarkup?: boolean;
 };
 
-export function DesktopAssistantPanelView({ state, control, subscribeLevel, copyResponse, setHitRegions }: Props) {
+export function DesktopAssistantPanelView({ state, control, subscribeLevel, copyResponse, setHitRegions, enableMarkup }: Props) {
   const visualState = state.phase === 'thinking' ? state.activity ?? 'thinking' : state.phase;
   const title = state.phase === 'thinking' && state.activity === 'opening' && state.targetLabel
     ? `Opening ${state.targetLabel}…`
     : activityLabels[visualState];
   const microphone = state.phase === 'listening' ? 'Microphone on.' : 'Microphone off.';
   const answer = 'message' in state ? state.message : undefined;
+  const offer = 'offer' in state ? state.offer : undefined;
   const streaming = state.phase === 'thinking' && state.activity === 'answering' && !!answer;
   const stopped = state.phase === 'error' || state.phase === 'ended';
   const canCopy = Boolean(answer && copyResponse && !streaming && !stopped);
   const commandId = useId();
   const orb = useRef<HTMLButtonElement>(null);
+  const markup = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   const followAnswer = useRef(true);
@@ -93,7 +96,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
 
   useLayoutEffect(() => {
     if (!setHitRegions || !orb.current) return;
-    const regions = card.current ? [orb.current, card.current] : [orb.current];
+    const regions = [orb.current, card.current, markup.current].filter(region => region !== null);
     const report = () => setHitRegions(regions.map(region => {
       const { left, top, right, bottom } = region.getBoundingClientRect();
       return { left, top, right, bottom };
@@ -106,7 +109,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       observer.disconnect();
       window.removeEventListener('resize', report);
     };
-  }, [hasCard, state.phase, setHitRegions]);
+  }, [hasCard, state.phase, setHitRegions, enableMarkup]);
 
   useLayoutEffect(() => {
     const area = detail.current;
@@ -201,12 +204,25 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
               )}
             </div>
           )}
+          {offer && (
+            <div className="yy-assistant-offer">
+              <button type="button" onClick={() => control('accept-offer', offer.token)}>
+                <ArrowUpRight size={15} aria-hidden="true" /> {offer.title}
+              </button>
+            </div>
+          )}
           <span className="yy-assistant-sr-only" aria-live="polite">
             {feedback ? feedback.copied ? 'Response copied.' : 'Couldn’t copy the response.' : undefined}
           </span>
         </section>
       )}
       <div className="yy-assistant-dock">
+        {enableMarkup && (
+          <button ref={markup} type="button" className="yy-assistant-mark-screen" aria-label="Mark screen" title="Mark screen"
+            onClick={() => control('mark-screen')}>
+            <Pencil size={16} aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           className="yy-assistant-orb"
@@ -252,11 +268,13 @@ export function DesktopAssistantPanel() {
     return () => window.removeEventListener('keydown', key);
   }, [state, api]);
   if (!state) return <DesktopAssistantPanelView state={{ phase: 'starting', id: '' }} control={() => {}} />;
+  if (state.phase === 'marking') return null;
   return (
     <DesktopAssistantPanelView
       state={state}
       subscribeLevel={api?.onLevel}
       setHitRegions={api?.setHitRegions}
+      enableMarkup={Boolean(api) && (state.phase === 'starting' || state.phase === 'listening')}
       control={(action, token) => api?.control(state.id, action, token)}
       copyResponse={api ? () => api.copyResponse(state.id) : undefined}
     />

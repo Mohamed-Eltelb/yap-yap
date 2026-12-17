@@ -8,6 +8,7 @@ const settings = {
   'update-settings': { label: 'Windows Update', command: 'ms-settings:windowsupdate', aliases: ['windows update', 'windows updates', 'windows update settings'] },
   'default-apps': { label: 'default app settings', command: 'ms-settings:defaultapps', aliases: ['default apps', 'default app settings', 'default browser settings'] },
   'microphone-settings': { label: 'microphone permissions', command: 'ms-settings:privacy-microphone', aliases: ['microphone permissions', 'microphone privacy settings'] },
+  'camera-settings': { label: 'camera permissions', command: 'ms-settings:privacy-webcam', aliases: ['camera privacy', 'camera privacy settings', 'camera permissions', 'webcam permissions', 'privacy camera', 'privacy and security camera'] },
 } as const;
 
 export type DesktopAssistantSettings = keyof typeof settings;
@@ -38,6 +39,8 @@ const diagnostics = {
   'uptime': { title: 'Read time since Windows started', command: 'system.uptime' },
   'current-user': { title: 'Show the signed-in Windows account', command: 'whoami.exe' },
   'power-plan': { title: 'Show the active Windows power plan', command: 'powercfg.exe /getactivescheme' },
+  'mute-output': { title: 'Mute the Windows sound output', command: 'audio.mute-output' },
+  'unmute-output': { title: 'Unmute the Windows sound output', command: 'audio.unmute-output' },
 } as const;
 
 export type DesktopAssistantDiagnostic = keyof typeof diagnostics | DesktopAssistantSettings;
@@ -53,6 +56,9 @@ export function describeDesktopAssistantDiagnostic(id: DesktopAssistantDiagnosti
 }
 
 const marker = '[[YAP_ACTION:';
+const offerMarker = '[[YAP_OFFER:';
+const highlightMarker = '[[YAP_HIGHLIGHT:';
+export const desktopAssistantDrawMarker = '[[YAP_SCREEN:draw]]';
 export const desktopAssistantActionInstructions = [
   ...(Object.keys(diagnostics) as (keyof typeof diagnostics)[]), ...settingsIds,
 ].map(id => describeDesktopAssistantDiagnostic(id).title + ': ' + marker + id + ']]').join('\n');
@@ -65,7 +71,27 @@ export function desktopAssistantActionProposal(text: string): DesktopAssistantDi
 
 export function isDesktopAssistantActionOutput(text: string): boolean {
   const start = text.trimStart().toUpperCase();
-  return [marker, '[[YAP_OPEN_APP:'].some(prefix => prefix.startsWith(start) || start.startsWith(prefix));
+  return [marker, offerMarker, highlightMarker, '[[YAP_SCREEN:', '[[YAP_OPEN_APP:']
+    .some(prefix => prefix.startsWith(start) || start.startsWith(prefix));
+}
+
+export function desktopAssistantHighlightLabel(text: unknown): string | undefined {
+  if (typeof text !== 'string' || text.length > 100 || /[\p{Cc}\p{Cf}[\]]/u.test(text)) return undefined;
+  const label = text.trim();
+  return /[\p{L}\p{N}]/u.test(label) ? label : undefined;
+}
+
+export function desktopAssistantHighlightProposal(text: string): string | undefined {
+  return desktopAssistantHighlightLabel(/^\[\[YAP_HIGHLIGHT:([^\r\n]+)\]\]$/.exec(text.trim())?.[1]);
+}
+
+/** An offer is a recommendation with visible advice, distinct from a request to act. */
+export function desktopAssistantOffer(text: string): { action: DesktopAssistantSettings; text: string } | undefined {
+  const match = /^\[\[YAP_OFFER:([a-z-]+)\]\][ \t]*\r?\n([\s\S]+)$/.exec(text.trim());
+  if (!match || !isDesktopAssistantSettings(match[1])) return undefined;
+  const advice = match[2].trim();
+  if (advice && !/\[\[YAP_/i.test(advice)) return { action: match[1], text: advice };
+  return undefined;
 }
 
 export function desktopAssistantAppProposal(text: string): string | undefined {

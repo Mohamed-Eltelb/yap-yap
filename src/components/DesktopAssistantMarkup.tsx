@@ -1,0 +1,167 @@
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { MousePointer2, Move, Pencil, SquareDashed, Trash2, Undo2, X } from 'lucide-react';
+import type { AssistantMarkupBridge } from '../../electron/desktopAssistantProtocol';
+import './DesktopAssistantMarkup.css';
+
+declare global {
+  interface Window { yapMarkup?: AssistantMarkupBridge }
+}
+
+type Point = { x: number; y: number };
+type Tool = 'pen' | 'box' | 'move';
+type Mark = { kind: 'pen' | 'box'; points: Point[]; offset: Point };
+type Gesture = { kind: 'draw'; mark: Mark } | { kind: 'move'; index: number; from: Point; to: Point };
+const tools = [
+  { id: 'pen', label: 'Draw', Icon: Pencil },
+  { id: 'box', label: 'Highlight area', Icon: SquareDashed },
+  { id: 'move', label: 'Move mark', Icon: Move },
+] as const;
+
+function shift(mark: Mark, from: Point, to: Point): Mark {
+  return { ...mark, offset: { x: mark.offset.x + to.x - from.x, y: mark.offset.y + to.y - from.y } };
+}
+
+function Shape({ mark, index }: { mark: Mark; index?: number }) {
+  const start = mark.points[0], end = mark.points[mark.points.length - 1];
+  return (
+    <g data-mark={index} transform={'translate(' + mark.offset.x + ', ' + mark.offset.y + ')'}>
+      {mark.kind === 'box'
+        ? <rect x={Math.min(start.x, end.x)} y={Math.min(start.y, end.y)}
+          width={Math.abs(start.x - end.x)} height={Math.abs(start.y - end.y)} rx={4} className="yy-markup-box" />
+        : mark.points.length === 1
+          ? <circle cx={start.x} cy={start.y} r={2.5} className="yy-markup-dot" />
+          : <polyline points={mark.points.map(point => point.x + ',' + point.y).join(' ')} className="yy-markup-stroke" />}
+    </g>
+  );
+}
+
+export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: AssistantMarkupBridge }) {
+  const [mode, setMode] = useState<'draw' | 'highlight' | null>(null);
+  const [tool, setTool] = useState<Tool>('pen');
+  const [pinned, setPinned] = useState(false);
+  const [board, setBoard] = useState<{ marks: Mark[]; prior: Mark[][] }>({ marks: [], prior: [] });
+  const [preview, setPreview] = useState<Gesture>();
+  const toolbar = useRef<HTMLDivElement>(null);
+  const active = useRef<{ pointer: number; gesture: Gesture } | undefined>(undefined);
+
+  useEffect(() => {
+    let live = true;
+    void api?.ready().then(next => { if (live) setMode(next); }).catch(() => {});
+    return () => { live = false; };
+  }, [api]);
+
+  useLayoutEffect(() => {
+    if (mode !== 'draw' || !api) return;
+    const publish = () => {
+      const bounds = toolbar.current?.getBoundingClientRect();
+      api.pin(pinned && bounds ? { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom } : null);
+    };
+    publish();
+    window.addEventListener('resize', publish);
+    return () => window.removeEventListener('resize', publish);
+  }, [api, mode, pinned]);
+
+  function undo() {
+    setBoard(current => {
+      const previous = current.prior.at(-1);
+      return previous ? { marks: previous, prior: current.prior.slice(0, -1) } : current;
+    });
+  }
+
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') api?.close();
+      if (mode === 'draw' && event.ctrlKey && event.key.toLowerCase() === 'z') undo();
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [mode, api]);
+
+  function commit(next: (marks: Mark[]) => Mark[]) {
+    setBoard(current => ({ marks: next(current.marks), prior: [...current.prior.slice(-49), current.marks] }));
+  }
+
+  function point(event: PointerEvent<SVGSVGElement>): Point {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(rect.width, Math.round(event.clientX - rect.left))),
+      y: Math.max(0, Math.min(rect.height, Math.round(event.clientY - rect.top))),
+    };
+  }
+
+  function begin(event: PointerEvent<SVGSVGElement>) {
+    if (pinned || event.button !== 0 || active.current) return;
+    const start = point(event);
+    let gesture: Gesture;
+    if (tool === 'move') {
+      const selected = (event.target as Element).closest('[data-mark]')?.getAttribute('data-mark');
+      if (selected == null || !board.marks[Number(selected)]) return;
+      gesture = { kind: 'move', index: Number(selected), from: start, to: start };
+    } else {
+      gesture = { kind: 'draw', mark: { kind: tool, points: [start], offset: { x: 0, y: 0 } } };
+    }
+    event.currentTarget.setPointerCapture(event.pointerId);
+    active.current = { pointer: event.pointerId, gesture };
+    setPreview(gesture);
+  }
+
+  function track(event: PointerEvent<SVGSVGElement>) {
+    const current = active.current;
+    if (!current || current.pointer !== event.pointerId) return;
+    const next = point(event);
+    const gesture = current.gesture;
+    if (gesture.kind === 'move') current.gesture = { ...gesture, to: next };
+    else {
+      const { mark } = gesture;
+      const previous = mark.points.at(-1)!;
+      if (previous.x === next.x && previous.y === next.y) return;
+      const points = mark.kind === 'box' ? [mark.points[0], next] : [...mark.points.slice(0, 1599), next];
+      current.gesture = { kind: 'draw', mark: { ...mark, points } };
+    }
+    setPreview(current.gesture);
+  }
+
+  function finish(event: PointerEvent<SVGSVGElement>, save: boolean) {
+    if (active.current?.pointer !== event.pointerId) return;
+    if (save) track(event);
+    const gesture = active.current.gesture;
+    active.current = undefined;
+    setPreview(undefined);
+    if (!save) return;
+    if (gesture.kind === 'move') {
+      if (gesture.from.x === gesture.to.x && gesture.from.y === gesture.to.y) return;
+      commit(marks => marks.map((mark, index) => index === gesture.index ? shift(mark, gesture.from, gesture.to) : mark));
+    } else if (gesture.mark.kind === 'pen' || gesture.mark.points.length > 1) {
+      commit(marks => [...marks.slice(-79), gesture.mark]);
+    }
+  }
+
+  if (mode === 'highlight') return <div className="yy-markup-focus" aria-hidden="true" />;
+  if (mode !== 'draw') return null;
+  return (
+    <main className="yy-markup" data-tool={tool} data-pinned={pinned}>
+      <svg className="yy-markup-canvas" aria-hidden="true" onPointerDown={begin} onPointerMove={track}
+        onPointerUp={event => finish(event, true)} onPointerCancel={event => finish(event, false)}
+        onLostPointerCapture={event => finish(event, false)}>
+        {board.marks.map((mark, index) => (
+          <Shape key={index} index={index} mark={preview?.kind === 'move' && preview.index === index
+            ? shift(mark, preview.from, preview.to) : mark} />
+        ))}
+        {preview?.kind === 'draw' && <Shape mark={preview.mark} />}
+      </svg>
+      <div className="yy-markup-toolbar" role="group" aria-label="Screen markup" ref={toolbar}>
+        {tools.map(({ id, label, Icon }) => (
+          <button key={id} type="button" title={label} aria-label={label} aria-pressed={tool === id && !pinned}
+            onClick={() => { setTool(id); setPinned(false); }}><Icon size={17} /></button>
+        ))}
+        <button type="button" title="Use apps under markup" aria-label="Use apps under markup" aria-pressed={pinned}
+          onClick={() => setPinned(value => !value)}><MousePointer2 size={17} /></button>
+        <span aria-hidden="true" className="yy-markup-divider" />
+        <button type="button" title="Undo" aria-label="Undo" disabled={!board.prior.length} onClick={undo}><Undo2 size={17} /></button>
+        <button type="button" title="Clear marks" aria-label="Clear marks" disabled={!board.marks.length}
+          onClick={() => commit(() => [])}><Trash2 size={16} /></button>
+        <button type="button" title="Close markup (Esc)" aria-label="Close markup" onClick={() => api?.close()}><X size={18} /></button>
+      </div>
+    </main>
+  );
+}

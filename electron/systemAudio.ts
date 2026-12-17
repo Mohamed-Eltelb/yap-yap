@@ -41,3 +41,16 @@ export function setRecordingMute(muted: boolean): Promise<void> {
   pending = change.catch(() => {});
   return change;
 }
+
+/** Serialize an explicit assistant change with dictation's temporary mute/restore. */
+export function setAssistantOutputMute(muted: boolean, canChange: () => boolean): Promise<boolean> {
+  const change = pending.then(async () => {
+    if (!canChange() || restore) return false;
+    if (await loudness.getMuted() === muted) return canChange();
+    if (!canChange()) return false;
+    await loudness.setMuted(muted);
+    return await loudness.getMuted() === muted;
+  });
+  pending = change.then(() => {}, () => {});
+  return change;
+}

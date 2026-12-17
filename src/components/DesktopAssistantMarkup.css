@@ -1,0 +1,66 @@
+html.assistant-markup-mode,
+html.assistant-markup-mode body,
+html.assistant-markup-mode #root {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  background: transparent;
+}
+html.assistant-markup-mode #splash { display: none; }
+
+.yy-markup { position: fixed; inset: 0; background: #15244612; }
+.yy-markup[data-pinned=true] { background: transparent; }
+.yy-markup-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+.yy-markup[data-tool=move] .yy-markup-canvas { cursor: move; }
+.yy-markup[data-pinned=true] .yy-markup-canvas { pointer-events: none; }
+.yy-markup-stroke, .yy-markup-box, .yy-markup-dot {
+  stroke: #94f2e6;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  filter: drop-shadow(0 1px 2px #020714de);
+}
+.yy-markup-stroke { fill: none; }
+.yy-markup-box { fill: #52dece28; }
+.yy-markup-dot { fill: #94f2e6; }
+
+.yy-markup-toolbar {
+  position: absolute;
+  inset-block-start: 18px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  padding: 5px;
+  border: 1px solid #5d7197;
+  border-radius: 12px;
+  background: #1b2740;
+  box-shadow: 0 4px 18px #09122680;
+}
+.yy-markup-toolbar button {
+  display: grid;
+  place-items: center;
+  width: 35px;
+  height: 35px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #f3f7ff;
+  cursor: pointer;
+}
+.yy-markup-toolbar button:hover:enabled { background: #344864; }
+.yy-markup-toolbar button[aria-pressed=true] { color: #b7fff4; background: #324e61; border-color: #6ccdc3; }
+.yy-markup-toolbar button:focus-visible { outline: 2px solid #b7fff4; outline-offset: 1px; }
+.yy-markup-toolbar button:disabled { opacity: .38; cursor: default; }
+.yy-markup-divider { width: 1px; height: 20px; margin: 0 3px; background: #536784; }
+
+.yy-markup-focus {
+  position: fixed;
+  inset: 1px;
+  border: 3px solid #94f2e6;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 2px #153346cc;
+}

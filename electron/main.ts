@@ -216,7 +216,7 @@ function syncEscapeCancel() {
       const status = hudPayload.state?.status;
       if (status === 'recording' || status === 'processing' || status === 'transform-picker') {
         mainWindow?.webContents.send('hud:action', { type: 'cancel' } satisfies HudAction);
-      } else if (desktopAssistant.isActive()) desktopAssistant.close();
+      } else if (desktopAssistant.isActive()) desktopAssistant.cancel();
     });
   } else {
     globalShortcut.unregister('Escape');

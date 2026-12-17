@@ -44,6 +44,9 @@ export function parseDesktopAssistantDiagnostic(transcript: string): DesktopAssi
   if (/^(?:run|execute) powercfg(?:\.exe)? \/getactivescheme$/.test(phrase)) return 'power-plan';
   if (/^(?:check|show(?: me)?) (?:my )?(?:memory|ram)(?: usage)?$/.test(phrase)) return 'memory';
   if (/^(?:check|show(?: me)?) (?:system |windows )?uptime$/.test(phrase)) return 'uptime';
+  if (/^(?:mute|unmute)(?: (?:the |my )?(?:system |windows )?(?:audio|sound|speakers?|sound output))?$/.test(phrase)) {
+    return phrase.startsWith('unmute') ? 'unmute-output' : 'mute-output';
+  }
   return null;
 }
 
@@ -56,6 +59,7 @@ export type DesktopAssistantDiagnosticDeps = {
   readUptime(): number;
   runCommand(command: SystemCommand, signal: AbortSignal): Promise<string>;
   openSettings(page: DesktopAssistantSettingsUri): Promise<void>;
+  muteOutput(muted: boolean, current: StillApproved): Promise<boolean>;
 };
 
 async function fixedSystemDrive(stillApproved: StillApproved): Promise<string | null> {
@@ -141,6 +145,14 @@ export async function runDesktopAssistantDiagnostic(
   if (!current()) return expired;
   if (deps.platform !== 'win32') return { ok: false, message: 'This command is only available on Windows.' };
   try {
+    if (id === 'mute-output' || id === 'unmute-output') {
+      const muted = id === 'mute-output';
+      const changed = await deps.muteOutput?.(muted, current);
+      if (!current()) return expired;
+      return changed
+        ? { ok: true, message: muted ? 'Windows sound is muted.' : 'Windows sound is unmuted.' }
+        : { ok: false, message: 'Couldn’t change the Windows sound output. Try again when dictation is idle.' };
+    }
     if (id === 'windows-version') {
       const release = deps.readWindowsRelease();
       const parsed = /^(\d{1,3}\.\d{1,3}\.(\d{1,8}))$/.exec(release);

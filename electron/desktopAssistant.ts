@@ -8,12 +8,17 @@ import { appLabelKey, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, 
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS } from './desktopAssistantApproval';
 import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './desktopAssistantSessionClock';
 import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
-import { desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings } from './desktopAssistantActions';
+import { desktopAssistantHighlightLabel, desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName, type DesktopAssistantAppResult } from './desktopAssistantAppCatalog';
 import { desktopAssistantRequest } from './desktopAssistantRequest';
 import { clearDesktopAssistantGlass, setDesktopAssistantGlass } from './desktopAssistantGlass';
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
+import { setAssistantOutputMute } from './systemAudio';
+import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
+import { findDesktopAssistantHighlight } from './desktopAssistantHighlight';
+import { nativeWindowId } from './windowFocus';
+import { foregroundWindow } from './win32';
 
 const errors = {
   busy: 'Finish the current dictation or microphone test, then try again.',
@@ -39,7 +44,7 @@ export function createDesktopAssistant(deps: {
   let state: AssistantPanelState | null = null;
   let shortcut: DesktopAssistantShortcut = 'off';
   let registeredShortcut: string | undefined;
-  let working: 'opening' | 'answering' | 'inventory' | 'diagnostic' | undefined;
+  let working: 'opening' | 'answering' | 'inventory' | 'diagnostic' | 'highlight' | undefined;
   let session: string | undefined;
   let appPages: { labels: string[]; index: number } | undefined;
   const approval = desktopAssistantApproval<ReviewedAction>();
@@ -48,12 +53,22 @@ export function createDesktopAssistant(deps: {
   let commandAbort: AbortController | undefined;
   let rearming = false;
   let lastResult: string | undefined;
+  let offered: { id: string; action: DesktopAssistantSettings; token: string } | undefined;
   let hitRegions: HudHitRect[] = [];
   let mouseTimer: NodeJS.Timeout | undefined;
   let ignoreMouse = true;
   let glassBounds: HudHitRect | undefined;
   let glassUnavailable = false;
   const sessionClock = createDesktopAssistantSessionClock(endSession);
+  let resumeAfterMarkup = false;
+  const markup = createDesktopAssistantMarkup(deps.isDev, () => {
+    if (resumeAfterMarkup && !markup.isDrawing() && state?.phase === 'marking' && session && overlay && !overlay.isDestroyed()) {
+      resumeAfterMarkup = false;
+      overlay.showInactive();
+      nextTurn();
+    }
+    deps.onActiveChange();
+  });
 
   function sendToOwner(event: AssistantOwnerEvent) {
     const owner = deps.owner();
@@ -85,6 +100,7 @@ export function createDesktopAssistant(deps: {
     if (!phaseChanged) return;
     if (next.phase === 'starting') timerFor(38_000);
     else if (next.phase === 'listening') clearTimeout(timer);
+    else if (next.phase === 'marking') clearTimeout(timer);
     else if (next.phase === 'thinking') timeWork();
     else if (next.phase === 'error' || next.phase === 'ended') timerFor(12_000);
     else if (next.phase === 'preview') timerFor(DESKTOP_ASSISTANT_APPROVAL_MS, () => {
@@ -104,19 +120,25 @@ export function createDesktopAssistant(deps: {
     rearming = false;
     working = undefined;
     lastResult = undefined;
+    offered = undefined;
     deps.onActiveChange();
   }
 
   function endSession(reason: AssistantSessionEnd) {
     if (!state || !session) return;
     const id = state.id;
+    resumeAfterMarkup = false;
+    markup.close();
     stopCapture();
     update({ phase: 'ended', id, message: reason === 'idle'
       ? 'Microphone off after 3 minutes without a request. Start again when you’re ready.'
       : 'Microphone off at the 15-minute session limit. Start again to continue.' });
+    if (overlay && !overlay.isVisible()) overlay.showInactive();
   }
 
   function close() {
+    resumeAfterMarkup = false;
+    markup.close();
     if (!state && !overlay) return;
     clearTimeout(timer);
     timer = undefined;
@@ -157,7 +179,7 @@ export function createDesktopAssistant(deps: {
     sendToOwner({ kind: 'start', id: state.id, session });
   }
 
-  function nextTurn(message?: string, defer = false) {
+  function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings) {
     if (!state || !session || !overlay?.isVisible()) return;
     started = false;
     working = undefined;
@@ -165,7 +187,9 @@ export function createDesktopAssistant(deps: {
     approval.clear();
     if (message !== undefined) lastResult = message;
     const id = randomUUID();
-    update({ id, phase: 'starting', message: lastResult });
+    offered = suggestion ? { id, action: suggestion, token: randomUUID() } : undefined;
+    const offer = offered ? { title: describeDesktopAssistantDiagnostic(offered.action).title, token: offered.token } : undefined;
+    update({ id, phase: 'starting', message: lastResult, offer });
     if (!defer) beginVisibleTurn();
     else sessionClock.retryAfterEmpty(() => {
       if (state?.id !== id) return;
@@ -176,6 +200,7 @@ export function createDesktopAssistant(deps: {
 
   function start(): boolean {
     if (process.platform !== 'win32') return false;
+    if (markup.isDrawing()) { markup.close(); return true; }
     if (state) {
       const restart = state.phase === 'ended' || state.phase === 'error';
       close();
@@ -205,7 +230,7 @@ export function createDesktopAssistant(deps: {
     window.webContents.on('will-frame-navigate', event => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.on('closed', () => { if (overlay === window) close(); });
-    window.on('hide', () => { if (overlay === window) close(); });
+    window.on('hide', () => { if (overlay === window && state?.phase !== 'marking') close(); });
     window.webContents.on('render-process-gone', () => { if (overlay === window) close(); });
     const load = deps.isDev
       ? window.loadURL('http://localhost:5173/#/desktop-assistant')
@@ -269,6 +294,64 @@ export function createDesktopAssistant(deps: {
 
   function currentThinkingTurn(id: string) {
     return state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
+  }
+
+  function startDrawing() {
+    if (!state || !session || !overlay?.isVisible()) return;
+    markup.close();
+    const id = state.id;
+    sessionClock.verifyActivity();
+    offered = undefined;
+    approval.clear();
+    started = false;
+    working = undefined;
+    sendToOwner({ kind: 'pause', id });
+    update({ phase: 'marking', id });
+    resumeAfterMarkup = true;
+    overlay.hide();
+    try {
+      markup.draw();
+    } catch {
+      resumeAfterMarkup = false;
+      overlay.showInactive();
+      nextTurn('Couldn’t open screen markup. Try again.');
+    }
+  }
+
+  async function highlight(id: string, label: string) {
+    const hwnd = foregroundWindow();
+    if (!hwnd || hwnd === '0' || (overlay && hwnd === nativeWindowId(overlay.getNativeWindowHandle()))) {
+      nextTurn('Click the page you want to highlight, then ask me again. You can also mark it by hand.');
+      return;
+    }
+    working = 'highlight';
+    const abort = new AbortController();
+    commandAbort = abort;
+    markup.close();
+    const sameWindow = () => foregroundWindow() === hwnd;
+    try {
+      const physical = await findDesktopAssistantHighlight(hwnd, label, abort.signal);
+      if (!currentThinkingTurn(id)) return;
+      if (physical && sameWindow()) {
+        const a = screen.screenToDipPoint({ x: physical.left, y: physical.top });
+        const b = screen.screenToDipPoint({ x: physical.right - 1, y: physical.bottom - 1 });
+        const display = screen.getDisplayNearestPoint(a);
+        const { x, y, width, height } = display.bounds;
+        if (screen.getDisplayNearestPoint(b).id === display.id && b.x > a.x && b.y > a.y
+          && b.x - a.x < width * 0.85 && b.y - a.y < height * 0.65) {
+          const left = Math.max(x, a.x - 6), top = Math.max(y, a.y - 6);
+          const right = Math.min(x + width, b.x + 7), bottom = Math.min(y + height, b.y + 7);
+          markup.highlight({ x: left, y: top, width: right - left, height: bottom - top }, sameWindow);
+          nextTurn('I highlighted the control for a few seconds.');
+          return;
+        }
+      }
+      nextTurn('I couldn’t find one visible control with that name. Try the label shown on screen, or choose Mark screen.');
+    } catch {
+      if (currentThinkingTurn(id)) nextTurn('Couldn’t show the highlight. Try Mark screen to draw it yourself.');
+    } finally {
+      if (commandAbort === abort) commandAbort = undefined;
+    }
   }
 
   function askOwner(id: string, appNotFound?: true) {
@@ -343,12 +426,22 @@ export function createDesktopAssistant(deps: {
     else void launchResolvedApp(id, action.app);
   }
 
-  async function runDiagnostic(id: string, diagnostic: DesktopAssistantDiagnostic) {
+  function acceptOffer(id: string, token: unknown) {
+    if (!offered || offered.id !== id || offered.token !== token || !overlay?.isVisible()) return;
+    const action = offered.action;
+    offered = undefined;
+    started = false;
+    sendToOwner({ kind: 'pause', id });
+    sessionClock.verifyActivity();
+    void runDiagnostic(id, action, lastResult);
+  }
+
+  async function runDiagnostic(id: string, diagnostic: DesktopAssistantDiagnostic, advice?: string) {
     working = 'diagnostic';
     const abort = new AbortController();
     commandAbort = abort;
     update(isDesktopAssistantSettings(diagnostic)
-      ? { id, phase: 'thinking', activity: 'opening', targetLabel: desktopAssistantSettingsPage(diagnostic).label }
+      ? { id, phase: 'thinking', activity: 'opening', targetLabel: desktopAssistantSettingsPage(diagnostic).label, message: advice }
       : { id, phase: 'thinking', activity: 'running' });
     const current = () => working === 'diagnostic' && currentThinkingTurn(id);
     try {
@@ -357,8 +450,12 @@ export function createDesktopAssistant(deps: {
           if (!current() || !deps.canStart()) throw new Error('Could not switch to Settings');
           return shell.openExternal(page);
         },
+        muteOutput: (muted, stillCurrent) => setAssistantOutputMute(muted, () => stillCurrent() && deps.canStart()),
       }, abort.signal);
-      if (current()) nextTurn(result.message.slice(0, 1_500));
+      if (current()) {
+        const message = advice && result.ok ? advice : [result.message, advice].filter(Boolean).join('\n\n');
+        nextTurn(message.slice(0, 1_500));
+      }
     } catch {
       if (current()) nextTurn('Windows couldn’t run that command.');
     } finally {
@@ -432,7 +529,7 @@ export function createDesktopAssistant(deps: {
         overlay.webContents.send('desktop-assistant:level', { id, level: msg.level });
       }
     } else if (msg.phase === 'listening' && state.phase === 'starting') {
-      update({ phase: 'listening', id, message: state.message });
+      update({ phase: 'listening', id, message: state.message, offer: state.offer });
     } else if (msg.phase === 'thinking' && state.phase === 'listening') {
       update({ phase: 'thinking', id, message: lastResult });
     } else if (msg.phase === 'error' && !working && (state.phase === 'starting' || state.phase === 'listening' || state.phase === 'thinking')
@@ -440,7 +537,7 @@ export function createDesktopAssistant(deps: {
       stopCapture();
       update({ phase: 'error', id, message: errors[msg.code] });
     } else if (msg.phase === 'empty-turn' && state.phase === 'thinking' && !working) {
-      nextTurn(undefined, true);
+      nextTurn(undefined, true, offered?.action);
     } else if (msg.phase === 'too-long' && state.phase === 'thinking' && !working) {
       sessionClock.verifyActivity();
       nextTurn('Try a shorter request.');
@@ -448,17 +545,27 @@ export function createDesktopAssistant(deps: {
       && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
       sessionClock.verifyActivity();
       timeWork();
+      if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
+        acceptOffer(id, offered.token);
+        return;
+      }
+      offered = undefined;
       // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
       const request = desktopAssistantRequest(msg.text);
-      if (request.kind === 'settings' || request.kind === 'diagnostic' || request.kind === 'open-target') {
+      if (request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
         sendToOwner({ kind: 'discard-speech', id });
       }
       switch (request.kind) {
         case 'settings': void runDiagnostic(id, request.settings); break;
+        case 'camera-permissions': void runDiagnostic(id, 'camera-settings',
+          (request.enable ? 'Turn Camera access on. Then check the switch for the app you want to allow.'
+            : 'Turn Camera access off to block it for the device, or turn off just the app you want to block.')); break;
         case 'diagnostic': showActionPreview(id, { diagnostic: request.diagnostic }); break;
         case 'app-query': void findInstalledApps(id, request.query); break;
         case 'open-target': void openCommand(id, request.command); break;
         case 'open-app': void openInstalledApp(id, request.name); break;
+        case 'mark-screen': startDrawing(); break;
+        case 'highlight': void highlight(id, request.label); break;
         case 'ask': askOwner(id); break;
       }
     } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {
@@ -470,17 +577,27 @@ export function createDesktopAssistant(deps: {
       const name = typeof msg.name === 'string' && parseDesktopAssistantAppName('open ' + msg.name);
       if (name) void openInstalledApp(id, name, true);
       else nextTurn('Which installed app should I open?');
+    } else if (msg.phase === 'highlight' && currentThinkingTurn(id) && working === 'answering') {
+      const label = desktopAssistantHighlightLabel(msg.label);
+      if (label) void highlight(id, label);
+      else nextTurn('Which visible control should I highlight?');
+    } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
+      startDrawing();
     } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'
       && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
       update({ phase: 'thinking', id, activity: 'answering', message: msg.text });
     } else if (msg.phase === 'answered' && state.phase === 'thinking' && working === 'answering'
       && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
       nextTurn(msg.text);
+    } else if (msg.phase === 'offer' && state.phase === 'thinking' && working === 'answering'
+      && isDesktopAssistantSettings(msg.action) && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
+      nextTurn(msg.text, false, msg.action);
     }
   }
 
   function install() {
     if (process.platform !== 'win32') return;
+    markup.install();
     ipcMain.on('desktop-assistant:owner-ready', event => {
       if (!isOwnFrame(event, deps.owner())) return;
       const sender = event.sender;
@@ -518,6 +635,8 @@ export function createDesktopAssistant(deps: {
     ipcMain.on('desktop-assistant:control', (event, id: unknown, action: unknown, token: unknown) => {
       if (!isOwnFrame(event, overlay) || !state || id !== state.id) return;
       if (action === 'cancel' || action === 'stop') close();
+      else if (action === 'accept-offer' && (state.phase === 'starting' || state.phase === 'listening')) acceptOffer(state.id, token);
+      else if (action === 'mark-screen' && (state.phase === 'starting' || state.phase === 'listening') && overlay?.isVisible()) startDrawing();
       else if (action === 'approve' || action === 'reject') actOnPreview(state.id, token, action === 'approve');
     });
     ipcMain.handle('desktop-assistant:copy-response', async (event, id: unknown) => {
@@ -532,7 +651,7 @@ export function createDesktopAssistant(deps: {
     });
     ipcMain.on('desktop-assistant:hit-regions', (event, value: unknown) => {
       if (!overlay || !isOwnFrame(event, overlay) || !Array.isArray(value)) return;
-      const rects = value.slice(0, 2).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
+      const rects = value.slice(0, 3).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
         && [rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite));
       hitRegions = hudWindowShape(rects, overlay.getContentBounds()).map(({ x, y, width, height }) => ({
         left: x, top: y, right: x + width, bottom: y + height,
@@ -552,5 +671,8 @@ export function createDesktopAssistant(deps: {
     app.on('before-quit', close);
   }
 
-  return { install, registerShortcut, close, isActive: () => Boolean(session) };
+  return {
+    install, registerShortcut, close, isActive: () => Boolean(session),
+    cancel: () => { if (markup.isDrawing()) markup.close(); else close(); },
+  };
 }

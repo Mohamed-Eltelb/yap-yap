@@ -92,6 +92,22 @@ describe('desktop assistant diagnostics', () => {
     expect(deps.openSettings.mock.calls).toEqual([['ms-settings:'], ['ms-settings:display']]);
   });
 
+  it('opens the actual camera privacy page and verifies output mute through the local handler', async () => {
+    const deps = {
+      ...mockDeps(),
+      muteOutput: vi.fn<DesktopAssistantDiagnosticDeps['muteOutput']>(async (_muted, current) => current()),
+      openSettings: vi.fn<DesktopAssistantDiagnosticDeps['openSettings']>(async () => {}),
+    };
+    await runDesktopAssistantDiagnostic('camera-settings', () => true, deps);
+    expect(deps.openSettings).toHaveBeenCalledExactlyOnceWith('ms-settings:privacy-webcam');
+    await runDesktopAssistantDiagnostic('mute-output', () => false, deps);
+    expect(deps.muteOutput).not.toHaveBeenCalled();
+    await expect(runDesktopAssistantDiagnostic('mute-output', () => true, deps)).resolves.toEqual({
+      ok: true, message: 'Windows sound is muted.',
+    });
+    expect(deps.muteOutput).toHaveBeenCalledWith(true, expect.any(Function));
+  });
+
   it.each([null, '\\\\server\\docs\\', 'C:\\private\\', 'C:', '..\\'])('refuses a missing or non-root filesystem target %j', async (root) => {
     const deps = mockDeps();
     deps.fixedSystemDrive.mockResolvedValue(root);

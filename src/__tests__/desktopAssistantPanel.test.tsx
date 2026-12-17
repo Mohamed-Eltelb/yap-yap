@@ -24,6 +24,21 @@ it('shows the last text response while visibly listening for a follow-up', () =>
   expect(screen.getAllByRole('button')).toHaveLength(1);
 });
 
+it('offers to open the relevant page alongside advice without starting the action on render', () => {
+  const control = vi.fn();
+  const state = {
+    phase: 'listening' as const, id: 'turn', message: 'Put your headphones back into pairing mode.',
+    offer: { title: 'Open Bluetooth settings', token: 'grant' },
+  };
+  render(<DesktopAssistantPanelView state={state} control={control} enableMarkup />);
+  expect(screen.getByLabelText('Assistant response').textContent).toContain(state.message);
+  expect(control).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: state.offer.title }));
+  expect(control).toHaveBeenCalledWith('accept-offer', 'grant');
+  fireEvent.click(screen.getByRole('button', { name: 'Mark screen' }));
+  expect(control).toHaveBeenLastCalledWith('mark-screen');
+});
+
 it('shows actual search status with microphone off and immediate Stop', () => {
   const control = vi.fn();
   render(<DesktopAssistantPanelView state={{ phase: 'thinking', activity: 'searching', id: 't' }} control={control} />);

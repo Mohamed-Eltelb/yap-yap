@@ -1,3 +1,5 @@
+import type { DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
+
 const asksForDetail = /\b(?:in detail|more detail|more background|go deeper|elaborate|step[- ]by[- ]step|walk me through|long(?:er)? answer|comprehensive|thorough(?:ly)?|in depth)\b|(?:بالتفصيل|تفاصيل أكتر|تفاصيل أكثر|خطوة بخطوة|شرح مفصل)/iu;
 
 export function desktopAssistantAnswerBudget(transcript: string): { words: number; characters: number } {
@@ -40,3 +42,26 @@ export function boundDesktopAssistantAnswer(text: string, budget: ReturnType<typ
   }
   return bounded.trimEnd() + (final ? '…' : '');
 }
+/** Useful local offers when the answer provider is unavailable or gives only instructions. */
+export function desktopAssistantTroubleshooting(transcript: string): { action: DesktopAssistantSettings; text: string } | undefined {
+  const text = transcript.normalize('NFKC').toLowerCase().replace(/’/g, "'");
+  const trouble = /\b(?:won't|aren't|isn't|can't|not|cannot|failed|trouble|issue|problem|blocked|disconnecting|stopped|unable to)\b/;
+  if (/\b(?:bluetooth|wireless headphones?|headphones?|earbuds?|headsets?)\b/.test(text) && trouble.test(text)) {
+    return {
+      action: 'bluetooth-settings',
+      text: 'If the headphones are wireless, put them in pairing mode and disconnect them from any other device. If Windows already lists them, remove the old pairing and add them again.',
+    };
+  }
+  if (/\b(?:webcam|camera)\b/.test(text) && (trouble.test(text)
+    || /\b(?:allow|enable|disable|change|block|turn on|turn off|grant|deny)\b/.test(text))) {
+    const disable = /\b(?:disable|deny|block|turn off|switch off)\b/.test(text);
+    return {
+      action: 'camera-settings',
+      text: disable
+        ? 'Use Camera access to turn access off for the device, or turn it off only for the app in the list.'
+        : 'Check Camera access and the permission for the app you’re using. For a desktop app such as a browser, also check “Let desktop apps access your camera.”',
+    };
+  }
+  return undefined;
+}
+

@@ -211,3 +211,21 @@ it.each([
     ...(expected === 'propose-app' ? { name: 'Google Chrome' } : {}),
   }));
 });
+
+it.each([
+  '[[YAP_OFFER:bluetooth-settings]]\nPut your headphones in pairing mode.',
+  'Put your headphones in pairing mode.',
+])('keeps practical Bluetooth advice and passes an offer, including on a plain response', async answer => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.transcribe.mockResolvedValueOnce('My headphones aren’t connecting.');
+  mocks.answer.mockResolvedValueOnce({ answer });
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'bluetooth', session: 's' }));
+  const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
+  frame(true); frame(true); frame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  await act(async () => emit({ kind: 'ask', id: 'bluetooth' }));
+  expect(report).toHaveBeenLastCalledWith({
+    id: 'bluetooth', phase: 'offer', action: 'bluetooth-settings', text: 'Put your headphones in pairing mode.',
+  });
+});

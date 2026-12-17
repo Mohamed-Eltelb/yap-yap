@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
-import { desktopAssistantActionProposal, desktopAssistantAppProposal, isDesktopAssistantActionOutput } from '../../electron/desktopAssistantActions';
+import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { processTranscriptWithLlm, transcribeAudio } from '../services/providers/engine';
 import { startAudioRecording, type RecorderSession } from './audioRecorder';
 import { MicrophoneBusyError } from './microphoneLease';
-import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
+import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
 
 export const ASSISTANT_QUIET_LEAD_IN_MS = 15_000;
 export const ASSISTANT_END_OF_SPEECH_MS = 950;
@@ -155,14 +155,18 @@ export function useDesktopAssistant(options: AssistantOptions) {
       const transcript = current.transcript;
       current.transcript = undefined;
       const provider = latest.current.answerProvider;
-      const show = (text: string) => {
+      const show = (text: string, action?: DesktopAssistantSettings) => {
         if (turn === current && !current.abort.signal.aborted) {
-          bridge?.ownerUpdate({ id: current.id, phase: 'answered', text });
+          bridge?.ownerUpdate(action
+            ? { id: current.id, phase: 'offer', text, action }
+            : { id: current.id, phase: 'answered', text });
         }
       };
       if (!transcript) { show('That request was too long. Try a shorter question.'); return; }
+      const fallback = desktopAssistantTroubleshooting(transcript);
+      const showFallback = (error: string) => fallback ? show(fallback.text, fallback.action) : show(error);
       if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) {
-        show(appNotFound ? 'I couldn’t find that installed app. Try its name from the Windows Start menu.'
+        showFallback(appNotFound ? 'I couldn’t find that installed app. Try its name from the Windows Start menu.'
           : 'Set up an AI model in Providers to ask questions.');
         return;
       }
@@ -174,8 +178,9 @@ export function useDesktopAssistant(options: AssistantOptions) {
           desktopAssistant: { previous, answerWords: budget.words, appNotFound },
           signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
           onAnswerPreview: text => {
-            if (turn !== current || current.abort.signal.aborted || isDesktopAssistantActionOutput(text)) return;
-            const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(text, transcript, false), budget, false);
+            if (turn !== current || current.abort.signal.aborted) return;
+            const content = desktopAssistantOffer(text)?.text ?? (isDesktopAssistantActionOutput(text) ? '' : text);
+            const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(content, transcript, false), budget, false);
             if (!preview || preview === lastPreview) return;
             lastPreview = preview;
             bridge?.ownerUpdate({ id: current.id, phase: 'answer-preview', text: preview });
@@ -186,7 +191,17 @@ export function useDesktopAssistant(options: AssistantOptions) {
         });
         if (turn !== current || current.abort.signal.aborted) return;
         const output = result.answer || result.finalText;
+        const offer = desktopAssistantOffer(output);
         if (!result.searchedWeb) {
+          if (output.trim() === desktopAssistantDrawMarker) {
+            bridge?.ownerUpdate({ id: current.id, phase: 'mark-screen' });
+            return;
+          }
+          const label = desktopAssistantHighlightProposal(output);
+          if (label) {
+            bridge?.ownerUpdate({ id: current.id, phase: 'highlight', label });
+            return;
+          }
           const action = desktopAssistantActionProposal(output);
           if (action) {
             bridge?.ownerUpdate({ id: current.id, phase: 'propose-action', action });
@@ -198,15 +213,16 @@ export function useDesktopAssistant(options: AssistantOptions) {
             return;
           }
         }
-        if (output && isDesktopAssistantActionOutput(output)) {
-          show('Couldn’t identify a supported command. Try “check memory” or “open sound settings”.');
+        if (!offer && output && isDesktopAssistantActionOutput(output)) {
+          showFallback('Couldn’t identify a supported command. Try “check memory” or “open sound settings”.');
           return;
         }
-        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(output, transcript, true), budget, true);
+        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(offer?.text ?? output, transcript, true), budget, true);
         if (text) previous = [...previous.slice(-2), { question: transcript.slice(0, 500), answer: text }];
-        show(text || 'The AI did not return an answer. Try again.');
+        if (text) show(text, offer?.action ?? fallback?.action);
+        else showFallback('The AI did not return an answer. Try again.');
       } catch {
-        show('Could not get an answer. Check the AI provider or try again.');
+        showFallback('Could not get an answer. Check the AI provider or try again.');
       }
     }
 
@@ -218,6 +234,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
         previous = [];
+        cancel();
+      } else if (event.kind === 'pause' && turn?.id === event.id) {
         cancel();
       } else if (event.kind === 'discard-speech' && turn?.id === event.id && turn.phase === 'awaiting') {
         turn.transcript = undefined;

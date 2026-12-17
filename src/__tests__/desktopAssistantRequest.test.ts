@@ -21,3 +21,12 @@ it('keeps direct app and diagnostic requests while sending questions to the assi
   expect(desktopAssistantRequest('Open Windows Settings and then run something.').kind).not.toBe('settings');
   expect(desktopAssistantRequest('Open ms-settings:network-wifi?name=custom').kind).toBe('ask');
 });
+
+it('routes explicit screen and camera tasks without treating ordinary requests to summarize as screen commands', () => {
+  expect(desktopAssistantRequest('Draw on my screen')).toEqual({ kind: 'mark-screen' });
+  expect(desktopAssistantRequest('Highlight the Save button.')).toEqual({ kind: 'highlight', label: 'Save button' });
+  expect(desktopAssistantRequest('Highlight Camera access on this page.')).toEqual({ kind: 'highlight', label: 'Camera access' });
+  expect(desktopAssistantRequest('Highlight the risks of that approach.')).toEqual({ kind: 'ask' });
+  expect(desktopAssistantRequest('Turn off camera access.')).toEqual({ kind: 'camera-permissions', enable: false });
+  expect(desktopAssistantRequest('Open camera privacy settings.')).toEqual({ kind: 'settings', settings: 'camera-settings' });
+});

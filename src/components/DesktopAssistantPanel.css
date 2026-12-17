@@ -38,6 +38,40 @@ html.desktop-assistant-mode #splash { display: none; }
   border-radius: 12px;
   background: var(--yy-assistant-surface);
 }
+.yy-assistant-offer {
+  flex: none;
+  padding: 0 15px 13px;
+}
+.yy-assistant-offer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid #7593ad80;
+  border-radius: 8px;
+  background: #b8d2ea19;
+  color: #dfedff;
+  font: 600 12px/1.25 "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+.yy-assistant-offer button:hover { background: #b8d2ea34; }
+.yy-assistant-mark-screen {
+  position: absolute;
+  inset-inline-start: calc(100% + 8px);
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid #ffffff24;
+  border-radius: 50%;
+  background: #20242ded;
+  color: #e4eeff;
+  cursor: pointer;
+}
+.yy-assistant-mark-screen:hover { background: #454b58; }
 .yy-assistant-response {
   display: flex;
   min-height: 0;
