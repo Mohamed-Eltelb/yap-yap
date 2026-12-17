@@ -18,7 +18,7 @@ import { setAssistantOutputMute } from './systemAudio';
 import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
 import { captureScreenArea } from './desktopAssistantScreenCrop';
 import { describeDesktopAssistantCommandResult, desktopAssistantCommand, runDesktopAssistantCommand } from './desktopAssistantShell';
-import { findDesktopAssistantHighlight } from './desktopAssistantHighlight';
+import { findDesktopAssistantHighlight, listDesktopAssistantControls } from './desktopAssistantHighlight';
 import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
 import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } from './desktopAssistantControlClick';
@@ -57,6 +57,10 @@ export function createDesktopAssistant(deps: {
   let started = false;
   let timer: NodeJS.Timeout | undefined;
   let commandAbort: AbortController | undefined;
+  let lastExternalWindow: string | undefined;
+  /** What the user asked this turn, so a control can be picked by description. */
+  let turnRequest: string | undefined;
+  let controlPick: { id: string; names: Set<string>; done(name?: string): void } | undefined;
   let rearming = false;
   let lastResult: string | undefined;
   let offered: { id: string; action: DesktopAssistantSettings; token: string } | undefined;
@@ -111,6 +115,7 @@ export function createDesktopAssistant(deps: {
       next = { ...next, attachment: { thumb: attachment.thumb, destination: attachment.destination } };
     }
     const phaseChanged = state?.id !== next.id || state.phase !== next.phase;
+    if (phaseChanged && (next.phase === 'starting' || next.phase === 'listening')) noteExternalWindow();
     state = next;
     if (overlay && !overlay.isDestroyed()) {
       overlay.webContents.send('desktop-assistant:panel-state', state);
@@ -466,33 +471,84 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  async function highlight(id: string, label: string) {
+  function ownWindow() {
+    return overlay && !overlay.isDestroyed() ? nativeWindowId(overlay.getNativeWindowHandle()) : undefined;
+  }
+
+  /** The app the user was in before talking to the assistant, in case the panel has focus now. */
+  function noteExternalWindow() {
     const hwnd = foregroundWindow();
-    if (!hwnd || hwnd === '0' || (overlay && hwnd === nativeWindowId(overlay.getNativeWindowHandle()))) {
-      nextTurn('Click the page you want to highlight, then ask me again. You can also mark it by hand.');
+    if (hwnd && hwnd !== '0' && hwnd !== ownWindow()) lastExternalWindow = hwnd;
+  }
+
+  function pickControl(id: string, request: string, controls: { title: string; names: string[] }) {
+    return new Promise<string | undefined>(resolve => {
+      const finish = (name?: string) => {
+        if (controlPick?.id === id) controlPick = undefined;
+        clearTimeout(timeout);
+        resolve(name);
+      };
+      const timeout = setTimeout(() => finish(), 15_000);
+      commandAbort?.signal.addEventListener('abort', () => finish(), { once: true });
+      if (!session) { finish(); return; }
+      controlPick = { id, names: new Set(controls.names), done: finish };
+      sendToOwner({ kind: 'pick-control', id, session, request, window: controls.title, names: controls.names });
+    });
+  }
+
+  async function highlight(id: string, label: string) {
+    const own = ownWindow();
+    const front = foregroundWindow();
+    const hwnd = front && front !== '0' && front !== own ? front : lastExternalWindow;
+    if (!hwnd) {
+      nextTurn('Open the window with that control, then ask me again. You can also mark it by hand.');
       return;
     }
     working = 'highlight';
     const abort = new AbortController();
     commandAbort = abort;
     markup.close();
-    const sameWindow = () => foregroundWindow() === hwnd;
+    // The panel may take focus while you talk; the target app only must stay the one behind it.
+    const sameWindow = () => {
+      const now = foregroundWindow();
+      return now === hwnd || (own !== undefined && now === own);
+    };
+    const request = turnRequest ?? label;
     try {
-      const physical = await findDesktopAssistantHighlight(hwnd, label, abort.signal);
+      let shown = label;
+      let physical = await findDesktopAssistantHighlight(hwnd, label, abort.signal);
       if (!currentThinkingTurn(id)) return;
+      let windowTitle = '';
+      if (!physical) {
+        // No control has that exact name: let the model pick from what the window shows ("the button that ends the call" → Disconnect).
+        const controls = await listDesktopAssistantControls(hwnd, abort.signal);
+        if (!currentThinkingTurn(id)) return;
+        windowTitle = controls?.title ?? '';
+        const picked = controls && await pickControl(id, request, controls);
+        if (!currentThinkingTurn(id)) return;
+        if (picked) {
+          shown = picked;
+          physical = await findDesktopAssistantHighlight(hwnd, picked, abort.signal);
+          if (!currentThinkingTurn(id)) return;
+        }
+      }
       const bounds = physical && sameWindow() && highlightBounds(physical);
       if (bounds) {
-        const shown = await markup.highlight(bounds, sameWindow);
+        const shownOk = await markup.highlight(bounds, sameWindow);
         if (!currentThinkingTurn(id)) return;
         const targetStillActive = sameWindow();
-        nextTurn(shown && targetStillActive
-          ? 'I highlighted the control for a few seconds.'
+        const what = shown === label ? 'the control' : `“${shown}”`;
+        const several = physical!.matches > 1 ? ` There are ${physical!.matches} with that name; this is one of them.` : '';
+        nextTurn(shownOk && targetStillActive
+          ? `I highlighted ${what} for a few seconds.${several}`
           : targetStillActive
             ? 'Could not show the highlight. Try again, or choose Mark screen.'
             : 'Keep the target window active, then try highlighting again.');
         return;
       }
-      nextTurn('I couldn’t find one visible control with that name. Try the label shown on screen, or choose Mark screen.');
+      nextTurn(windowTitle
+        ? `I couldn’t find that control in ${windowTitle}. Try the label shown on screen, or choose Mark screen.`
+        : 'I couldn’t find one visible control with that name. Try the label shown on screen, or choose Mark screen.');
     } catch {
       if (currentThinkingTurn(id)) nextTurn('Couldn’t show the highlight. Try Mark screen to draw it yourself.');
     } finally {
@@ -766,6 +822,7 @@ export function createDesktopAssistant(deps: {
       && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
       sessionClock.verifyActivity();
       timeWork();
+      turnRequest = msg.text.trim();
       if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
         acceptOffer(id, offered.token);
         return;
@@ -815,6 +872,8 @@ export function createDesktopAssistant(deps: {
       const label = desktopAssistantHighlightLabel(msg.label);
       if (label) void highlight(id, label);
       else nextTurn('Which control should I point to? Say its label, like “highlight the Reload button”.');
+    } else if (msg.phase === 'picked-control' && controlPick?.id === id && working === 'highlight') {
+      controlPick.done(typeof msg.name === 'string' && controlPick.names.has(msg.name) ? msg.name : undefined);
     } else if (msg.phase === 'propose-command' && currentThinkingTurn(id) && working === 'answering') {
       const command = desktopAssistantCommand(msg.command);
       if (command) showActionPreview(id, { shell: command });

@@ -3,7 +3,7 @@ import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/d
 import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { askDesktopAssistantImage, ImageModelError, processTranscriptWithLlm, transcribeAudio, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import { askDesktopAssistantImage, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, transcribeAudio, type DesktopAssistantImageTarget } from '../services/providers/engine';
 import { startAudioRecording, type RecorderSession } from './audioRecorder';
 import { MicrophoneBusyError } from './microphoneLease';
 import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
@@ -283,6 +283,12 @@ export function useDesktopAssistant(options: AssistantOptions) {
         cancel();
       } else if (event.kind === 'ask-region') {
         void answerRegion(event);
+      } else if (event.kind === 'pick-control' && event.session === session) {
+        const provider = latest.current.answerProvider;
+        const reply = (name?: string) => bridge.ownerUpdate({ id: event.id, phase: 'picked-control', ...(name ? { name } : {}) });
+        if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply();
+        else void pickDesktopAssistantControl(provider, event.request, event.window, event.names, AbortSignal.timeout(12_000))
+          .then(reply, () => reply());
       } else if (event.kind === 'pause' && turn?.id === event.id) {
         cancel();
       } else if (event.kind === 'discard-speech' && turn?.id === event.id && turn.phase === 'awaiting') {

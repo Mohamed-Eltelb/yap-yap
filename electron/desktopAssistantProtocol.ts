@@ -27,6 +27,8 @@ export type AssistantOwnerEvent =
   | { kind: 'pause'; id: string }
   | { kind: 'ask-region'; id: string; session: string; question: string; pngDataUrl: string }
   | { kind: 'ask'; id: string; appNotFound?: true }
+  /** Ask the model which of a window's visible control names the user described. */
+  | { kind: 'pick-control'; id: string; session: string; request: string; window: string; names: string[] }
   | { kind: 'discard-speech'; id: string };
 export type AssistantMicLevel = { id: string; level: number };
 export type AssistantOwnerUpdate =
@@ -38,6 +40,7 @@ export type AssistantOwnerUpdate =
   | { phase: 'propose-action'; id: string; action: DesktopAssistantDiagnostic }
   | { phase: 'propose-app'; id: string; name: string }
   | { phase: 'highlight'; id: string; label: string }
+  | { phase: 'picked-control'; id: string; name?: string }
   | { phase: 'propose-command'; id: string; command: string }
   | { phase: 'mark-screen'; id: string }
   | { phase: 'empty-turn' | 'too-long'; id: string }

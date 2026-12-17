@@ -6,9 +6,9 @@ import type { RecorderSession } from '../utils/audioRecorder';
 import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS, ASSISTANT_QUIET_LEAD_IN_MS } from '../utils/useDesktopAssistant';
 import { createDefaultProviders } from '../services/providers/catalog';
 
-const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn() }));
+const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), pick: vi.fn() }));
 vi.mock('../utils/audioRecorder', () => ({ startAudioRecording: mocks.record }));
-vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer }));
+vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, pickDesktopAssistantControl: mocks.pick }));
 
 let emit: (event: AssistantOwnerEvent) => void;
 const report = vi.fn();
@@ -249,4 +249,17 @@ it.each([
   expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
     id: 'ip', phase: expected, ...(expected === 'propose-command' ? { command: 'ipconfig' } : {}),
   }));
+});
+
+it('asks the model which visible control the user described, only for the current session', async () => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.pick.mockResolvedValueOnce('Disconnect');
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'd', session: 's' }));
+  const names = ['Mute', 'Deafen', 'Disconnect'];
+  await act(async () => emit({ kind: 'pick-control', id: 'd', session: 'other', request: 'the button that ends the call', window: 'Discord', names }));
+  expect(mocks.pick).not.toHaveBeenCalled();
+  await act(async () => emit({ kind: 'pick-control', id: 'd', session: 's', request: 'the button that ends the call', window: 'Discord', names }));
+  expect(mocks.pick).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'the button that ends the call', 'Discord', names, expect.any(AbortSignal));
+  expect(report).toHaveBeenLastCalledWith({ id: 'd', phase: 'picked-control', name: 'Disconnect' });
 });

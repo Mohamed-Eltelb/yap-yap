@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   events: new Map<string, Ipc>(),
   foreground: vi.fn(),
   bounds: vi.fn(),
+  list: vi.fn(),
   crop: vi.fn(),
   run: vi.fn(),
   registered: vi.fn(async () => [] as unknown[]),
@@ -75,7 +76,7 @@ vi.mock('electron', () => ({
   shell: {},
   clipboard: {},
 }));
-vi.mock('../../electron/desktopAssistantHighlight', () => ({ findDesktopAssistantHighlight: mocks.bounds }));
+vi.mock('../../electron/desktopAssistantHighlight', () => ({ findDesktopAssistantHighlight: mocks.bounds, listDesktopAssistantControls: mocks.list }));
 vi.mock('../../electron/desktopAssistantShell', async importOriginal => ({
   ...await importOriginal<typeof import('../../electron/desktopAssistantShell')>(), runDesktopAssistantCommand: mocks.run,
 }));
@@ -449,5 +450,78 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app
     await vi.advanceTimersByTimeAsync(0);
     expect(asks()).toHaveLength(1);
     expect(reply(panel).at(-1)).toBe('I couldn’t find an installed app called “visual studio codium”. Say “list my apps” to see what I can open.');
+  });
+});
+
+describe.skipIf(process.platform !== 'win32')('Desktop Assistant: highlighting a control by description', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.calls.clear();
+    mocks.events.clear();
+    mocks.foreground.mockReset().mockReturnValue('999');
+    mocks.bounds.mockReset().mockImplementation(async (_hwnd: string, label: string) =>
+      label === 'Disconnect' ? { left: 150, top: 145, right: 210, bottom: 170, matches: 2 } : undefined);
+    mocks.list.mockReset().mockResolvedValue({ title: 'Voice call - Discord', names: ['Mute', 'Deafen', 'Disconnect'] });
+    windows.length = 0;
+    boundsOverride = undefined;
+    dipScale = 1;
+  });
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    vi.useRealTimers();
+  });
+
+  function ask(text: string) {
+    const owner = new TestWindow('owner');
+    const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn() });
+    dispose = controller.close;
+    controller.install();
+    send('desktop-assistant:owner-ready', owner);
+    invoke('desktop-assistant:start', owner);
+    const panel = windows[0];
+    const { id } = invoke('desktop-assistant:panel-ready', panel) as AssistantPanelState;
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text });
+    const picks = () => owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string })
+      .filter(event => event?.kind === 'pick-control');
+    return { owner, panel, id, picks };
+  }
+
+  it('lets the model pick the control the user described from what the window shows', async () => {
+    const { owner, panel, id, picks } = ask('Highlight the button that ends the Discord call');
+    send('desktop-assistant:owner-update', owner, { phase: 'highlight', id, label: 'End call' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(picks()).toEqual([{ kind: 'pick-control', id, session: expect.any(String),
+      request: 'Highlight the button that ends the Discord call', window: 'Voice call - Discord', names: ['Mute', 'Deafen', 'Disconnect'] }]);
+    send('desktop-assistant:owner-update', owner, { phase: 'picked-control', id, name: 'Disconnect' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.bounds).toHaveBeenLastCalledWith('999', 'Disconnect', expect.any(AbortSignal));
+    const highlight = windows[1];
+    expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');
+    send('assistant-markup:highlight-presented', highlight);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reply(panel).at(-1)).toBe('I highlighted “Disconnect” for a few seconds. There are 2 with that name; this is one of them.');
+  });
+
+  it('ignores a pick that is not one of the window’s controls', async () => {
+    const { owner, panel, id } = ask('Highlight the button that ends the Discord call');
+    send('desktop-assistant:owner-update', owner, { phase: 'highlight', id, label: 'End call' });
+    await vi.advanceTimersByTimeAsync(0);
+    send('desktop-assistant:owner-update', owner, { phase: 'picked-control', id, name: 'Delete server' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.bounds).not.toHaveBeenCalledWith('999', 'Delete server', expect.anything());
+    expect(reply(panel).at(-1)).toBe('I couldn’t find that control in Voice call - Discord. Try the label shown on screen, or choose Mark screen.');
+  });
+
+  it('searches the app you were in when the assistant panel has focus', async () => {
+    const { owner, id } = ask('How do I leave this call?');
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.bounds.mockClear();
+    mocks.foreground.mockReturnValue('101');
+    send('desktop-assistant:owner-update', owner, { phase: 'highlight', id, label: 'Disconnect' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.bounds).toHaveBeenCalledWith('999', 'Disconnect', expect.any(AbortSignal));
   });
 });
