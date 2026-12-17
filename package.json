@@ -97,6 +97,10 @@
         {
           "from": "native/windows/build/yapyap-text.dll",
           "to": "yapyap-text.dll"
+        },
+        {
+          "from": "native/windows/build/yapyap-glass.dll",
+          "to": "yapyap-glass.dll"
         }
       ]
     },

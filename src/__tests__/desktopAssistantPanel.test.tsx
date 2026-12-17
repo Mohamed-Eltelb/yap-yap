@@ -9,6 +9,7 @@ it('shows the listening status and stops from the orb', () => {
   const control = vi.fn();
   render(<DesktopAssistantPanelView state={{ phase: 'listening', id: 't' }} control={control} />);
   expect(screen.getByRole('status').textContent).toContain('Microphone on');
+  expect(screen.getByRole('status').classList.contains('yy-assistant-sr-only')).toBe(true);
   expect(screen.queryByRole('button', { name: /open/i })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Stop assistant' }));
   expect(control).toHaveBeenCalledExactlyOnceWith('stop');

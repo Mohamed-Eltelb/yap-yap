@@ -93,7 +93,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
 
   useLayoutEffect(() => {
     if (!setHitRegions || !orb.current) return;
-    const regions = card.current ? [card.current, orb.current] : [orb.current];
+    const regions = card.current ? [orb.current, card.current] : [orb.current];
     const report = () => setHitRegions(regions.map(region => {
       const { left, top, right, bottom } = region.getBoundingClientRect();
       return { left, top, right, bottom };
@@ -219,11 +219,8 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           <Orb {...activityOrbs[visualState]} size={52} className="yy-assistant-sphere" />
           <span className="yy-assistant-dismiss" aria-hidden="true"><X size={21} /></span>
         </button>
-        <div className="yy-assistant-status" role="status" aria-live="polite" aria-atomic="true">
-          <span className="yy-assistant-title">{title}</span>
-          <span className="yy-assistant-sr-only">{' '}{microphone}</span>
-        </div>
       </div>
+      <p className="yy-assistant-sr-only" role="status" aria-live="polite" aria-atomic="true">{title} {microphone}</p>
       <div className="yy-assistant-sr-only" aria-live="polite" aria-atomic="true">
         {state.phase !== 'thinking' ? answer : undefined}
       </div>

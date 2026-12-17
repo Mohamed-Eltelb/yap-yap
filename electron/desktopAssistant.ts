@@ -11,6 +11,7 @@ import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type
 import { desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName, type DesktopAssistantAppResult } from './desktopAssistantAppCatalog';
 import { desktopAssistantRequest } from './desktopAssistantRequest';
+import { clearDesktopAssistantGlass, setDesktopAssistantGlass } from './desktopAssistantGlass';
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
 
@@ -50,6 +51,8 @@ export function createDesktopAssistant(deps: {
   let hitRegions: HudHitRect[] = [];
   let mouseTimer: NodeJS.Timeout | undefined;
   let ignoreMouse = true;
+  let glassBounds: HudHitRect | undefined;
+  let glassUnavailable = false;
   const sessionClock = createDesktopAssistantSessionClock(endSession);
 
   function sendToOwner(event: AssistantOwnerEvent) {
@@ -124,7 +127,15 @@ export function createDesktopAssistant(deps: {
     clearInterval(mouseTimer);
     mouseTimer = undefined;
     hitRegions = [];
+    glassBounds = undefined;
+    glassUnavailable = false;
+    clearDesktopAssistantGlass();
     if (window && !window.isDestroyed()) window.destroy();
+  }
+
+  function syncGlass() {
+    if (!glassBounds || glassUnavailable || !overlay || overlay.isDestroyed() || !overlay.isVisible()) return;
+    glassUnavailable = !setDesktopAssistantGlass(overlay.getNativeWindowHandle(), glassBounds);
   }
 
   function syncMouse() {
@@ -497,6 +508,7 @@ export function createDesktopAssistant(deps: {
       if (!started && state.phase === 'starting') {
         overlay.showInactive();
         if (!overlay.isVisible()) { close(); return null; }
+        syncGlass();
         syncMouse();
         beginVisibleTurn();
       }
@@ -525,11 +537,18 @@ export function createDesktopAssistant(deps: {
       hitRegions = hudWindowShape(rects, overlay.getContentBounds()).map(({ x, y, width, height }) => ({
         left: x, top: y, right: x + width, bottom: y + height,
       }));
+      const orbBounds = rects[0];
+      if (orbBounds && (orbBounds.left !== glassBounds?.left || orbBounds.top !== glassBounds.top
+        || orbBounds.right !== glassBounds.right || orbBounds.bottom !== glassBounds.bottom)) {
+        glassBounds = orbBounds;
+        syncGlass();
+      }
       syncMouse();
       if (mouseTimer === undefined) mouseTimer = setInterval(syncMouse, 32);
     });
     powerMonitor.on('suspend', close);
     powerMonitor.on('lock-screen', close);
+    screen.on('display-metrics-changed', syncGlass);
     app.on('before-quit', close);
   }
 

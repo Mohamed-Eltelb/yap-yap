@@ -158,32 +158,22 @@ html.desktop-assistant-mode #splash { display: none; }
 
 .yy-assistant-dock {
   --yy-assistant-target: 60px;
-  display: flex;
-  align-items: center;
-  align-self: flex-start;
   flex: none;
-  /* Keep the orb centered while the status grows to its right. */
-  margin-inline-start: calc(50% - var(--yy-assistant-target) / 2);
-  max-width: calc(50% + var(--yy-assistant-target) / 2);
-  border-radius: 999px;
-  background: linear-gradient(155deg, #454545bf, #222222bd 60%, #191919c4);
-  box-shadow: inset 0 1px #ffffff38, inset 0 0 0 1px #ffffff1a, 0 3px 10px #0003;
+  position: relative;
 }
-.yy-assistant-status {
-  min-width: 0;
-  padding-inline: 4px 18px;
-  color: var(--yy-assistant-ink);
-  font-size: 13px;
-  font-weight: 500;
-}
-.yy-assistant-title {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.yy-assistant-dock::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #0002;
+  backdrop-filter: blur(7px);
+  mask-image: radial-gradient(circle closest-side, #000 45%, transparent 100%);
+  pointer-events: none;
 }
 
 .yy-assistant-orb {
+  position: relative;
   flex: none;
   inline-size: var(--yy-assistant-target);
   block-size: var(--yy-assistant-target);
@@ -201,6 +191,7 @@ html.desktop-assistant-mode #splash { display: none; }
 .yy-assistant-sphere,
 .yy-assistant-dismiss {
   grid-area: 1 / 1;
+  filter: drop-shadow(0 0.65px 0 #151515a6);
   pointer-events: none;
 }
 .yy-assistant-dismiss { visibility: hidden; }
@@ -232,8 +223,10 @@ html.desktop-assistant-mode #splash { display: none; }
   .yy-assistant[data-phase="listening"] .yy-assistant-sphere { transform: none; }
 }
 @media (forced-colors: active) {
-  .yy-assistant-card,
-  .yy-assistant-dock { outline: 1px solid CanvasText; }
+  .yy-assistant-card { outline: 1px solid CanvasText; }
+  .yy-assistant-dock::before { background: Canvas; backdrop-filter: none; mask-image: none; }
+  .yy-assistant-sphere,
+  .yy-assistant-dismiss { filter: none; }
   .yy-assistant-command-button,
   .yy-assistant-copy { border-color: ButtonText; }
 }
