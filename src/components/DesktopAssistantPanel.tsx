@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
+import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
 
 type SubscribeLevel = (listener: (level: number) => void) => () => void;
@@ -18,6 +19,19 @@ const activityLabels: Record<Activity, string> = {
   preview: 'Review command',
   error: "Couldn't complete that",
   ended: 'Listening stopped',
+};
+
+const activityOrbs: Record<Activity, OrbLook & { paused?: boolean }> = {
+  starting: { state: 'working' },
+  listening: { state: 'base' },
+  thinking: { state: 'reasoning' },
+  answering: { state: 'working' },
+  searching: { state: 'searching' },
+  opening: { state: 'working' },
+  running: { state: 'working' },
+  preview: { state: 'waiting' },
+  error: { state: 'base', paused: true },
+  ended: { state: 'base', paused: true },
 };
 
 const answerGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -204,7 +218,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           disabled={!state.id}
           onClick={() => control('stop')}
         >
-          <span className="yy-assistant-sphere" aria-hidden="true" />
+          <Orb {...activityOrbs[visualState]} size={48} className="yy-assistant-sphere" />
           <span className="yy-assistant-dismiss" aria-hidden="true"><X size={21} /></span>
         </button>
         <div className="yy-assistant-status" role="status" aria-live="polite" aria-atomic="true">

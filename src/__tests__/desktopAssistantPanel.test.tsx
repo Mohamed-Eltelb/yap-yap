@@ -55,7 +55,9 @@ it('clamps audio levels and stops listening to them in other phases', () => {
   const orb = screen.getByRole('main').querySelector<HTMLElement>('.yy-assistant-orb');
   expect(orb?.style.getPropertyValue('--yy-assistant-level')).toBe('1');
   expect(orb).toBe(screen.getByRole('button', { name: 'Stop assistant' }));
-  expect(orb?.querySelectorAll('.yy-assistant-sphere')).toHaveLength(1);
+  const sphere = orb?.querySelector('svg.yy-assistant-sphere');
+  expect(sphere?.getAttribute('aria-hidden')).toBe('true');
+  expect(sphere?.querySelector('circle')).toBeTruthy();
   expect(orb?.querySelector('.yy-assistant-dismiss svg')?.closest('[aria-hidden]')?.getAttribute('aria-hidden')).toBe('true');
   view.rerender(<DesktopAssistantPanelView state={{ phase: 'thinking', id: 't' }} control={control} subscribeLevel={subscribe} />);
   expect(dispose).toHaveBeenCalledOnce();
