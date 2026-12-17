@@ -1,0 +1,38 @@
+export type DesktopAssistantAppQuery =
+  | { kind: 'list' | 'more' }
+  | { kind: 'find'; name: string };
+
+/** Only local app inventory requests, not shell commands or web searches. */
+export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssistantAppQuery | null {
+  if (transcript.length > 120 || /[\r\n]/.test(transcript)) return null;
+  const request = transcript.normalize('NFC').trim().toLowerCase().replace(/[ \t]+/g, ' ').replace(/[.!?]$/, '');
+  if (/^(?:please )?(?:list|show(?: me)?)(?: my| the| all)? (?:installed )?(?:apps|applications|programs)$/.test(request)
+      || /^what (?:apps|applications|programs) (?:are installed|do i have installed)$/.test(request)) return { kind: 'list' };
+  if (/^(?:show(?: me)?|list) more (?:apps|applications|programs)$/.test(request)) return { kind: 'more' };
+  const name = /^(?:please )?find(?: me)?(?: the)? (.+?)(?: app| application| program)?$/.exec(request)?.[1];
+  return name && /^[\p{L}\p{N}][\p{L}\p{N} '+&.()_-]{0,76}$/u.test(name)
+    && !/\b(?:and open|then)\b/.test(name) ? { kind: 'find', name } : null;
+}
+
+export function appLabelKey(label: string): string {
+  return label.normalize('NFC').trim().replace(/[ \t\u00a0\u202f]+/g, ' ').toLowerCase();
+}
+
+export function rankDesktopAssistantApp(label: string, query: string): number | undefined {
+  const target = appLabelKey(label);
+  const wanted = appLabelKey(query);
+  if (!wanted) return 0;
+  if (target === wanted) return 0;
+  if (target.startsWith(wanted)) return 1;
+  return wanted.split(' ').every(word => target.includes(word)) ? 2 : undefined;
+}
+
+/** Names are display-only. No paths, app identifiers, or other inventory leave this function. */
+export function sortedDesktopAssistantAppLabels(labels: string[], query = ''): string[] {
+  const unique = new Map<string, { label: string; rank: number }>();
+  for (const label of labels) {
+    const rank = rankDesktopAssistantApp(label, query);
+    if (rank !== undefined) unique.set(appLabelKey(label), { label: label.slice(0, 65), rank });
+  }
+  return [...unique.values()].sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label)).map(row => row.label);
+}

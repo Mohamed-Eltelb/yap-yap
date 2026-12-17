@@ -77,6 +77,21 @@ describe('Ask anything streams its answer to show a search as it happens', () =>
     expect(resent).toEqual({ role: 'assistant', content: [{ type: 'server_tool_use', id: 's1', name: 'web_search', input: { query: 'news' } }] });
   });
 
+  it('shows an OpenAI answer incrementally and never exposes its reasoning', async () => {
+    const preview = vi.fn();
+    const chunks = [
+      'data: {"type":"response.reasoning_summary_text.delta","delta":"not public"}\n\n',
+      'data: {"type":"response.output_text.',
+      'delta","delta":"It is "}\n\n',
+      'data: {"type":"response.output_text.delta","delta":"sunny."}\n\n',
+      'data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"It is sunny."}]}]}}\n\n',
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => streamed(chunks)));
+    const out = await processTranscriptWithLlm('Weather?', 'ask', provider('openai'), { ...options, onAnswerPreview: preview });
+    expect(preview.mock.calls).toEqual([['It is '], ['It is sunny.']]);
+    expect(out.answer).toBe('It is sunny.');
+  });
+
   it('OpenAI: signals the search and reads the finished response', async () => {
     const onWebSearch = vi.fn();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamed(sse([

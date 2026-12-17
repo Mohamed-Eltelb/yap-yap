@@ -19,6 +19,7 @@ import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierS
 import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator, transformAccelerator, usableTransformShortcuts, type TransformShortcut } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
 import { startHangWatchdog, waitForReplacedProcess } from './hangWatchdog';
+import { createDesktopAssistant } from './desktopAssistant';
 import {
   launchedHiddenAtLogin,
   LOGIN_HIDDEN_FLAG,
@@ -195,6 +196,12 @@ function syncShortcutSuspension() {
   setMenuMasking(!suspended);
 }
 
+const desktopAssistant = createDesktopAssistant({
+  owner: () => mainWindow,
+  canStart: () => !isQuitting && !shortcutEditorOpen && !['armed', 'recording', 'processing', 'transform-picker'].includes(hudPayload.state?.status ?? ''),
+  isDev,
+  onActiveChange: () => syncEscapeCancel(),
+});
 let escapeRegistered = false;
 
 /** Esc cancels a recording or its processing from anywhere, and is left alone the rest of the time. */
@@ -202,10 +209,14 @@ function syncEscapeCancel() {
   const state = hudPayload.state;
   // Esc also cancels a dictation still processing.
   const recording = state?.status === 'recording' || state?.status === 'processing' || state?.status === 'transform-picker';
-  if (recording === escapeRegistered) return;
-  if (recording) {
+  const needsEscape = recording || desktopAssistant.isActive();
+  if (needsEscape === escapeRegistered) return;
+  if (needsEscape) {
     escapeRegistered = globalShortcut.register('Escape', () => {
-      mainWindow?.webContents.send('hud:action', { type: 'cancel' } satisfies HudAction);
+      const status = hudPayload.state?.status;
+      if (status === 'recording' || status === 'processing' || status === 'transform-picker') {
+        mainWindow?.webContents.send('hud:action', { type: 'cancel' } satisfies HudAction);
+      } else if (desktopAssistant.isActive()) desktopAssistant.close();
     });
   } else {
     globalShortcut.unregister('Escape');
@@ -784,6 +795,7 @@ function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformSho
     console.warn('Could not register modifier-only shortcuts', error);
     return false;
   } finally {
+    desktopAssistant.registerShortcut();
     syncShortcutSuspension();
     syncEscapeCancel();
   }
@@ -1243,6 +1255,7 @@ app.whenReady().then(() => {
     argv: process.argv,
     loginItem: process.platform === 'darwin' ? app.getLoginItemSettings() : undefined,
   });
+  desktopAssistant.install();
   createMainWindow({ startHidden });
   createHudWindow();
   if (app.isPackaged) void updates.check(true);
@@ -1703,9 +1716,9 @@ app.whenReady().then(() => {
     'api:stream',
     async (
       e,
-      req: { id: string; url: string; method: string; headers: Record<string, string>; bodyText?: string }
-    ) => {
-      const res = await fetch(req.url, { method: req.method, headers: req.headers, body: req.bodyText });
+      req: { id: string; url: string; method: string; headers: Record<string, string>; bodyText?: string; requestId?: string }
+    ) => runProviderRequest(e.sender, req.requestId, async signal => {
+      const res = await fetch(req.url, { method: req.method, headers: req.headers, body: req.bodyText, signal });
       let text = '';
       if (res.body) {
         const decoder = new TextDecoder();
@@ -1717,7 +1730,7 @@ app.whenReady().then(() => {
         text += decoder.decode();
       }
       return { ok: res.ok, status: res.status, text };
-    }
+    })
   );
 
   ipcMain.handle(

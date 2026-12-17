@@ -1,0 +1,206 @@
+import { useEffect, useRef } from 'react';
+import type { AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
+import type { ProviderConfig } from '../types/app';
+import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
+import { processTranscriptWithLlm, transcribeAudio } from '../services/providers/engine';
+import { startAudioRecording, type RecorderSession } from './audioRecorder';
+import { MicrophoneBusyError } from './microphoneLease';
+import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
+
+export const ASSISTANT_QUIET_LEAD_IN_MS = 15_000;
+export const ASSISTANT_END_OF_SPEECH_MS = 950;
+const ASSISTANT_MIN_VOICED_FRAMES = 3;
+export const ASSISTANT_MAX_RECORDING_MS = 90_000;
+
+interface Turn {
+  id: string;
+  abort: AbortController;
+  recorder?: RecorderSession;
+  phase: 'starting' | 'listening' | 'thinking' | 'awaiting' | 'answering';
+  transcript?: string;
+  max?: ReturnType<typeof setTimeout>;
+  idle?: ReturnType<typeof setTimeout>;
+  voicedFrames: number;
+}
+
+interface AssistantOptions {
+  active: boolean;
+  provider: ProviderConfig | undefined;
+  answerProvider?: ProviderConfig;
+  microphoneId: string;
+  strongNoiseReduction: boolean;
+  spokenLanguages: string[];
+  languageVariants: string[];
+}
+
+export function useDesktopAssistant(options: AssistantOptions) {
+  const latest = useRef(options);
+  latest.current = options;
+  useEffect(() => {
+    const bridge = window.yapyap?.desktopAssistant;
+    if (!options.active || !bridge) return;
+    let turn: Turn | undefined;
+    let session: string | undefined;
+    let previous: { question: string; answer: string } | undefined;
+    const clearTimers = (current: Turn) => {
+      clearTimeout(current.idle);
+      clearTimeout(current.max);
+    };
+    const cancel = () => {
+      const current = turn;
+      turn = undefined;
+      if (!current) return;
+      current.abort.abort();
+      clearTimers(current);
+      current.recorder?.cancel();
+    };
+    const reportError = (id: string, code: Extract<AssistantOwnerUpdate, { phase: 'error' }>['code']) => bridge.ownerUpdate({ id, phase: 'error', code });
+
+    async function finish(current: Turn, picked: AssistantOptions) {
+      if (turn !== current || current.phase !== 'listening' || !current.recorder || !picked.provider) return;
+      current.phase = 'thinking';
+      clearTimers(current);
+      try {
+        const result = await current.recorder.stop();
+        current.recorder = undefined;
+        if (turn !== current || current.abort.signal.aborted) return;
+        // The HUD must not claim the mic is off until the recorder has released its tracks.
+        bridge?.ownerUpdate({ id: current.id, phase: 'thinking' });
+        if (!result.blob.size || result.heardSpeech === false) {
+          bridge?.ownerUpdate({ id: current.id, phase: 'empty-turn' });
+          return;
+        }
+        const text = (await transcribeAudio(result.blob, picked.provider, {
+          signal: current.abort.signal, spokenLanguages: picked.spokenLanguages, languageVariants: picked.languageVariants,
+        })).trim();
+        if (turn !== current || current.abort.signal.aborted) return;
+        if (!text) bridge?.ownerUpdate({ id: current.id, phase: 'empty-turn' });
+        else if (text.length > 1000) bridge?.ownerUpdate({ id: current.id, phase: 'too-long' });
+        else {
+          current.transcript = text;
+          current.phase = 'awaiting';
+          bridge?.ownerUpdate({ id: current.id, phase: 'transcribed', text });
+        }
+      } catch {
+        if (turn === current && !current.abort.signal.aborted) reportError(current.id, 'failed');
+      } finally {
+        if (turn === current && current.phase !== 'awaiting') cancel();
+      }
+    }
+
+    async function start(id: string, picked: AssistantOptions) {
+      cancel();
+      if (!picked.provider || !PROVIDER_CATALOG[picked.provider.id]?.supportsStt || !isProviderConfigured(picked.provider)) {
+        reportError(id, 'provider');
+        return;
+      }
+      const current: Turn = { id, abort: new AbortController(), phase: 'starting', voicedFrames: 0 };
+      turn = current;
+      let lastVoice = 0;
+      let lastMeterAt = -Infinity;
+      const finishAfterPause = () => {
+        if (turn !== current || current.phase !== 'listening') return;
+        const remaining = ASSISTANT_END_OF_SPEECH_MS - (performance.now() - lastVoice);
+        if (remaining <= 0) void finish(current, picked);
+        else current.idle = setTimeout(finishAfterPause, remaining);
+      };
+      const onSpeechFrame = (voiced: boolean) => {
+        if (!voiced || turn !== current || current.phase !== 'listening') return;
+        const now = performance.now();
+        // A few isolated clicks across a long pause are not an utterance.
+        if (current.voicedFrames < ASSISTANT_MIN_VOICED_FRAMES && now - lastVoice > 250) current.voicedFrames = 0;
+        lastVoice = now;
+        if (++current.voicedFrames === ASSISTANT_MIN_VOICED_FRAMES) {
+          current.idle = setTimeout(finishAfterPause, ASSISTANT_END_OF_SPEECH_MS);
+          current.max = setTimeout(() => void finish(current, picked), ASSISTANT_MAX_RECORDING_MS);
+        }
+      };
+      try {
+        const recorder = await startAudioRecording(
+          picked.microphoneId === 'default' ? undefined : picked.microphoneId,
+          levels => {
+            const now = performance.now();
+            if (turn !== current || current.phase !== 'listening' || now - lastMeterAt < 50) return;
+            lastMeterAt = now;
+            const mean = levels.reduce((sum, level) => sum + level, 0) / Math.max(1, levels.length);
+            bridge?.ownerUpdate({ id, phase: 'level', level: Math.max(0, Math.min(1, mean * 2)) });
+          },
+          { strongNoiseReduction: picked.strongNoiseReduction, signal: current.abort.signal, onSpeechFrame, maxQuietLeadInMs: ASSISTANT_QUIET_LEAD_IN_MS },
+        );
+        if (turn !== current || current.abort.signal.aborted) {
+          recorder.cancel();
+          return;
+        }
+        current.recorder = recorder;
+        current.phase = 'listening';
+        bridge?.ownerUpdate({ id, phase: 'listening' });
+      } catch (error) {
+        if (turn !== current) return;
+        reportError(id, error instanceof MicrophoneBusyError ? 'busy'
+          : error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') ? 'permission' : 'failed');
+        cancel();
+      }
+    }
+
+    async function answer(current: Turn) {
+      if (turn !== current || current.phase !== 'awaiting') return;
+      current.phase = 'answering';
+      const transcript = current.transcript;
+      current.transcript = undefined;
+      const provider = latest.current.answerProvider;
+      const show = (text: string) => {
+        if (turn === current && !current.abort.signal.aborted) {
+          bridge?.ownerUpdate({ id: current.id, phase: 'answered', text });
+        }
+      };
+      if (!transcript) { show('That request was too long. Try a shorter question.'); return; }
+      if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) {
+        show('Set up an AI model in Providers to ask questions.');
+        return;
+      }
+      try {
+        const budget = desktopAssistantAnswerBudget(transcript);
+        let lastPreview = '';
+        const result = await processTranscriptWithLlm(transcript, 'ask', provider, {
+          targetLanguages: [], dictionaryWords: [], smartCleanup: false, canOpenWebsites: false,
+          desktopAssistant: { previous, answerWords: budget.words },
+          signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
+          onAnswerPreview: text => {
+            if (turn !== current || current.abort.signal.aborted) return;
+            const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(text, transcript, false), budget, false);
+            if (!preview || preview === lastPreview) return;
+            lastPreview = preview;
+            bridge?.ownerUpdate({ id: current.id, phase: 'answer-preview', text: preview });
+          },
+          onWebSearch: () => {
+            if (turn === current && !current.abort.signal.aborted) bridge?.ownerUpdate({ id: current.id, phase: 'searching' });
+          },
+        });
+        if (turn !== current || current.abort.signal.aborted) return;
+        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(result.answer || result.finalText, transcript, true), budget, true);
+        if (text) previous = { question: transcript.slice(0, 500), answer: text };
+        show(text || 'The AI did not return an answer. Try again.');
+      } catch {
+        show('Could not get an answer. Check the AI provider or try again.');
+      }
+    }
+
+    const stop = bridge.onOwnerEvent(event => {
+      if (event.kind === 'start') {
+        if (session !== event.session) previous = undefined;
+        session = event.session;
+        void start(event.id, latest.current);
+      } else if (event.kind === 'cancel' && event.session === session) {
+        session = undefined;
+        previous = undefined;
+        cancel();
+      } else if (event.kind === 'discard-speech' && turn?.id === event.id && turn.phase === 'awaiting') {
+        turn.transcript = undefined;
+      } else if (event.kind === 'ask' && turn?.id === event.id) {
+        void answer(turn);
+      }
+    });
+    bridge.ownerReady();
+    return () => { stop(); cancel(); };
+  }, [options.active]);
+}

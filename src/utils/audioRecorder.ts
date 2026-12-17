@@ -1,6 +1,7 @@
 import { createPcmResampler } from '../services/live/pcm';
 import { pcmTapWorkletSource } from './pcmTapWorklet';
 import { createRecordingClock } from './recordingClock';
+import { takeMicrophoneLease } from './microphoneLease';
 
 /** How long stop waits for the live audio tap's last frame before giving up on live. */
 export const PCM_FLUSH_TIMEOUT_MS = 750;
@@ -101,10 +102,12 @@ interface OpenMicrophone {
  * Opens a microphone exactly as dictation hears it. With fallback, a saved microphone that
  * is gone falls back to the default one; without it, opening that microphone fails.
  */
-async function openMicrophone(
+async function openMicrophoneUnlocked(
   deviceId: string | undefined,
-  { strongNoiseReduction = false, fallback = true }: { strongNoiseReduction?: boolean; fallback?: boolean } = {},
+  { strongNoiseReduction = false, fallback = true, signal }: { strongNoiseReduction?: boolean; fallback?: boolean; signal?: AbortSignal },
+  release: () => void,
 ): Promise<OpenMicrophone> {
+  signal?.throwIfAborted();
   const defaultAudioConstraints: MediaTrackConstraints = {
     echoCancellation: true,
     // RNNoise replaces the browser's filter; running both muffles the voice.
@@ -118,7 +121,7 @@ async function openMicrophone(
         audio: { ...defaultAudioConstraints, deviceId: { exact: deviceId } },
       });
     } catch (error) {
-      if (!fallback) throw error;
+      if (!fallback || signal?.aborted) throw error;
       // Fallback to default device if stored device was unplugged
       stream = await navigator.mediaDevices.getUserMedia({
         audio: defaultAudioConstraints,
@@ -135,15 +138,23 @@ async function openMicrophone(
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   let audioCtx: AudioContext | undefined;
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
+    signal?.removeEventListener('abort', close);
     stream.getTracks().forEach((track) => track.stop());
     void audioCtx?.close().catch(() => {});
+    release();
   };
+  signal?.addEventListener('abort', close, { once: true });
   try {
+    signal?.throwIfAborted();
     // RNNoise works on 48 kHz audio.
     audioCtx = strongNoiseReduction ? new AudioCtx({ sampleRate: 48000 }) : new AudioCtx();
     const source = audioCtx.createMediaStreamSource(stream);
     const filtered = strongNoiseReduction ? await rnnoiseStream(audioCtx, source) : undefined;
+    signal?.throwIfAborted();
     const analyser = audioCtx.createAnalyser();
     // 256 points give ~190 Hz bins so the bars follow the voice range up to ~4 kHz.
     analyser.fftSize = 256;
@@ -158,6 +169,20 @@ async function openMicrophone(
   } catch (err) {
     close();
     throw err;
+  }
+}
+
+async function openMicrophone(
+  deviceId: string | undefined,
+  options: Parameters<typeof openMicrophoneUnlocked>[1] = {},
+): Promise<OpenMicrophone> {
+  options.signal?.throwIfAborted();
+  const release = takeMicrophoneLease();
+  try {
+    return await openMicrophoneUnlocked(deviceId, options, release);
+  } catch (error) {
+    release();
+    throw error;
   }
 }
 
@@ -372,9 +397,17 @@ async function attachPcmTap(
 export async function startAudioRecording(
   deviceId: string | undefined,
   onLevels: (levels: number[]) => void,
-  { strongNoiseReduction = false, taps }: { strongNoiseReduction?: boolean; taps?: RecorderTaps } = {},
+  { strongNoiseReduction = false, taps, signal, onSpeechFrame, maxQuietLeadInMs }: {
+    strongNoiseReduction?: boolean;
+    taps?: RecorderTaps;
+    signal?: AbortSignal;
+    /** The same waveform detector used to reject silent dictation. Not called if the analyser is suspended. */
+    onSpeechFrame?: (voiced: boolean) => void;
+    /** Optional voice-session cap: rotate only a fully quiet segment, keeping the same mic stream. */
+    maxQuietLeadInMs?: number;
+  } = {},
 ): Promise<RecorderSession> {
-  const mic = await openMicrophone(deviceId, { strongNoiseReduction });
+  const mic = await openMicrophone(deviceId, { strongNoiseReduction, signal });
   let pcmTap: PcmTapHandle | undefined;
 
   try {
@@ -386,16 +419,20 @@ export async function startAudioRecording(
     ];
     const mimeType = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
 
-    const recorder = mimeType
-      ? new MediaRecorder(mic.recorded, { mimeType })
-      : new MediaRecorder(mic.recorded);
-    const chunks: BlobPart[] = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) {
-        chunks.push(e.data);
-        taps?.onChunk?.(e.data);
-      }
+    const makeCapture = () => {
+      const recorder = mimeType
+        ? new MediaRecorder(mic.recorded, { mimeType })
+        : new MediaRecorder(mic.recorded);
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          chunks.push(e.data);
+          taps?.onChunk?.(e.data);
+        }
+      };
+      return { recorder, chunks };
     };
+    let capture = makeCapture();
 
     const read = createLevelReader(mic.analyser);
     let frames = 0;
@@ -407,6 +444,10 @@ export async function startAudioRecording(
       pcmTap = await attachPcmTap(mic, taps.pcm);
     }
     const clock = createRecordingClock();
+    let segmentStart = 0;
+    let lastVoicedAt = -Infinity;
+    let finishing = false;
+    let rotateQuiet = !!onSpeechFrame && !taps && (maxQuietLeadInMs ?? 0) > 0;
 
     const tick = () => {
       if (stopped) return;
@@ -416,12 +457,42 @@ export async function startAudioRecording(
         return;
       }
       const { levels, peak } = read();
-      frames += 1;
-      if (isVoicePeak(peak)) loudFrames += 1;
+      if (!onSpeechFrame || mic.audioCtx.state === 'running') {
+        const voiced = isVoicePeak(peak);
+        frames += 1;
+        if (voiced) {
+          loudFrames += 1;
+          if (rotateQuiet) lastVoicedAt = clock.elapsed();
+        }
+        onSpeechFrame?.(voiced);
+        if (rotateQuiet && !finishing && !voiced) {
+          const now = clock.elapsed();
+          if (now - segmentStart >= maxQuietLeadInMs! && now - lastVoicedAt >= 1_500) {
+            try {
+              // Each segment has its own valid container header. Never discard chunks
+              // from a still-active container, or reopen the mic/steal its lease here.
+              const replacement = makeCapture();
+              replacement.recorder.start(100);
+              const previous = capture.recorder;
+              capture = replacement;
+              segmentStart = now;
+              frames = loudFrames = 0;
+              previous.ondataavailable = null;
+              if (previous.state !== 'inactive') previous.stop();
+            } catch {
+              // A failed encoder replacement must not spin on every meter tick.
+              rotateQuiet = false;
+            }
+          }
+        }
+      }
       onLevels(levels);
     };
 
-    recorder.start(100);
+    capture.recorder.start(100);
+    // Assistant capture can be initiated through a global shortcut while this window is hidden.
+    // If autoplay suspended analysis, try to resume it without delaying capture or manual Stop.
+    if (onSpeechFrame && mic.audioCtx.state === 'suspended') void mic.audioCtx.resume().catch(() => {});
     // A timer, not requestAnimationFrame: animation frames nearly stop while the main
     // window is minimized or covered, and the HUD meter then crawls at about 1 FPS.
     timerId = setInterval(tick, 1000 / 60);
@@ -436,13 +507,15 @@ export async function startAudioRecording(
     return {
       stop: () =>
         new Promise((resolve, reject) => {
+          finishing = true;
+          const { recorder, chunks } = capture;
           const stopRecorder = new Promise<{ durationMs: number; heardSpeech?: boolean }>((resRec, rejRec) => {
             recorder.onerror = () => {
               rejRec(new Error('Audio recording failed'));
             };
             const finishRecorder = () => {
               clearInterval(timerId);
-              resRec({ durationMs: Math.max(400, clock.elapsed()), heardSpeech: heardSpeech(loudFrames, frames) });
+              resRec({ durationMs: Math.max(400, clock.elapsed() - segmentStart), heardSpeech: heardSpeech(loudFrames, frames) });
             };
             recorder.onstop = finishRecorder;
             // A recorder that already stopped on its own (the microphone went away) never fires
@@ -466,18 +539,21 @@ export async function startAudioRecording(
             });
         }),
       pause: () => {
+        const { recorder } = capture;
         if (stopped || clock.paused || recorder.state !== 'recording') return;
         recorder.pause();
         clock.pause();
         pcmTap?.pause();
       },
       resume: () => {
+        const { recorder } = capture;
         if (stopped || !clock.paused || recorder.state !== 'paused') return;
         recorder.resume();
         clock.resume();
         pcmTap?.resume();
       },
       cancel: () => {
+        const { recorder } = capture;
         try {
           if (recorder.state !== 'inactive') recorder.stop();
         } catch {

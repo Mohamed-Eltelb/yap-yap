@@ -40,6 +40,8 @@ import { SettingsSubdialog } from './SettingsSubdialog';
 import { SourceCategoriesDialog } from './SourceCategoriesDialog';
 import { OtherAppIcons, type ImportSource } from './OtherAppIcons';
 import { Toggle } from './Toggle';
+import { DesktopAssistantSetting } from './DesktopAssistantSetting';
+import { isDesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
 import { StartingStylesDialog } from './StartingStylesDialog';
 
 interface Props {
@@ -738,6 +740,11 @@ export function SettingsModal({
                         onChange={(val) => onUpdateSettings({ launchAtLogin: val })}
                       />
                     </div>
+
+                    <DesktopAssistantSetting
+                      shortcut={isDesktopAssistantShortcut(settings.desktopAssistantShortcut) ? settings.desktopAssistantShortcut : 'off'}
+                      onChange={desktopAssistantShortcut => onUpdateSettings({ desktopAssistantShortcut })}
+                    />
 
                     <div className="py-2.5">
                       <div id="yy-cleanup-heading" className="text-[13.5px] font-medium text-[var(--text-primary)]">

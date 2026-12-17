@@ -1,0 +1,430 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { app, BrowserWindow, globalShortcut, ipcMain, powerMonitor, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, normalizeDesktopAssistantIntent, normalizeDesktopAssistantOpenSpeech, parseDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
+import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
+import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
+import { appLabelKey, parseDesktopAssistantAppQuery, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
+import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS } from './desktopAssistantApproval';
+import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './desktopAssistantSessionClock';
+import { parseDesktopAssistantDiagnostic, describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
+import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName } from './desktopAssistantAppCatalog';
+import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
+
+const errors = {
+  busy: 'Finish the current dictation or microphone test, then try again.',
+  permission: 'Allow microphone access for Yap Yap in Windows Settings, then try again.',
+  provider: 'Set up a speech provider in Yap Yap’s Providers settings.',
+  failed: 'Could not finish that request. Check the microphone or speech provider and try again.',
+} as const;
+
+const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow | null) =>
+  Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame);
+
+export function createDesktopAssistant(deps: {
+  owner(): BrowserWindow | null;
+  canStart(): boolean;
+  isDev: boolean;
+  onActiveChange(): void;
+}) {
+  let overlay: BrowserWindow | null = null;
+  let readyOwner: BrowserWindow['webContents'] | undefined;
+  let state: AssistantPanelState | null = null;
+  let shortcut: DesktopAssistantShortcut = 'off';
+  let registeredShortcut: string | undefined;
+  let working: 'opening' | 'answering' | 'inventory' | 'diagnostic' | undefined;
+  let session: string | undefined;
+  let appPages: { labels: string[]; index: number } | undefined;
+  const approval = desktopAssistantApproval<DesktopAssistantDiagnostic>();
+  let started = false;
+  let timer: NodeJS.Timeout | undefined;
+  let rearming = false;
+  let lastResult: string | undefined;
+  const sessionClock = createDesktopAssistantSessionClock(endSession);
+
+  function sendToOwner(event: AssistantOwnerEvent) {
+    const owner = deps.owner();
+    if (owner && !owner.isDestroyed()) owner.webContents.send('desktop-assistant:owner-event', event);
+  }
+
+  function timerFor(ms: number) {
+    clearTimeout(timer);
+    timer = setTimeout(close, ms);
+  }
+
+  function update(next: AssistantPanelState) {
+    state = next;
+    if (overlay && !overlay.isDestroyed()) {
+      overlay.webContents.send('desktop-assistant:panel-state', state);
+      if (next.phase !== 'listening') overlay.webContents.send('desktop-assistant:level', 0);
+    }
+    if (next.phase === 'starting') timerFor(38_000);
+    else if (next.phase === 'listening') clearTimeout(timer);
+    else if (next.phase === 'thinking') timerFor(45_000);
+    else if (next.phase === 'error' || next.phase === 'ended') timerFor(12_000);
+    else if (next.phase === 'preview') timerFor(DESKTOP_ASSISTANT_APPROVAL_MS);
+  }
+
+  function stopCapture() {
+    sessionClock.stop();
+    if (state && session) sendToOwner({ kind: 'cancel', id: state.id, session });
+    session = undefined;
+    appPages = undefined;
+    approval.clear();
+    started = false;
+    rearming = false;
+    working = undefined;
+    lastResult = undefined;
+  }
+
+  function endSession(reason: AssistantSessionEnd) {
+    if (!state || !session) return;
+    const id = state.id;
+    stopCapture();
+    update({ phase: 'ended', id, message: reason === 'idle'
+      ? 'Microphone off after 3 minutes without a request. Start again when you’re ready.'
+      : 'Microphone off at the 15-minute session limit. Start again to continue.' });
+  }
+
+  function close() {
+    if (!state && !overlay) return;
+    clearTimeout(timer);
+    timer = undefined;
+    stopCapture();
+    state = null;
+    const window = overlay;
+    overlay = null;
+    if (window && !window.isDestroyed()) window.destroy();
+    deps.onActiveChange();
+  }
+
+  function beginVisibleTurn() {
+    if (started || rearming || state?.phase !== 'starting' || !overlay?.isVisible() || !session) return;
+    if (!deps.canStart()) {
+      stopCapture();
+      update({ phase: 'error', id: state.id, message: errors.busy });
+      return;
+    }
+    started = true;
+    sendToOwner({ kind: 'start', id: state.id, session });
+  }
+
+  function nextTurn(message?: string, defer = false) {
+    if (!state || !session || !overlay?.isVisible()) return;
+    started = false;
+    working = undefined;
+    rearming = defer;
+    approval.clear();
+    if (message !== undefined) lastResult = message;
+    const id = randomUUID();
+    update({ id, phase: 'starting', message: lastResult });
+    if (!defer) beginVisibleTurn();
+    else sessionClock.retryAfterEmpty(() => {
+      if (state?.id !== id) return;
+      rearming = false;
+      beginVisibleTurn();
+    });
+  }
+
+  function start(): boolean {
+    if (process.platform !== 'win32') return false;
+    if (state) {
+      const restart = state.phase === 'ended';
+      close();
+      if (!restart) return true;
+    }
+    const owner = deps.owner();
+    if (!owner || owner.isDestroyed() || readyOwner !== owner.webContents) return false;
+    const workArea = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    const width = Math.min(300, workArea.width);
+    const height = Math.min(188, workArea.height);
+    const window = new BrowserWindow({
+      width, height, x: Math.round(workArea.x + (workArea.width - width) / 2),
+      y: workArea.y + workArea.height - height - 24,
+      title: 'Yap Yap Desktop Assistant', show: false, frame: false, alwaysOnTop: true,
+      resizable: false, focusable: true, skipTaskbar: true, minimizable: false,
+      maximizable: false, fullscreenable: false, transparent: true, backgroundColor: '#00000000',
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, additionalArguments: ['--yapyap-desktop-assistant-ui'] },
+    });
+    overlay = window;
+    session = randomUUID();
+    state = { id: randomUUID(), phase: 'starting' };
+    deps.onActiveChange();
+    timerFor(38_000);
+    sessionClock.start();
+    window.webContents.on('will-frame-navigate', event => event.preventDefault());
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    window.on('closed', () => { if (overlay === window) close(); });
+    window.on('hide', () => { if (overlay === window) close(); });
+    window.webContents.on('render-process-gone', () => { if (overlay === window) close(); });
+    const load = deps.isDev
+      ? window.loadURL('http://localhost:5173/#/desktop-assistant')
+      : window.loadFile(path.join(__dirname, '../dist/index.html'), { hash: '/desktop-assistant' });
+    void load.catch(() => { if (overlay === window) close(); });
+    return true;
+  }
+
+  function registerShortcut(): boolean {
+    registeredShortcut = undefined;
+    if (process.platform !== 'win32' || shortcut === 'off') return true;
+    try {
+      if (!globalShortcut.register(shortcut, () => start())) return false;
+      registeredShortcut = shortcut;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function configure(value: unknown): boolean {
+    if (!isDesktopAssistantShortcut(value)) return false;
+    if (registeredShortcut) globalShortcut.unregister(registeredShortcut);
+    shortcut = value;
+    return registerShortcut();
+  }
+
+  async function openCommand(id: string, selected: DesktopAssistantCommand) {
+    if (state?.id !== id || state.phase !== 'thinking' || working || !overlay?.isVisible()) return;
+    // One final supported transcript is the user's instruction. Consume this turn before any asynchronous work.
+    working = 'opening';
+    const targetLabel = desktopAssistantTargetLabel(selected);
+    update({ phase: 'thinking', id, activity: 'opening', targetLabel });
+    const current = () => state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
+    const result = await executeApprovedDesktopAssistantCommand(selected, selected, {
+      platform: process.platform,
+      localAppData: process.env.LOCALAPPDATA,
+      programFiles: process.env.ProgramFiles,
+      getKnownFolder: name => app.getPath(name),
+      openFolder: target => shell.openPath(target),
+      canLaunch: () => current() && deps.canStart(),
+    }).catch(() => ({ ok: false as const, error: 'launch-failed' as const }));
+    if (!current()) return;
+    if (result.ok) nextTurn(`Opened ${targetLabel}.`);
+    else nextTurn(result.error === 'not-found'
+      ? `${desktopAssistantTargetLabel(selected)} was not found in a supported location.`
+      : 'Windows could not open that target.');
+  }
+
+  function classicAppCatalog() {
+    return createDesktopAssistantAppCatalog({
+      platform: process.platform,
+      appData: app.getPath('appData'),
+      programData: process.env.ProgramData,
+      localAppData: process.env.LOCALAPPDATA,
+      programFiles: process.env.ProgramFiles,
+      programFilesX86: process.env['ProgramFiles(x86)'],
+    });
+  }
+
+  function currentThinkingTurn(id: string) {
+    return state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
+  }
+
+  function nextAppPage() {
+    if (!appPages || appPages.index >= appPages.labels.length) {
+      nextTurn('No more results. Say “list installed apps” to start again.');
+      return;
+    }
+    const { labels, index } = appPages;
+    const page = labels.slice(index, index + 10);
+    appPages.index += page.length;
+    nextTurn(`Apps ${index + 1}–${appPages.index}: ${page.join(', ')}${appPages.index < labels.length ? '. Say “show more apps” for the next page.' : '.'}`);
+  }
+
+  async function findInstalledApps(id: string, request: DesktopAssistantAppQuery) {
+    if (!currentThinkingTurn(id) || working) return;
+    working = 'inventory';
+    const current = () => currentThinkingTurn(id);
+    if (request.kind === 'more') { nextAppPage(); return; }
+    const query = request.kind === 'find' ? request.name : '';
+    try {
+      const [classic, registered] = await Promise.all([
+        classicAppCatalog().eligibleLabels(current, label => rankDesktopAssistantApp(label, query) !== undefined),
+        readRegisteredDesktopAssistantApps(current),
+      ]);
+      if (!current()) return;
+      const labels = sortedDesktopAssistantAppLabels([...classic.labels, ...registered.map(app => app.label)], query);
+      if (!labels.length) { nextTurn('Couldn’t find any eligible apps for that request.'); return; }
+      if (request.kind === 'find') {
+        nextTurn(`Found: ${labels.slice(0, 5).join(', ')}. Say “Open” and the exact name.`);
+      } else {
+        appPages = { labels, index: 0 };
+        nextAppPage();
+      }
+    } catch {
+      if (current()) nextTurn('Couldn’t check the local app list.');
+    }
+  }
+
+  function showDiagnosticPreview(id: string, diagnostic: DesktopAssistantDiagnostic) {
+    if (!currentThinkingTurn(id) || working) return;
+    const token = approval.issue(id, diagnostic);
+    update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(diagnostic) });
+  }
+
+  async function actOnDiagnosticPreview(id: string, token: unknown, accepted: boolean) {
+    if (state?.id !== id || state.phase !== 'preview' || !overlay?.isVisible()) return;
+    const diagnostic = approval.consume(id, token);
+    if (!diagnostic) return;
+    sessionClock.verifyActivity();
+    if (!accepted) { nextTurn('Not run.'); return; }
+    working = 'diagnostic';
+    update({ id, phase: 'thinking' });
+    const current = () => working === 'diagnostic' && currentThinkingTurn(id);
+    try {
+      const result = await runDesktopAssistantDiagnostic(diagnostic, current);
+      if (current()) nextTurn(result.message.slice(0, 650));
+    } catch {
+      if (current()) nextTurn('Windows couldn’t run that check.');
+    }
+  }
+
+  async function openInstalledApp(id: string, name: string) {
+    if (state?.id !== id || state.phase !== 'thinking' || working || !overlay?.isVisible()) return;
+    working = 'opening';
+    update({ phase: 'thinking', id, activity: 'opening' });
+    const current = () => state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
+    try {
+      const canLaunch = () => current() && deps.canStart();
+      const [registered, classic] = await Promise.all([
+        readRegisteredDesktopAssistantApps(current),
+        classicAppCatalog().prepareOpen(name, canLaunch),
+      ]);
+      if (!current()) return;
+      const wanted = appLabelKey(name);
+      const exact = [...new Map(registered.filter(candidate => appLabelKey(candidate.label) === wanted)
+        .map(candidate => [candidate.aumid.toLowerCase(), candidate])).values()];
+      if (exact.length > 1 || classic.status === 'ambiguous' || (exact.length && classic.status === 'ready')) {
+        nextTurn('Several apps share that name. Say a distinct Start menu name.');
+        return;
+      }
+      if (exact.length && classic.status !== 'not-found') {
+        nextTurn('Couldn’t verify a unique app. Nothing opened.');
+        return;
+      }
+      let result;
+      if (exact.length === 1) {
+        update({ phase: 'thinking', id, activity: 'opening', targetLabel: exact[0].label });
+        result = activateRegisteredDesktopAssistantApp(exact[0], canLaunch);
+      } else if (classic.status === 'ready') {
+        update({ phase: 'thinking', id, activity: 'opening', targetLabel: classic.label });
+        result = await classic.launch();
+      } else result = classic;
+      if (!current()) return;
+      if (result.status === 'opened') nextTurn(`Opened ${result.label}.`);
+      else if (result.status === 'not-found') {
+        const closeNames = sortedDesktopAssistantAppLabels(registered.map(candidate => candidate.label), name);
+        const compact = (value: string) => appLabelKey(value).replace(/[^\p{L}\p{N}]/gu, '');
+        const suggestion = closeNames[0] ?? registered.find(candidate => compact(candidate.label) === compact(name))?.label;
+        nextTurn(suggestion ? `No exact match. Try “Open ${suggestion}”.` : 'No exact match. Say “find” and the app name.');
+      }
+      else nextTurn('Windows could not open that app.');
+    } catch {
+      if (current()) nextTurn('Could not check installed apps. Try again.');
+    }
+  }
+
+  function handleUpdate(value: unknown) {
+    if (!state || !started || !value || typeof value !== 'object') return;
+    const msg = value as AssistantOwnerUpdate;
+    if (msg.id !== state.id) return;
+    const id = state.id;
+    if (msg.phase === 'level' && state.phase === 'listening') {
+      if (Number.isFinite(msg.level) && msg.level >= 0 && msg.level <= 1 && overlay?.isVisible()) {
+        overlay.webContents.send('desktop-assistant:level', msg.level);
+      }
+    } else if (msg.phase === 'listening' && state.phase === 'starting') {
+      update({ phase: 'listening', id, message: state.message });
+    } else if (msg.phase === 'thinking' && state.phase === 'listening') {
+      update({ phase: 'thinking', id });
+    } else if (msg.phase === 'error' && !working && (state.phase === 'starting' || state.phase === 'listening' || state.phase === 'thinking')
+      && Object.hasOwn(errors, msg.code)) {
+      stopCapture();
+      update({ phase: 'error', id, message: errors[msg.code] });
+    } else if (msg.phase === 'empty-turn' && state.phase === 'thinking' && !working) {
+      nextTurn(undefined, true);
+    } else if (msg.phase === 'too-long' && state.phase === 'thinking' && !working) {
+      sessionClock.verifyActivity();
+      nextTurn('Try a shorter request.');
+    } else if (msg.phase === 'transcribed' && state.phase === 'thinking' && !working
+      && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
+      sessionClock.verifyActivity();
+      // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
+      const intent = normalizeDesktopAssistantIntent(msg.text);
+      const opening = normalizeDesktopAssistantOpenSpeech(intent);
+      const isOpen = /^open(?:\s|[.!?,]|$)/i.test(opening);
+      const isRun = /^(?:run|execute)(?:\s|$)/i.test(intent);
+      const diagnostic = parseDesktopAssistantDiagnostic(intent);
+      const query = parseDesktopAssistantAppQuery(intent);
+      const command = parseDesktopAssistantCommand(opening);
+      const name = !command && parseDesktopAssistantAppName(opening);
+      if (diagnostic || query || command || name || isOpen || isRun) sendToOwner({ kind: 'discard-speech', id });
+      if (diagnostic) showDiagnosticPreview(id, diagnostic);
+      else if (query) void findInstalledApps(id, query);
+      else if (command) void openCommand(id, command);
+      else if (name) void openInstalledApp(id, name);
+      else if (isOpen) {
+        nextTurn('Say “open” followed by one app name.');
+      } else if (isRun) {
+        nextTurn('Only built-in Windows checks are supported. Try “check Windows version” or “check drive space”.');
+      } else {
+        working = 'answering';
+        sendToOwner({ kind: 'ask', id });
+      }
+    } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {
+      update({ phase: 'thinking', id, activity: 'searching' });
+    } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'
+      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
+      update({ phase: 'thinking', id, activity: 'answering', message: msg.text });
+    } else if (msg.phase === 'answered' && state.phase === 'thinking' && working === 'answering'
+      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
+      nextTurn(msg.text);
+    }
+  }
+
+  function install() {
+    if (process.platform !== 'win32') return;
+    ipcMain.on('desktop-assistant:owner-ready', event => {
+      if (!isOwnFrame(event, deps.owner())) return;
+      const sender = event.sender;
+      if (readyOwner === sender) return;
+      readyOwner = sender;
+      const lost = () => {
+        if (readyOwner !== sender) return;
+        readyOwner = undefined;
+        sender.removeListener('destroyed', lost);
+        sender.removeListener('render-process-gone', lost);
+        sender.removeListener('did-start-navigation', navigating);
+        close();
+      };
+      const navigating = (details: Electron.Event & { isMainFrame: boolean; isSameDocument: boolean }) => {
+        if (details.isMainFrame && !details.isSameDocument) lost();
+      };
+      sender.once('destroyed', lost);
+      sender.on('render-process-gone', lost);
+      sender.on('did-start-navigation', navigating);
+    });
+    ipcMain.handle('desktop-assistant:configure', (event, value: unknown) => isOwnFrame(event, deps.owner()) && configure(value));
+    ipcMain.handle('desktop-assistant:start', event => isOwnFrame(event, deps.owner()) && start());
+    ipcMain.handle('desktop-assistant:panel-ready', event => {
+      if (!isOwnFrame(event, overlay) || !overlay || !state) return null;
+      if (!started && state.phase === 'starting') {
+        overlay.showInactive();
+        if (!overlay.isVisible()) { close(); return null; }
+        beginVisibleTurn();
+      }
+      return state;
+    });
+    ipcMain.on('desktop-assistant:owner-update', (event, value: unknown) => { if (isOwnFrame(event, deps.owner())) handleUpdate(value); });
+    ipcMain.on('desktop-assistant:control', (event, id: unknown, action: unknown, token: unknown) => {
+      if (!isOwnFrame(event, overlay) || !state || id !== state.id) return;
+      if (action === 'cancel' || action === 'stop') close();
+      else if (action === 'approve' || action === 'reject') void actOnDiagnosticPreview(state.id, token, action === 'approve');
+    });
+    powerMonitor.on('suspend', close);
+    powerMonitor.on('lock-screen', close);
+    app.on('before-quit', close);
+  }
+
+  return { install, registerShortcut, close, isActive: () => Boolean(state) };
+}

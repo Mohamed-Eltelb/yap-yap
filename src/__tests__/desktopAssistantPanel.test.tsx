@@ -1,0 +1,188 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { DesktopAssistantPanelView } from '../components/DesktopAssistantPanel';
+
+afterEach(cleanup);
+it('shows the listening status and a visible Stop control without an Open control', () => {
+  const control = vi.fn();
+  render(<DesktopAssistantPanelView state={{ phase: 'listening', id: 't' }} control={control} />);
+  expect(screen.getByRole('status').textContent).toContain('Microphone on');
+  expect(screen.queryByRole('button', { name: /open/i })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  expect(control).toHaveBeenCalledExactlyOnceWith('stop');
+});
+
+it('shows the last text response while visibly listening for a follow-up', () => {
+  const control = vi.fn();
+  render(<DesktopAssistantPanelView state={{ phase: 'listening', message: 'Asked Windows to open Zed.', id: 't' }} control={control} />);
+  expect(control).not.toHaveBeenCalled();
+  expect(screen.getByRole('status').textContent).toContain('Listening');
+  expect(screen.getByLabelText('Assistant response').textContent).toContain('Asked Windows to open Zed.');
+  expect(screen.getAllByRole('button')).toHaveLength(1);
+});
+
+it('shows actual search status with microphone off and immediate Stop', () => {
+  const control = vi.fn();
+  render(<DesktopAssistantPanelView state={{ phase: 'thinking', activity: 'searching', id: 't' }} control={control} />);
+  expect(screen.getByRole('status').textContent).toContain('Searching the web');
+  expect(screen.getByRole('status').textContent).toContain('Microphone off');
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  expect(control).toHaveBeenCalledExactlyOnceWith('stop');
+});
+
+
+it('renders the opening action as plain text without writing animation', () => {
+  const message = '<open> Discord</open>';
+  render(<DesktopAssistantPanelView state={{ phase: 'thinking', activity: 'opening', id: 't', targetLabel: 'Discord', message }} control={vi.fn()} />);
+  expect(screen.getByRole('main').getAttribute('data-phase')).toBe('opening');
+  expect(screen.getByRole('status').textContent).toContain('Opening Discord…');
+  const detail = screen.getByRole('main').querySelector('.yy-assistant-detail');
+  expect(detail?.textContent).toBe(message);
+  expect(detail?.querySelector('.yy-assistant-answer-caret')).toBeNull();
+  expect(detail?.querySelector('open')).toBeNull();
+  expect(screen.queryByRole('img')).toBeNull();
+});
+
+it('clamps audio levels and stops listening to them in other phases', () => {
+  const dispose = vi.fn();
+  const subscribe = vi.fn((event: (level: number) => void) => {
+    event(2);
+    return dispose;
+  });
+  const control = vi.fn();
+  const view = render(<DesktopAssistantPanelView state={{ phase: 'listening', id: 't' }} control={control} subscribeLevel={subscribe} />);
+  const orb = screen.getByRole('main').querySelector<HTMLElement>('.yy-assistant-orb');
+  expect(orb?.style.getPropertyValue('--yy-assistant-level')).toBe('1');
+  expect(orb?.getAttribute('aria-hidden')).toBe('true');
+  expect(orb?.querySelectorAll('.yy-assistant-sphere')).toHaveLength(1);
+  expect(orb?.querySelector('svg, i')).toBeNull();
+  view.rerender(<DesktopAssistantPanelView state={{ phase: 'thinking', id: 't' }} control={control} subscribeLevel={subscribe} />);
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(subscribe).toHaveBeenCalledOnce();
+  expect(orb?.style.getPropertyValue('--yy-assistant-level')).toBe('0');
+});
+
+it('keeps result copy scrollable and stop present in the text pill', () => {
+  const message = 'Here is the answer. '.repeat(35);
+  render(<DesktopAssistantPanelView state={{ phase: 'listening', message, id: 't' }} control={vi.fn()} />);
+  const main = screen.getByRole('main');
+  expect(main.getAttribute('data-result')).toBe('true');
+  expect(screen.getByLabelText('Assistant response').getAttribute('tabindex')).toBe('0');
+  expect(screen.getByRole('button', { name: 'Stop' }).closest('.yy-assistant-pill')).toBeTruthy();
+});
+
+it('does not add a shortcut-only dismissal or an interactive orb', () => {
+  render(<DesktopAssistantPanelView state={{ phase: 'error', message: 'Check your microphone.', id: 't' }} control={vi.fn()} />);
+  expect((screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getAllByRole('button')).toHaveLength(1);
+  expect(screen.queryByText('Esc')).toBeNull();
+});
+
+it('keeps partial answer text visible without announcing it on every token', () => {
+  render(<DesktopAssistantPanelView state={{ phase: 'thinking', activity: 'answering', message: 'First part', id: 't' }} control={vi.fn()} />);
+  expect(screen.getByRole('status').textContent).toContain('Answering');
+  expect(screen.getByText('First part').closest('p')?.getAttribute('aria-live')).toBe('off');
+});
+
+it('shows the exact command only as text and sends approval or rejection only from explicit clicks', () => {
+  const control = vi.fn();
+  const command = 'system.windows-version';
+  render(<DesktopAssistantPanelView state={{
+    phase: 'preview', id: 'session-1', token: 'action-1', title: 'Read Windows version', command,
+  }} control={control} />);
+  const group = screen.getByRole('group', { name: 'Command approval' });
+  expect(group.querySelector('code')?.textContent).toBe(command);
+  expect(group.textContent).not.toContain('action-1');
+  expect(screen.getByRole('status').textContent).toContain('Microphone off.');
+  expect(control).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  expect(control.mock.calls).toEqual([['reject', 'action-1'], ['approve', 'action-1'], ['stop']]);
+});
+
+it('renders command preview values with React text escaping and passes a replacement approval token', () => {
+  const control = vi.fn();
+  const command = '<not-html>fixed</not-html>';
+  const state = { phase: 'preview' as const, id: 'session-1', token: 'first', title: 'Read Windows version', command };
+  const view = render(<DesktopAssistantPanelView state={state} control={control} />);
+  expect(screen.getByText(command).querySelector('not-html')).toBeNull();
+  view.rerender(<DesktopAssistantPanelView state={{ ...state, token: 'second' }} control={control} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(control).toHaveBeenCalledExactlyOnceWith('approve', 'second');
+});
+
+it('paints full provider chunks immediately, animating only the added tail until the final answer', () => {
+  const control = vi.fn();
+  const stream = { phase: 'thinking' as const, activity: 'answering' as const, id: 't' };
+  const view = render(<DesktopAssistantPanelView state={{ ...stream, message: 'First' }} control={control} />);
+  const detail = screen.getByLabelText('Assistant response');
+  expect(detail.textContent).toBe('First');
+  expect(detail.querySelector('.yy-assistant-answer-tail')?.textContent).toBe('First');
+  const caret = detail.querySelector('.yy-assistant-answer-caret');
+  expect(caret?.getAttribute('aria-hidden')).toBe('true');
+
+  view.rerender(<DesktopAssistantPanelView state={{ ...stream, message: 'First real chunk' }} control={control} />);
+  expect(detail.textContent).toBe('First real chunk');
+  expect(detail.querySelector('.yy-assistant-answer-tail')?.textContent).toBe(' real chunk');
+  expect(detail.querySelector('.yy-assistant-answer-caret')).toBe(caret);
+  expect(screen.getByRole('main').querySelector('div[aria-live=polite].yy-assistant-sr-only')?.textContent).toBe('');
+
+  view.rerender(<DesktopAssistantPanelView state={{ phase: 'listening', id: 'next', message: 'First real chunk.' }} control={control} />);
+  expect(detail.textContent).toBe('First real chunk.');
+  expect(detail.querySelector('.yy-assistant-answer-tail, .yy-assistant-answer-caret')).toBeNull();
+  expect(screen.getByRole('main').querySelector('div[aria-live=polite].yy-assistant-sr-only')?.textContent).toBe('First real chunk.');
+});
+
+it('replaces a corrected snapshot without duplicating any earlier text', () => {
+  const control = vi.fn();
+  const stream = { phase: 'thinking' as const, activity: 'answering' as const, id: 't' };
+  const view = render(<DesktopAssistantPanelView state={{ ...stream, message: 'Old draft' }} control={control} />);
+  view.rerender(<DesktopAssistantPanelView state={{ ...stream, message: 'Corrected draft' }} control={control} />);
+  expect(screen.getByLabelText('Assistant response').textContent).toBe('Corrected draft');
+});
+
+it('follows new chunks only while at the bottom, including when the reply becomes final', () => {
+  const control = vi.fn();
+  const stream = { phase: 'thinking' as const, activity: 'answering' as const, id: 't' };
+  const view = render(<DesktopAssistantPanelView state={{ ...stream, message: 'First' }} control={control} />);
+  const detail = screen.getByLabelText('Assistant response');
+  let height = 100;
+  Object.defineProperties(detail, {
+    clientHeight: { configurable: true, value: 50 },
+    scrollHeight: { configurable: true, get: () => height },
+  });
+  detail.scrollTop = 50;
+  fireEvent.scroll(detail);
+
+  height = 130;
+  view.rerender(<DesktopAssistantPanelView state={{ ...stream, message: 'First expansion' }} control={control} />);
+  expect(detail.scrollTop).toBeGreaterThanOrEqual(80);
+
+  detail.scrollTop = 12;
+  fireEvent.scroll(detail);
+  height = 160;
+  view.rerender(<DesktopAssistantPanelView state={{ ...stream, message: 'First expansion while scrolled up' }} control={control} />);
+  expect(detail.scrollTop).toBe(12);
+  view.rerender(<DesktopAssistantPanelView state={{ phase: 'listening', id: 'next', message: 'First expansion while scrolled up.' }} control={control} />);
+  expect(detail.scrollTop).toBe(12);
+});
+
+it('keeps status-only states free of answer text and writing animation', () => {
+  render(<DesktopAssistantPanelView state={{ phase: 'thinking', activity: 'searching', id: 't' }} control={vi.fn()} />);
+  expect(screen.queryByLabelText('Assistant response')).toBeNull();
+  expect(screen.getByRole('main').querySelector('.yy-assistant-answer-caret')).toBeNull();
+});
+
+it('keeps a split accented character or emoji together in the newly animated tail', () => {
+  const control = vi.fn();
+  const stream = { phase: 'thinking' as const, activity: 'answering' as const, id: 't' };
+  const view = render(<DesktopAssistantPanelView state={{ ...stream, message: 'Cafe' }} control={control} />);
+  view.rerender(<DesktopAssistantPanelView state={{ ...stream, message: 'Cafe\u0301 👩' }} control={control} />);
+  const detail = screen.getByLabelText('Assistant response');
+  expect(detail.querySelector('.yy-assistant-answer-tail')?.textContent).toBe('e\u0301 👩');
+  view.rerender(<DesktopAssistantPanelView state={{ ...stream, message: 'Cafe\u0301 👩‍🔬' }} control={control} />);
+  expect(detail.querySelector('.yy-assistant-answer-tail')?.textContent).toBe('👩‍🔬');
+  expect(detail.querySelector('p')?.getAttribute('dir')).toBe('auto');
+});

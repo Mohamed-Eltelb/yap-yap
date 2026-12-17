@@ -171,6 +171,7 @@ export interface SettingsState {
   liveTranscription: boolean;
   appearance: AppearanceMode;
   launchAtLogin: boolean;
+  desktopAssistantShortcut?: import('../../electron/desktopAssistantProtocol').DesktopAssistantShortcut;
   autoPaste: boolean;
   /** Leaves the dictation on the clipboard after delivery. Off restores what was there before. */
   keepOnClipboard: boolean;

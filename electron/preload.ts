@@ -3,10 +3,35 @@ import type { HudAction, ShortcutPhase } from './hudActions';
 import type { LiveSocketEvent } from './liveSocket';
 import type { ShortcutGroup, TransformShortcut } from './shortcutBindings';
 import { contextBridge, ipcRenderer } from 'electron';
+import type { AssistantOwnerEvent, AssistantPanelState, DesktopAssistantBridge } from './desktopAssistantProtocol';
 
-contextBridge.exposeInMainWorld('yapyap', {
+function subscribeAssistant<T>(channel: string, cb: (state: T) => void): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, state: T) => cb(state);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
+const desktopAssistant: DesktopAssistantBridge = {
+  configure: shortcut => ipcRenderer.invoke('desktop-assistant:configure', shortcut),
+  start: () => ipcRenderer.invoke('desktop-assistant:start'),
+  ownerReady: () => ipcRenderer.send('desktop-assistant:owner-ready'),
+  ownerUpdate: update => ipcRenderer.send('desktop-assistant:owner-update', update),
+  onOwnerEvent: cb => subscribeAssistant<AssistantOwnerEvent>('desktop-assistant:owner-event', cb),
+  panelReady: () => ipcRenderer.invoke('desktop-assistant:panel-ready'),
+  control: (id, action, token) => ipcRenderer.send('desktop-assistant:control', id, action, token),
+  onPanelState: cb => subscribeAssistant<AssistantPanelState>('desktop-assistant:panel-state', cb),
+  onLevel: cb => subscribeAssistant<number>('desktop-assistant:level', cb),
+};
+
+const isAssistantPanel = process.argv.includes('--yapyap-desktop-assistant-ui') || window.location.hash === '#/desktop-assistant';
+if (process.platform === 'win32' && isAssistantPanel) {
+  // This renderer does not have access to the main window’s provider/store/paste bridge.
+  const { panelReady, control, onPanelState, onLevel } = desktopAssistant;
+  contextBridge.exposeInMainWorld('yapyap', { isElectron: true, platform: process.platform, desktopAssistant: { panelReady, control, onPanelState, onLevel } });
+} else contextBridge.exposeInMainWorld('yapyap', {
   isElectron: true,
   platform: process.platform,
+  ...(process.platform === 'win32' ? { desktopAssistant } : {}),
   updates: {
     get: () => ipcRenderer.invoke('update:get'),
     check: () => ipcRenderer.invoke('update:check'),
@@ -114,7 +139,7 @@ contextBridge.exposeInMainWorld('yapyap', {
   cancelApiRequest: (requestId: string) => ipcRenderer.send('api:request-cancel', requestId),
   /** Sends a request whose reply arrives in pieces, passing each piece to `onChunk` as it comes. */
   apiStream: (
-    req: { url: string; method: string; headers: Record<string, string>; bodyText?: string },
+    req: { url: string; method: string; headers: Record<string, string>; bodyText?: string; requestId?: string },
     onChunk: (text: string) => void
   ) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;

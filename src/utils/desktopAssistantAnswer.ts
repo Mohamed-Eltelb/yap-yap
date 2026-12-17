@@ -1,0 +1,41 @@
+const asksForDetail = /\b(?:in detail|more detail|more background|go deeper|elaborate|step[- ]by[- ]step|walk me through|long(?:er)? answer|comprehensive|thorough(?:ly)?|in depth)\b|(?:بالتفصيل|تفاصيل أكتر|تفاصيل أكثر|خطوة بخطوة|شرح مفصل)/iu;
+
+export function desktopAssistantAnswerBudget(transcript: string): { words: number; characters: number } {
+  return asksForDetail.test(transcript) ? { words: 100, characters: 680 } : { words: 30, characters: 220 };
+}
+
+/** Do not show a model simply echoing the original speech before its answer. */
+export function withoutDesktopAssistantEcho(text: string, speech: string, final: boolean): string {
+  const reply = text.trimStart();
+  const phrase = speech.trim();
+  if (!phrase || !reply) return reply;
+  const spoken = phrase.toLowerCase();
+  const form = reply.toLowerCase();
+  const echoes = [spoken, '"' + spoken + '"', '“' + spoken + '”', 'question: ' + spoken];
+  for (const echo of echoes) {
+    if (form === echo || (!final && echo.startsWith(form))) return '';
+    if (form.startsWith(echo)) {
+      const rest = reply.slice(echo.length);
+      if (/^[ \t]*(?:\r?\n|—|–|:)/u.test(rest)) return rest.replace(/^[ \t]*(?:\r?\n|—|–|:)\s*/u, '');
+    }
+  }
+  return reply;
+}
+
+/** Bound text shown in the tiny HUD, including provider output that ignores its instructions. */
+export function boundDesktopAssistantAnswer(text: string, budget: ReturnType<typeof desktopAssistantAnswerBudget>, final: boolean): string {
+  const clean = text.trim();
+  if (!clean) return '';
+  const words = clean.match(/\S+/gu) ?? [];
+  if (words.length <= budget.words && clean.length <= budget.characters) return clean;
+  const withinChars = Array.from(clean).slice(0, budget.characters - (final ? 1 : 0)).join('');
+  const withinWords = Array.from(withinChars.matchAll(/\S+/gu));
+  const excess = withinWords[budget.words]?.index;
+  let bounded = excess === undefined ? withinChars : withinChars.slice(0, excess);
+  if (excess === undefined && clean.length > withinChars.length && !/\s/u.test(clean[bounded.length] ?? '')) {
+    // Keep complete Latin words unless a single token or an unspaced language fills the budget.
+    const boundary = bounded.search(/\s+\S*$/u);
+    if (boundary > budget.characters * 0.65) bounded = bounded.slice(0, boundary);
+  }
+  return bounded.trimEnd() + (final ? '…' : '');
+}

@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { act, cleanup, render } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AssistantOwnerEvent } from '../../electron/desktopAssistantProtocol';
+import type { RecorderSession } from '../utils/audioRecorder';
+import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS, ASSISTANT_QUIET_LEAD_IN_MS } from '../utils/useDesktopAssistant';
+import { createDefaultProviders } from '../services/providers/catalog';
+
+const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn() }));
+vi.mock('../utils/audioRecorder', () => ({ startAudioRecording: mocks.record }));
+vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer }));
+
+let emit: (event: AssistantOwnerEvent) => void;
+const report = vi.fn();
+function TestOwner() {
+  useDesktopAssistant({
+    active: true,
+    provider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
+    answerProvider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
+    microphoneId: 'default', strongNoiseReduction: false, spokenLanguages: [], languageVariants: [],
+  });
+  return null;
+}
+function fakeRecorder() {
+  return {
+    cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
+    stop: vi.fn(async () => ({
+      blob: new Blob(['silence fixture']), durationMs: 400, dataUrl: '',
+      mimeType: 'audio/webm', heardSpeech: true,
+    })),
+  } satisfies RecorderSession;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  vi.clearAllMocks();
+  Object.defineProperty(window, 'yapyap', { configurable: true, value: {
+    desktopAssistant: {
+      ownerReady: vi.fn(),
+      ownerUpdate: report,
+      onOwnerEvent: (cb: typeof emit) => { emit = cb; return vi.fn(); },
+    },
+  } });
+});
+afterEach(() => { cleanup(); delete window.yapyap; vi.useRealTimers(); });
+
+it('stops the mic and transcribes a finalized utterance after a pause without manual input', async () => {
+  const recorder = fakeRecorder();
+  mocks.record.mockResolvedValueOnce(recorder);
+  mocks.transcribe.mockResolvedValueOnce('Open Zed.');
+  render(<TestOwner />);
+  expect(mocks.record).not.toHaveBeenCalled();
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+  expect(report).toHaveBeenCalledWith({ phase: 'listening', id: 'a' });
+  const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
+  frame(true); frame(true); frame(true);
+  await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS - 100);
+  frame(true);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(mocks.transcribe).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  expect(recorder.stop).toHaveBeenCalledOnce();
+  expect(recorder.stop.mock.invocationCallOrder[0]).toBeLessThan(mocks.transcribe.mock.invocationCallOrder[0]);
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.' });
+  await act(async () => emit({ kind: 'discard-speech', id: 'a' }));
+  await act(async () => emit({ kind: 'ask', id: 'a' }));
+  expect(mocks.answer).not.toHaveBeenCalled();
+});
+
+it('immediately closes a recorder resolving after the turn was cancelled and sends no audio', async () => {
+  let resolve: (recorder: RecorderSession) => void = () => {};
+  const recorder = fakeRecorder();
+  mocks.record.mockImplementationOnce(() => new Promise(next => { resolve = next; }));
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'b', session: 's' }));
+  await act(async () => emit({ kind: 'cancel', id: 'b', session: 's' }));
+  await act(async () => resolve(recorder));
+  expect(recorder.cancel).toHaveBeenCalledOnce();
+  expect(report).not.toHaveBeenCalled();
+  expect(mocks.transcribe).not.toHaveBeenCalled();
+});
+
+it('stays listening beyond the old quiet timeout, ignores isolated peaks, and hears a later command', async () => {
+  const recorder = fakeRecorder();
+  mocks.record.mockResolvedValueOnce(recorder);
+  mocks.transcribe.mockResolvedValueOnce('Open Discord.');
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'idle', session: 's' }));
+  const options = mocks.record.mock.calls[0][2];
+  expect(options.maxQuietLeadInMs).toBe(ASSISTANT_QUIET_LEAD_IN_MS);
+  for (let i = 0; i < 4; i++) {
+    options.onSpeechFrame(true);
+    await vi.advanceTimersByTimeAsync(5_500);
+  }
+  expect(recorder.cancel).not.toHaveBeenCalled();
+  expect(recorder.stop).not.toHaveBeenCalled();
+  expect(mocks.transcribe).not.toHaveBeenCalled();
+  expect(report).toHaveBeenLastCalledWith({ phase: 'listening', id: 'idle' });
+  options.onSpeechFrame(true); options.onSpeechFrame(true); options.onSpeechFrame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  expect(recorder.stop).toHaveBeenCalledOnce();
+  expect(mocks.transcribe).toHaveBeenCalledOnce();
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'idle', text: 'Open Discord.' });
+});
+
+it('does not upload an empty local recording and never retries after the controlling session stops', async () => {
+  const recorder = fakeRecorder();
+  recorder.stop.mockResolvedValueOnce({
+    blob: new Blob([]), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true,
+  });
+  mocks.record.mockResolvedValueOnce(recorder);
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'empty', session: 's' }));
+  const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
+  frame(true); frame(true); frame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'empty-turn', id: 'empty' });
+  expect(mocks.transcribe).not.toHaveBeenCalled();
+  await act(async () => emit({ kind: 'cancel', id: 'empty', session: 's' }));
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(mocks.record).toHaveBeenCalledOnce();
+  expect(mocks.answer).not.toHaveBeenCalled();
+});
+
+it('classifies empty speech-provider output as recoverable and accepts a later turn', async () => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder()).mockResolvedValueOnce(fakeRecorder());
+  mocks.transcribe.mockResolvedValueOnce('   ').mockResolvedValueOnce('Open Zed.');
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'noise', session: 's' }));
+  const firstFrame = mocks.record.mock.calls[0][2].onSpeechFrame;
+  firstFrame(true); firstFrame(true); firstFrame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'empty-turn', id: 'noise' });
+  await act(async () => emit({ kind: 'start', id: 'real', session: 's' }));
+  firstFrame(true); firstFrame(true); firstFrame(true);
+  await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS);
+  expect(mocks.transcribe).toHaveBeenCalledOnce();
+  const secondFrame = mocks.record.mock.calls[1][2].onSpeechFrame;
+  secondFrame(true); secondFrame(true); secondFrame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'real', text: 'Open Zed.' });
+  expect(mocks.answer).not.toHaveBeenCalled();
+});
+
+it('hands questions to Ask Anything only after main requests it, aborting when the visible session stops', async () => {
+  let resolve: (out: {answer: string}) => void = () => {};
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.transcribe.mockResolvedValueOnce('What is a comet?');
+  mocks.answer.mockImplementationOnce((_q, _mode, _provider, options) => {
+    options.onWebSearch();
+    return new Promise(next => { resolve = next; });
+  });
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'q', session: 's' }));
+  const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
+  frame(true); frame(true); frame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  expect(mocks.answer).not.toHaveBeenCalled();
+  await act(async () => emit({ kind: 'ask', id: 'q' }));
+  expect(mocks.answer).toHaveBeenCalledExactlyOnceWith('What is a comet?', 'ask', expect.anything(),
+    expect.objectContaining({ canOpenWebsites: false, dictionaryWords: [], signal: expect.anything() }));
+  expect(report).toHaveBeenLastCalledWith({ phase: 'searching', id: 'q' });
+  const signal = mocks.answer.mock.calls[0][3].signal;
+  await act(async () => emit({ kind: 'cancel', id: 'q', session: 's' }));
+  expect(signal.aborted).toBe(true);
+  await act(async () => resolve({ answer: 'Old result must not display' }));
+  expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'answered' }));
+});

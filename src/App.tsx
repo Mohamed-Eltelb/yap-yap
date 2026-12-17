@@ -69,6 +69,9 @@ import { playInteractionSound } from './utils/sounds';
 import { deliverDictationResult } from './utils/dictationResult';
 import { answerAsPlainText } from './utils/answerText';
 import { createHudHitRectReporter } from './utils/hudMouseGate';
+import { useDesktopAssistant } from './utils/useDesktopAssistant';
+import { takeMicrophoneLease } from './utils/microphoneLease';
+import { isDesktopAssistantShortcut } from '../electron/desktopAssistantProtocol';
 
 function normalizeKey(e: KeyboardEvent): string {
   if (e.code === 'AltRight') return 'Right Alt';
@@ -191,6 +194,20 @@ export function App() {
 
   const isHudRoute =
     typeof window !== 'undefined' && window.location.hash === '#/hud';
+  useDesktopAssistant({
+    active: hydrated && !isHudRoute,
+    provider: appState.providers[appState.settings.activeSttProvider],
+    answerProvider: appState.settings.activeLlmProvider === 'none' ? undefined : appState.providers[appState.settings.activeLlmProvider],
+    microphoneId: appState.settings.microphoneId,
+    strongNoiseReduction: appState.settings.strongNoiseReduction,
+    spokenLanguages: appState.settings.spokenLanguages,
+    languageVariants: appState.settings.languageVariants,
+  });
+  const assistantShortcut = isDesktopAssistantShortcut(appState.settings.desktopAssistantShortcut)
+    ? appState.settings.desktopAssistantShortcut : 'off';
+  useEffect(() => {
+    if (hydrated && !isHudRoute) void window.yapyap?.desktopAssistant?.configure(assistantShortcut).catch(() => {});
+  }, [assistantShortcut, hydrated, isHudRoute]);
   const useFloatingHud = Boolean(window.yapyap?.isElectron && appState.settings.floatingHud);
   const showFloatingHud = useFloatingHud || Boolean(window.yapyap?.isElectron && hud.transformName);
 
@@ -1414,6 +1431,10 @@ export function App() {
         }
       }
 
+      if (takeMicrophoneLease.isInUse()) {
+        setHud({ status: 'error', mode, levels: [], errorText: 'Finish Desktop Assistant or the microphone test before dictating.' });
+        return;
+      }
       const start = Symbol();
       recorderStartRef.current = start;
       openedTargetsDuringRecording.current = false;

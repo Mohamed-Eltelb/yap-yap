@@ -123,6 +123,7 @@ beforeEach(() => {
   };
 
   class FakeAudioContext {
+    state = 'running';
     sampleRate = 48000;
     destination = fakeDestination;
     audioWorklet = { addModule: addModuleMock };
@@ -184,6 +185,33 @@ describe('startAudioRecording taps', () => {
     await expect(startAudioRecording(undefined, () => {})).rejects.toThrow('Audio graph failed');
     expect(trackStopMock).toHaveBeenCalledTimes(1);
     expect(audioCtxCloseMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls over quiet assistant audio without closing or reacquiring the same stream', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    const session = await startAudioRecording(undefined, () => {}, {
+      onSpeechFrame: () => {}, maxQuietLeadInMs: 500,
+    });
+    let stopped = false;
+    try {
+      const original = lastRecorder!;
+      original.emitChunk(new Blob(['old quiet container']));
+      vi.advanceTimersByTime(600);
+      const replacement = lastRecorder!;
+      expect(replacement).not.toBe(original);
+      expect(original.state).toBe('inactive');
+      expect(replacement.state).toBe('recording');
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+      expect(trackStopMock).not.toHaveBeenCalled();
+      replacement.trailingChunk = null;
+      replacement.emitChunk(new Blob(['new']));
+      const result = await session.stop();
+      stopped = true;
+      expect(result.blob.size).toBe(3);
+      expect(trackStopMock).toHaveBeenCalledOnce();
+    } finally {
+      if (!stopped) session.cancel();
+    }
   });
 
   it('forwards each chunk to onChunk', async () => {
@@ -387,11 +415,23 @@ describe('startAudioRecording taps', () => {
   });
 
   it('skips the lowpass when the context rate is not above the target rate', async () => {
-    await startAudioRecording(undefined, () => {}, {
+    const session = await startAudioRecording(undefined, () => {}, {
       taps: { pcm: { sampleRate: 48000, onFrame: () => {} } },
     });
     expect(biquadFilters).toHaveLength(0);
     expect(sourceConnectMock).toHaveBeenCalledWith(lastWorkletNode);
+    session.cancel();
+  });
+
+  it('prevents another session from opening the microphone until the existing session cancels', async () => {
+    const first = await startAudioRecording(undefined, () => {});
+    try {
+      await expect(startAudioRecording(undefined, () => {})).rejects.toThrow('already in use');
+    } finally {
+      first.cancel();
+    }
+    const next = await startAudioRecording(undefined, () => {});
+    next.cancel();
   });
 
   it('adds no worklet without a pcm tap', async () => {
