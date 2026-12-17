@@ -1,11 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, Copy, PenLine, ScanLine, X } from 'lucide-react';
+import { Check, CircleAlert, Copy, PenLine, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
 
-type Activity = 'starting' | 'listening' | 'thinking' | 'answering' | 'searching' | 'opening' | 'running' | 'preview' | 'error' | 'ended' | 'region-pausing';
+type Activity = 'starting' | 'listening' | 'thinking' | 'answering' | 'searching' | 'opening' | 'running' | 'preview' | 'error' | 'ended';
 
 const activityLabels: Record<Activity, string> = {
   starting: 'Getting ready',
@@ -18,7 +18,6 @@ const activityLabels: Record<Activity, string> = {
   preview: 'Review command',
   error: "Couldn't complete that",
   ended: 'Listening stopped',
-  'region-pausing': 'Preparing screen selection',
 };
 
 const activityOrbs: Record<Activity, OrbLook & { paused?: boolean }> = {
@@ -32,11 +31,10 @@ const activityOrbs: Record<Activity, OrbLook & { paused?: boolean }> = {
   preview: { state: 'waiting' },
   error: { state: 'base', paused: true },
   ended: { state: 'base', paused: true },
-  'region-pausing': { state: 'working' },
 };
 
 // The orb can't tell these apart from plain thinking, so they also get a visible caption.
-const captioned = new Set<Activity>(['searching', 'opening', 'running', 'region-pausing']);
+const captioned = new Set<Activity>(['searching', 'opening', 'running']);
 
 const answerGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
@@ -63,7 +61,7 @@ function LiveAnswer({ text }: { text: string }) {
 }
 
 type Props = {
-  state: Exclude<AssistantPanelState, { phase: 'marking' | 'selecting-region' }>;
+  state: Exclude<AssistantPanelState, { phase: 'marking' }>;
   control(action: AssistantPanelAction, token?: string): void;
   subscribeLevel?: DesktopAssistantBridge['onLevel'];
   copyResponse?(): Promise<boolean>;
@@ -76,9 +74,10 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const title = state.phase === 'thinking' && state.activity === 'opening' && state.targetLabel
     ? `Opening ${state.targetLabel}…`
     : activityLabels[visualState];
-  const microphone = state.phase === 'listening' ? 'Microphone on.' : state.phase === 'region-pausing' ? 'Pausing microphone.' : 'Microphone off.';
+  const microphone = state.phase === 'listening' ? 'Microphone on.' : 'Microphone off.';
   const answer = 'message' in state ? state.message : undefined;
   const offer = 'offer' in state ? state.offer : undefined;
+  const attachment = 'attachment' in state ? state.attachment : undefined;
   const streaming = state.phase === 'thinking' && state.activity === 'answering' && !!answer;
   const stopped = state.phase === 'error' || state.phase === 'ended';
   // Plain thinking and web search keep the previous answer on screen while the new request runs.
@@ -87,7 +86,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const commandId = useId();
   const orb = useRef<HTMLButtonElement>(null);
   const markup = useRef<HTMLButtonElement>(null);
-  const region = useRef<HTMLButtonElement>(null);
+  const attached = useRef<HTMLElement>(null);
   const card = useRef<HTMLElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   const followAnswer = useRef(true);
@@ -104,7 +103,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
 
   useLayoutEffect(() => {
     if (!setHitRegions || !orb.current) return;
-    const regions = [orb.current, card.current, markup.current, region.current].filter(region => region !== null);
+    const regions = [orb.current, card.current, markup.current, attached.current].filter(region => region !== null);
     const report = () => setHitRegions(regions.map(region => {
       const { left, top, right, bottom } = region.getBoundingClientRect();
       return { left, top, right, bottom };
@@ -117,7 +116,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       observer.disconnect();
       window.removeEventListener('resize', report);
     };
-  }, [hasCard, state.phase, setHitRegions, enableMarkup]);
+  }, [hasCard, state.phase, setHitRegions, enableMarkup, Boolean(attachment)]);
 
   useLayoutEffect(() => {
     const area = detail.current;
@@ -233,13 +232,22 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
         // The status region below already announces this; the caption is visual only.
         <p className="yy-assistant-caption" aria-hidden="true">{title.endsWith('…') ? title : title + '…'}</p>
       )}
-      <div className="yy-assistant-dock">
-        {enableMarkup && state.phase === 'listening' && (
-          <button ref={region} type="button" className="yy-assistant-mark-screen yy-assistant-select-region"
-            aria-label="Ask about a screen area" title="Ask about a screen area" onClick={() => control('select-screen-region')}>
-            <ScanLine size={15} aria-hidden="true" />
+      {attachment && (
+        <section className="yy-assistant-attachment" ref={attached} aria-label="Screen area for your next question">
+          <img src={attachment.thumb} alt="" draggable={false} />
+          <div>
+            <p>Ask about this area</p>
+            <p className="yy-assistant-attachment-where">
+              {attachment.destination ? `Sent to ${attachment.destination} when you speak` : 'Checking the image model…'}
+            </p>
+          </div>
+          <button type="button" className="yy-assistant-copy" aria-label="Remove screen area" title="Remove screen area"
+            onClick={() => control('drop-attachment')}>
+            <X size={15} aria-hidden="true" />
           </button>
-        )}
+        </section>
+      )}
+      <div className="yy-assistant-dock">
         {enableMarkup && (
           <button ref={markup} type="button" className="yy-assistant-mark-screen" aria-label="Mark screen" title="Mark screen"
             onClick={() => control('mark-screen')}>
@@ -291,7 +299,7 @@ export function DesktopAssistantPanel() {
     return () => window.removeEventListener('keydown', key);
   }, [state, api]);
   if (!state) return <DesktopAssistantPanelView state={{ phase: 'starting', id: '' }} control={() => {}} />;
-  if (state.phase === 'marking' || state.phase === 'selecting-region') return null;
+  if (state.phase === 'marking') return null;
   return (
     <DesktopAssistantPanelView
       state={state}

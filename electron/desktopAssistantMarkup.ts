@@ -1,9 +1,13 @@
 import path from 'node:path';
-import { BrowserWindow, ipcMain, screen, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from 'electron';
+import { BrowserWindow, ipcMain, screen, type Display, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from 'electron';
 import { cursorOverHud, type HudHitRect } from './hudBounds';
 import type { HighlightBox, HighlightLayout } from './desktopAssistantHighlightGeometry';
 
-export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () => void, cancelSession: () => void) {
+export function createDesktopAssistantMarkup(
+  isDev: boolean, onActiveChange: () => void, cancelSession: () => void,
+  /** Capture an area (screen DIP) for the next question; true closes the markup. */
+  onAsk: (area: Rectangle, display: Display) => Promise<boolean>,
+) {
   let window: BrowserWindow | undefined;
   let mode: 'draw' | 'highlight' | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -107,6 +111,22 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
       // A held highlight stays while an approval card is open; its owner closes it, with a cap in case it can't.
       timer = setTimeout(close, hold ? 30_000 : 6_000);
       resolve(true);
+    });
+    ipcMain.handle('assistant-markup:ask', async (event, value: unknown) => {
+      const mark = window;
+      if (!own(event) || !mark || mode !== 'draw' || !value || typeof value !== 'object') return false;
+      const { left, top, right, bottom } = value as Partial<HudHitRect>;
+      const view = mark.getContentBounds();
+      if (![left, top, right, bottom].every(Number.isFinite)) return false;
+      const box = { left: Math.max(0, left!), top: Math.max(0, top!), right: Math.min(view.width, right!), bottom: Math.min(view.height, bottom!) };
+      if (box.right - box.left < 12 || box.bottom - box.top < 12) return false;
+      const area = { x: view.x + box.left, y: view.y + box.top, width: box.right - box.left, height: box.bottom - box.top };
+      // Let the compositor show the marks without the toolbar before reading pixels.
+      await new Promise(resolve => setTimeout(resolve, 80));
+      if (window !== mark || mode !== 'draw') return false;
+      const captured = await onAsk(area, screen.getDisplayMatching(view)).catch(() => false);
+      if (captured && window === mark) close();
+      return captured;
     });
     ipcMain.on('assistant-markup:close', event => { if (own(event)) close(); });
     ipcMain.on('assistant-markup:cancel-session', event => { if (own(event) && mode === 'draw') cancelSession(); });

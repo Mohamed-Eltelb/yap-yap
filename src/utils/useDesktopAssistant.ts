@@ -233,6 +233,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
       const consent = regionProvider;
       if (event.session !== session || !consent || consent.id !== event.id) return;
       regionProvider = undefined;
+      // The spoken question was transcribed by this turn; the crop replaces its normal answer.
+      if (turn?.id === event.id) cancel();
       const current: Turn = { id: event.id, abort: new AbortController(), phase: 'answering', voicedFrames: 0 };
       turn = current;
       const show = (text: string) => {
@@ -256,25 +258,22 @@ export function useDesktopAssistant(options: AssistantOptions) {
         regionProvider = undefined;
         if (session !== event.session) previous = [];
         session = event.session;
+        if (event.image) {
+          // A marked area rides on this turn. Freeze the image model named on the panel now,
+          // so a settings change while the user speaks can't redirect the crop.
+          const choice = latest.current.imageModel ?? { reason: 'Choose an image model in Providers to ask about a screen area.' };
+          if ('target' in choice) {
+            const target = { ...choice.target, provider: { ...choice.target.provider } };
+            regionProvider = { id: event.id, target };
+            bridge.ownerUpdate({ id: event.id, phase: 'image-target', destination: target.destination });
+          } else bridge.ownerUpdate({ id: event.id, phase: 'image-target', reason: choice.reason });
+        }
         void start(event.id, latest.current);
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
         previous = [];
         regionProvider = undefined;
         cancel();
-      } else if (event.kind === 'pause-for-region' && event.session === session && turn?.id === event.id) {
-        // Unlike ordinary markup, never hide the mic HUD before capture really stops.
-        cancel();
-        const choice = latest.current.imageModel ?? { reason: 'Choose an image model in Providers to ask about a screen area.' };
-        if ('target' in choice) {
-          // Freeze the target named on the consent step, so a settings change can't redirect the crop.
-          const target = { ...choice.target, provider: { ...choice.target.provider } };
-          regionProvider = { id: event.id, target };
-          bridge.ownerUpdate({ id: event.id, phase: 'region-paused', destination: target.destination });
-        } else {
-          regionProvider = undefined;
-          bridge.ownerUpdate({ id: event.id, phase: 'region-paused', reason: choice.reason });
-        }
       } else if (event.kind === 'ask-region') {
         void answerRegion(event);
       } else if (event.kind === 'pause' && turn?.id === event.id) {

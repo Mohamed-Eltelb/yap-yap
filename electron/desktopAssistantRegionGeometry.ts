@@ -1,7 +1,7 @@
 import type { HudHitRect } from './hudBounds';
-import type { AssistantRegionRect } from './desktopAssistantProtocol';
 
 type Size = { width: number; height: number };
+type AssistantRegionRect = { x: number; y: number; width: number; height: number };
 
 /** Validate the visible selection and round inward so capture never adds pixels outside it. */
 export function assistantRegionPixelCrop(selection: unknown, view: Size, bitmap: Size): AssistantRegionRect | null {

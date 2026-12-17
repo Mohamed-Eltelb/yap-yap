@@ -42,34 +42,41 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); delete window.yapyap; });
 
-it('stops capture before acknowledging preview and sends exactly once only after the matching approved image event', async () => {
-  const recorder = makeRecorder();
-  mocks.captureMic.mockResolvedValueOnce(recorder);
+it('freezes the image model when a turn starts with a marked area, and sends the spoken question once', async () => {
+  mocks.captureMic.mockResolvedValueOnce(makeRecorder());
   mocks.image.mockResolvedValueOnce('A synthetic image. [[YAP_SCREEN:draw]]');
   render(<TestOwner />);
-  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
-  await act(async () => emit({ kind: 'pause-for-region', id: 'a', session: 's' }));
-  expect(recorder.cancel).toHaveBeenCalledTimes(1);
-  expect(report).toHaveBeenLastCalledWith({ phase: 'region-paused', id: 'a', destination: 'OpenAI · gpt-4.1' });
-  expect(recorder.cancel.mock.invocationCallOrder[0]).toBeLessThan(report.mock.invocationCallOrder.at(-1)!);
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's', image: true }));
+  expect(report).toHaveBeenCalledWith({ phase: 'image-target', id: 'a', destination: 'OpenAI · gpt-4.1' });
+  expect(mocks.captureMic).toHaveBeenCalledOnce();
+  // A settings change while the user speaks must not redirect the crop.
+  mocks.imageModel = { reason: 'changed' };
   expect(mocks.image).not.toHaveBeenCalled();
 
   await act(async () => emit({ ...ask, session: 'not-the-session' }));
+  await act(async () => emit({ ...ask, id: 'other-turn' }));
   expect(mocks.image).not.toHaveBeenCalled();
   await act(async () => emit(ask));
   await act(async () => emit(ask));
   expect(mocks.image).toHaveBeenCalledExactlyOnceWith(ask.question, image, { ...target, provider: { ...provider } }, expect.any(AbortSignal));
   expect(report).toHaveBeenLastCalledWith({ id: 'a', phase: 'region-answered', text: 'A synthetic image.' });
-  expect(mocks.transcribe).not.toHaveBeenCalled();
+});
+
+it('a turn without a marked area never sends an image', async () => {
+  mocks.captureMic.mockResolvedValueOnce(makeRecorder());
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+  expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'image-target' }));
+  await act(async () => emit(ask));
+  expect(mocks.image).not.toHaveBeenCalled();
 });
 
 it('cannot send a screenshot without an image model, and says why', async () => {
   mocks.imageModel = { reason: 'Your AI model can’t read images.' };
   mocks.captureMic.mockResolvedValueOnce(makeRecorder());
   render(<TestOwner />);
-  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
-  await act(async () => emit({ kind: 'pause-for-region', id: 'a', session: 's' }));
-  expect(report).toHaveBeenLastCalledWith({ phase: 'region-paused', id: 'a', reason: 'Your AI model can’t read images.' });
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's', image: true }));
+  expect(report).toHaveBeenCalledWith({ phase: 'image-target', id: 'a', reason: 'Your AI model can’t read images.' });
   await act(async () => emit(ask));
   expect(mocks.image).not.toHaveBeenCalled();
 });
@@ -79,8 +86,7 @@ it('aborts an in-flight image answer if the assistant is stopped and ignores a l
   mocks.captureMic.mockResolvedValueOnce(makeRecorder());
   mocks.image.mockImplementationOnce(() => new Promise(next => { resolve = next; }));
   render(<TestOwner />);
-  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
-  await act(async () => emit({ kind: 'pause-for-region', id: 'a', session: 's' }));
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's', image: true }));
   await act(async () => emit(ask));
   const signal = mocks.image.mock.calls[0][3] as AbortSignal;
   await act(async () => emit({ kind: 'cancel', id: 'a', session: 's' }));

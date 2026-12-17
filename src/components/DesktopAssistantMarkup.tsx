@@ -16,7 +16,7 @@ type Gesture = { kind: 'draw'; mark: Mark } | { kind: 'move'; index: number; fro
 const MIN_BOX = 4;
 const tools = [
   { id: 'pen', label: 'Draw', Icon: Pencil },
-  { id: 'box', label: 'Highlight area', Icon: Square },
+  { id: 'box', label: 'Box an area', Icon: Square },
   { id: 'move', label: 'Move mark', Icon: Move },
 ] as const;
 
@@ -27,6 +27,19 @@ function shift(mark: Mark, from: Point, to: Point): Mark {
 function isBox(mark: Mark) {
   const start = mark.points[0], end = mark.points[mark.points.length - 1];
   return mark.points.length > 1 && Math.abs(end.x - start.x) >= MIN_BOX && Math.abs(end.y - start.y) >= MIN_BOX;
+}
+
+/** The most recent box, in window pixels and inside its stroke, for Ask. */
+function lastBox(marks: Mark[]) {
+  const mark = [...marks].reverse().find(candidate => candidate.kind === 'box' && isBox(candidate));
+  if (!mark) return undefined;
+  const start = mark.points[0], end = mark.points[mark.points.length - 1];
+  const inset = 3;
+  const box = {
+    left: Math.min(start.x, end.x) + mark.offset.x + inset, top: Math.min(start.y, end.y) + mark.offset.y + inset,
+    right: Math.max(start.x, end.x) + mark.offset.x - inset, bottom: Math.max(start.y, end.y) + mark.offset.y - inset,
+  };
+  return box.right - box.left >= 12 && box.bottom - box.top >= 12 ? box : undefined;
 }
 
 function Shape({ mark, index }: { mark: Mark; index?: number }) {
@@ -64,6 +77,8 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
   // Toolbar position in window pixels; undefined keeps it centred at the top.
   const [place, setPlace] = useState<Point>();
   const [dragging, setDragging] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [notice, setNotice] = useState('');
   const grab = useRef<{ pointer: number; offset: Point } | undefined>(undefined);
 
   useEffect(() => {
@@ -249,8 +264,23 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
     </div>
   ) : null;
   if (mode !== 'draw') return null;
+  const askArea = lastBox(board.marks);
+
+  async function ask() {
+    if (!api || !askArea || capturing) return;
+    setNotice('');
+    // Hide the toolbar and tint first; the marks stay in the picture.
+    setCapturing(true);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const sent = await api.ask(askArea).catch(() => false);
+    if (!sent) {
+      setCapturing(false);
+      setNotice('Couldn’t capture that area. Try again.');
+    }
+  }
+
   return (
-    <main className="yy-markup" data-tool={tool} data-pinned={pinned} data-moving={preview?.kind === 'move'}>
+    <main className="yy-markup" data-tool={tool} data-pinned={pinned} data-moving={preview?.kind === 'move'} data-capturing={capturing || undefined}>
       <svg className="yy-markup-canvas" aria-hidden="true" onPointerDown={begin} onPointerMove={track}
         onPointerUp={event => finish(event, true)} onPointerCancel={event => finish(event, false)}
         onLostPointerCapture={event => finish(event, false)}>
@@ -279,8 +309,13 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
         <button type="button" title="Undo" aria-label="Undo" disabled={!board.prior.length} onClick={undo}><Undo2 size={16} aria-hidden="true" /></button>
         <button type="button" title="Clear marks" aria-label="Clear marks" disabled={!board.marks.length}
           onClick={() => commit(() => [])}><Trash2 size={16} aria-hidden="true" /></button>
+        <span aria-hidden="true" className="yy-markup-divider" />
+        <button type="button" className="yy-markup-ask" disabled={!askArea || capturing}
+          title={askArea ? 'Ask about the last box by voice' : 'Draw a box around what you want to ask about'}
+          onClick={() => { void ask(); }}>Ask</button>
         <button type="button" title="Close markup and return to the assistant" aria-label="Close markup" onClick={() => api?.close()}><X size={16} aria-hidden="true" /></button>
       </div>
+      <p className="yy-markup-notice" role="status">{notice}</p>
     </main>
   );
 }

@@ -88,7 +88,6 @@ html.desktop-assistant-mode #splash { display: none; }
   color: var(--yy-assistant-muted);
   cursor: pointer;
 }
-.yy-assistant-select-region { inset-inline-start: auto; inset-inline-end: calc(100% + 8px); }
 .yy-assistant-mark-screen:hover {
   background: #2f2f2f;
   color: var(--yy-assistant-ink);
@@ -166,6 +165,37 @@ html.desktop-assistant-mode #splash { display: none; }
 }
 .yy-assistant-card:is(:hover, :focus-within) .yy-assistant-copy,
 .yy-assistant-copy[data-feedback] { opacity: 1; }
+
+/* A marked screen area waiting for the next spoken question. */
+.yy-assistant-attachment {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(100%, 400px);
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--yy-assistant-surface);
+  box-shadow: inset 0 0 0 1px #ffffff14;
+  animation: yy-assistant-caption-in 160ms ease-out;
+}
+.yy-assistant-attachment img {
+  flex: none;
+  max-width: 80px;
+  max-height: 48px;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px #ffffff1f;
+}
+.yy-assistant-attachment > div { min-width: 0; }
+.yy-assistant-attachment p { margin: 0; font-size: 13px; font-weight: 600; line-height: 18px; }
+.yy-assistant-attachment .yy-assistant-attachment-where {
+  color: var(--yy-assistant-muted);
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+/* Always visible here: it is the only way to take the area back. */
+.yy-assistant-attachment .yy-assistant-copy { opacity: 1; }
 
 /* The previous answer steps back while a new request is being worked on. */
 .yy-assistant-card[data-stale] .yy-assistant-answer {

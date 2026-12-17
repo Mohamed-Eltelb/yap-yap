@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, screen, shell, type Display, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from 'electron';
 import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
@@ -16,7 +16,7 @@ import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwn
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
 import { setAssistantOutputMute } from './systemAudio';
 import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
-import { createDesktopAssistantRegion } from './desktopAssistantRegion';
+import { captureScreenArea } from './desktopAssistantScreenCrop';
 import { findDesktopAssistantHighlight } from './desktopAssistantHighlight';
 import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
@@ -66,7 +66,8 @@ export function createDesktopAssistant(deps: {
   let glassUnavailable = false;
   const sessionClock = createDesktopAssistantSessionClock(endSession);
   let resumeAfterMarkup = false;
-  const regionCapture = createDesktopAssistantRegion(deps.isDev);
+  // A marked screen area waiting for the next spoken question.
+  let attachment: { png: string; thumb: string; destination?: string } | undefined;
   let clickPreview = false;
   const controlClick = createDesktopAssistantControlClick();
   const ownedClick = createDesktopAssistantOwnedClick(() => {
@@ -81,7 +82,7 @@ export function createDesktopAssistant(deps: {
       nextTurn();
     }
     deps.onActiveChange();
-  }, close);
+  }, close, askAboutArea);
 
   function sendToOwner(event: AssistantOwnerEvent) {
     const owner = deps.owner();
@@ -105,6 +106,9 @@ export function createDesktopAssistant(deps: {
   }
 
   function update(next: AssistantPanelState) {
+    if (attachment && (next.phase === 'starting' || next.phase === 'listening' || next.phase === 'thinking')) {
+      next = { ...next, attachment: { thumb: attachment.thumb, destination: attachment.destination } };
+    }
     const phaseChanged = state?.id !== next.id || state.phase !== next.phase;
     state = next;
     if (overlay && !overlay.isDestroyed()) {
@@ -113,12 +117,7 @@ export function createDesktopAssistant(deps: {
     if (!phaseChanged) return;
     if (next.phase === 'starting') timerFor(38_000);
     else if (next.phase === 'listening') clearTimeout(timer);
-    else if (next.phase === 'marking' || next.phase === 'selecting-region') clearTimeout(timer);
-    else if (next.phase === 'region-pausing') timerFor(4_000, () => {
-      if (state?.id === next.id && state.phase === 'region-pausing') {
-        nextTurn('Could not pause the microphone. Nothing was captured.');
-      }
-    });
+    else if (next.phase === 'marking') clearTimeout(timer);
     else if (next.phase === 'thinking') timeWork();
     else if (next.phase === 'error' || next.phase === 'ended') timerFor(12_000);
     else if (next.phase === 'preview') timerFor(DESKTOP_ASSISTANT_APPROVAL_MS, () => {
@@ -127,7 +126,7 @@ export function createDesktopAssistant(deps: {
   }
 
   function stopCapture() {
-    regionCapture.close();
+    attachment = undefined;
     regionAnswerId = undefined;
     clearOwnedClickPreview();
     sessionClock.stop();
@@ -197,7 +196,7 @@ export function createDesktopAssistant(deps: {
       return;
     }
     started = true;
-    sendToOwner({ kind: 'start', id: state.id, session });
+    sendToOwner(attachment ? { kind: 'start', id: state.id, session, image: true } : { kind: 'start', id: state.id, session });
   }
 
   function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings) {
@@ -253,7 +252,7 @@ export function createDesktopAssistant(deps: {
     window.webContents.on('will-frame-navigate', event => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.on('closed', () => { if (overlay === window) close(); });
-    window.on('hide', () => { if (overlay === window && state?.phase !== 'marking' && state?.phase !== 'selecting-region') close(); });
+    window.on('hide', () => { if (overlay === window && state?.phase !== 'marking') close(); });
     window.webContents.on('render-process-gone', () => { if (overlay === window) close(); });
     const load = deps.isDev
       ? window.loadURL('http://localhost:5173/#/desktop-assistant')
@@ -319,48 +318,15 @@ export function createDesktopAssistant(deps: {
     return state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
   }
 
-  function beginRegion() {
-    if (state?.phase !== 'listening' || !overlay?.isVisible() || !session) return;
-    const { id } = state;
-    sessionClock.verifyActivity();
-    approval.clear();
-    offered = undefined;
-    update({ phase: 'region-pausing', id });
-    sendToOwner({ kind: 'pause-for-region', id, session });
-  }
-
-  function showRegion(id: string, destination: string) {
-    const window = overlay;
-    if (!window?.isVisible() || !session || state?.id !== id || state.phase !== 'region-pausing') return;
+  /** Mark screen's Ask: keep the area for the next spoken question. Returning true closes the markup. */
+  async function askAboutArea(area: Rectangle, display: Display) {
+    if (state?.phase !== 'marking' || !session || !overlay || overlay.isDestroyed()) return false;
     const ownerSession = session;
-    markup.close();
-    update({ phase: 'selecting-region', id });
-    window.hide();
-    const current = () => session === ownerSession && state?.id === id && state.phase === 'selecting-region'
-      && overlay === window && !window.isDestroyed();
-    try {
-      regionCapture.show(destination, {
-        dismiss(message) {
-          if (!current()) return;
-          window.showInactive();
-          nextTurn(message);
-        },
-        send(question, pngDataUrl) {
-          if (!current()) return;
-          window.showInactive();
-          if (!window.isVisible()) { close(); return; }
-          regionAnswerId = id;
-          sessionClock.verifyActivity();
-          update({ phase: 'thinking', id, activity: 'answering' });
-          sendToOwner({ kind: 'ask-region', id, session: ownerSession, question, pngDataUrl });
-        },
-        cancelSession: close,
-      });
-    } catch {
-      if (!current()) return;
-      window.showInactive();
-      nextTurn('Could not open screen selection. Nothing was sent.');
-    }
+    const id = state.id;
+    const crop = await captureScreenArea(display, area);
+    if (!crop || session !== ownerSession || state?.id !== id || state.phase !== 'marking') return false;
+    attachment = crop;
+    return true;
   }
 
   function startDrawing() {
@@ -715,11 +681,17 @@ export function createDesktopAssistant(deps: {
     if (msg.id !== state.id) return;
     const id = state.id;
     if (regionAnswerId === id && msg.phase !== 'region-answered') return;
-    if (msg.phase === 'region-paused' && state.phase === 'region-pausing') {
+    if (msg.phase === 'image-target') {
+      if (!attachment || (state.phase !== 'starting' && state.phase !== 'listening')) return;
       if (typeof msg.destination === 'string' && msg.destination.length > 0 && msg.destination.length <= 120) {
-        showRegion(id, msg.destination);
-      } else nextTurn(typeof msg.reason === 'string' && msg.reason.length > 0 && msg.reason.length <= 240
-        ? msg.reason : 'Choose an image model in Providers to ask about a screen area.');
+        attachment.destination = msg.destination;
+        update({ ...state });
+      } else {
+        attachment = undefined;
+        lastResult = typeof msg.reason === 'string' && msg.reason.length > 0 && msg.reason.length <= 240
+          ? msg.reason : 'Choose an image model in Providers to ask about a screen area.';
+        update({ ...state, attachment: undefined, message: lastResult });
+      }
       return;
     }
     if (msg.phase === 'region-answered' && regionAnswerId === id && state.phase === 'thinking'
@@ -753,6 +725,15 @@ export function createDesktopAssistant(deps: {
         return;
       }
       offered = undefined;
+      // Speaking is the send: the question goes with the area shown on the panel, to the model named there.
+      if (attachment?.destination && session) {
+        const { png } = attachment;
+        attachment = undefined;
+        regionAnswerId = id;
+        update({ phase: 'thinking', id, activity: 'answering' });
+        sendToOwner({ kind: 'ask-region', id, session, question: msg.text.trim(), pngDataUrl: png });
+        return;
+      }
       // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
       const request = desktopAssistantRequest(msg.text);
       if (request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
@@ -802,7 +783,6 @@ export function createDesktopAssistant(deps: {
   function install() {
     if (process.platform !== 'win32') return;
     markup.install();
-    regionCapture.install();
     ipcMain.on('desktop-assistant:owner-ready', event => {
       if (!isOwnFrame(event, deps.owner())) return;
       const sender = event.sender;
@@ -841,7 +821,10 @@ export function createDesktopAssistant(deps: {
       if (!isOwnFrame(event, overlay) || !state || id !== state.id) return;
       if (action === 'cancel' || action === 'stop') close();
       else if (action === 'accept-offer' && (state.phase === 'starting' || state.phase === 'listening')) acceptOffer(state.id, token);
-      else if (action === 'select-screen-region') beginRegion();
+      else if (action === 'drop-attachment' && attachment) {
+        attachment = undefined;
+        if (state.phase === 'starting' || state.phase === 'listening' || state.phase === 'thinking') update({ ...state, attachment: undefined });
+      }
       else if (action === 'mark-screen' && (state.phase === 'starting' || state.phase === 'listening') && overlay?.isVisible()) startDrawing();
       else if (action === 'approve' || action === 'reject') actOnPreview(state.id, token, action === 'approve');
     });

@@ -248,3 +248,16 @@ it('marks the previous answer as stale while a new request runs and offers no co
     state={{ phase: 'thinking', id: 't', activity: 'answering', message: 'New answer' }} />);
   expect(card().hasAttribute('data-stale')).toBe(false);
 });
+
+it('shows a marked area with the model it will go to, and lets the user remove it', () => {
+  const control = vi.fn();
+  const { rerender } = render(<DesktopAssistantPanelView control={control}
+    state={{ phase: 'listening', id: 't', attachment: { thumb: 'data:image/png;base64,dA==' } }} />);
+  const chip = screen.getByRole('region', { name: 'Screen area for your next question' });
+  expect(chip.textContent).toContain('Checking the image model…');
+  rerender(<DesktopAssistantPanelView control={control}
+    state={{ phase: 'listening', id: 't', attachment: { thumb: 'data:image/png;base64,dA==', destination: 'OpenAI · gpt-4.1' } }} />);
+  expect(chip.textContent).toContain('Sent to OpenAI · gpt-4.1 when you speak');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove screen area' }));
+  expect(control).toHaveBeenCalledExactlyOnceWith('drop-attachment');
+});

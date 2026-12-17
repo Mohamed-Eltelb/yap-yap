@@ -29,6 +29,10 @@ html.assistant-markup-mode #splash { display: none; }
   box-shadow: inset 0 0 0 2px #ffd21f8c;
 }
 .yy-markup[data-pinned=true] { background: transparent; box-shadow: none; }
+/* While Ask captures the screen, only the marks themselves stay visible. */
+.yy-markup[data-capturing] { background: transparent; box-shadow: none; }
+.yy-markup[data-capturing] :is(.yy-markup-toolbar, .yy-markup-notice) { visibility: hidden; }
+.yy-markup[data-capturing] .yy-markup-box { fill: transparent; }
 .yy-markup-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 /* Move only acts on marks, so only marks show the grab cursor. */
 .yy-markup[data-tool=move] .yy-markup-canvas { cursor: default; }
@@ -89,6 +93,29 @@ html.assistant-markup-mode #splash { display: none; }
 .yy-markup-toolbar[data-dragging=true] .yy-markup-grip { cursor: grabbing; color: var(--yy-markup-ink); }
 .yy-markup-toolbar button:focus-visible { outline: 2px solid var(--yy-markup-pressed); outline-offset: 2px; }
 .yy-markup-toolbar button:disabled { opacity: .35; cursor: default; }
+.yy-markup-toolbar .yy-markup-ask {
+  width: auto;
+  padding: 0 12px;
+  background: var(--yy-markup-pressed);
+  color: var(--yy-markup-pressed-ink);
+  font: 600 12px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+.yy-markup-toolbar .yy-markup-ask:hover:enabled { background: var(--yy-markup-ink); color: var(--yy-markup-pressed-ink); }
+.yy-markup-toolbar .yy-markup-ask:disabled { background: transparent; color: var(--yy-markup-muted); }
+.yy-markup-notice {
+  position: absolute;
+  inset-block-start: 68px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--yy-markup-surface);
+  color: var(--yy-markup-ink);
+  font: 12px/18px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  pointer-events: none;
+}
+.yy-markup-notice:empty { display: none; }
 .yy-markup-divider { width: 1px; height: 18px; margin: 0 4px; background: #ffffff1f; }
 
 /* The assistant's own highlight uses the same marker as hand-drawn marks, plus a cursor that glides onto the control. */

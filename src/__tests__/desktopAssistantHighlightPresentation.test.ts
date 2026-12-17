@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   events: new Map<string, Ipc>(),
   foreground: vi.fn(),
   bounds: vi.fn(),
+  crop: vi.fn(),
 }));
 const screenBounds = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
@@ -38,6 +39,7 @@ class TestWindow extends EventEmitter {
   isVisible() { return this.visible; }
   show() { this.showInactive(); }
   showInactive() { this.visible = true; this.emit('show'); }
+  hide() { this.visible = false; this.emit('hide'); }
   destroy() { this.destroyed = true; this.visible = false; this.emit('closed'); }
   setIgnoreMouseEvents() {}
   getContentBounds() { return screenBounds; }
@@ -62,6 +64,7 @@ vi.mock('electron', () => ({
     on: vi.fn(),
     getCursorScreenPoint: () => ({ x: 200, y: 200 }),
     getDisplayNearestPoint: () => ({ id: 1, bounds: screenBounds, workArea: screenBounds }),
+    getDisplayMatching: () => ({ id: 1, bounds: screenBounds, workArea: screenBounds }),
     screenToDipPoint: (point: { x: number; y: number }) => ({ x: point.x / dipScale, y: point.y / dipScale }),
   },
   powerMonitor: { on: vi.fn() },
@@ -70,6 +73,7 @@ vi.mock('electron', () => ({
   clipboard: {},
 }));
 vi.mock('../../electron/desktopAssistantHighlight', () => ({ findDesktopAssistantHighlight: mocks.bounds }));
+vi.mock('../../electron/desktopAssistantScreenCrop', () => ({ captureScreenArea: mocks.crop }));
 vi.mock('../../electron/win32', () => ({ foregroundWindow: mocks.foreground }));
 vi.mock('../../electron/windowFocus', () => ({ nativeWindowId: () => '101' }));
 vi.mock('../../electron/desktopAssistantGlass', () => ({ clearDesktopAssistantGlass: vi.fn(), setDesktopAssistantGlass: vi.fn() }));
@@ -206,5 +210,91 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     const { panel, highlight } = await askForHighlight();
     expect(highlight.isDestroyed()).toBe(true);
     expect(reply(panel)).toEqual(['Could not show the highlight. Try again, or choose Mark screen.']);
+  });
+});
+
+describe.skipIf(process.platform !== 'win32')('Desktop Assistant: ask about a marked area by voice', () => {
+  const ownerEvents = (owner: TestWindow) => owner.webContents.send.mock.calls
+    .filter(([name]) => name === 'desktop-assistant:owner-event').map(([, event]) => event as { kind: string; [key: string]: unknown });
+  const panelStates = (panel: TestWindow) => panel.webContents.send.mock.calls
+    .filter(([name]) => name === 'desktop-assistant:panel-state').map(([, state]) => state as AssistantPanelState & { attachment?: unknown });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.calls.clear();
+    mocks.events.clear();
+    mocks.foreground.mockReset().mockReturnValue('999');
+    mocks.crop.mockReset().mockResolvedValue({ png: 'data:image/png;base64,QUFB', thumb: 'data:image/png;base64,dA==' });
+    windows.length = 0;
+    boundsOverride = undefined;
+    dipScale = 1;
+  });
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    vi.useRealTimers();
+  });
+
+  async function markAndAsk() {
+    const owner = new TestWindow('owner');
+    const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn() });
+    dispose = controller.close;
+    controller.install();
+    send('desktop-assistant:owner-ready', owner);
+    invoke('desktop-assistant:start', owner);
+    const panel = windows[0];
+    const { id } = invoke('desktop-assistant:panel-ready', panel) as AssistantPanelState;
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'Draw on my screen' });
+    const markupWindow = windows[1];
+    expect(invoke('assistant-markup:ready', markupWindow)).toBe('draw');
+    const asked = mocks.calls.get('assistant-markup:ask')!(frame(markupWindow), { left: 10, top: 20, right: 110, bottom: 90 }) as Promise<boolean>;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await asked).toBe(true);
+    expect(mocks.crop).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 1 }), { x: 10, y: 20, width: 100, height: 70 });
+    expect(markupWindow.isDestroyed()).toBe(true);
+    const turn = panelStates(panel).at(-1)!;
+    expect(turn).toMatchObject({ phase: 'starting', attachment: { thumb: 'data:image/png;base64,dA==' } });
+    expect(ownerEvents(owner).at(-1)).toEqual({ kind: 'start', id: turn.id, session: expect.any(String), image: true });
+    return { owner, panel, id: turn.id };
+  }
+
+  it('sends the next spoken question with the area, to the model the panel named', async () => {
+    const { owner, panel, id } = await markAndAsk();
+    send('desktop-assistant:owner-update', owner, { phase: 'image-target', id, destination: 'OpenAI · gpt-4.1' });
+    expect(panelStates(panel).at(-1)).toMatchObject({ attachment: { destination: 'OpenAI · gpt-4.1' } });
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What does this error mean?' });
+    expect(ownerEvents(owner).at(-1)).toEqual({ kind: 'ask-region', id, session: expect.any(String), question: 'What does this error mean?', pngDataUrl: 'data:image/png;base64,QUFB' });
+    expect(panelStates(panel).at(-1)).toMatchObject({ phase: 'thinking', activity: 'answering' });
+    expect(panelStates(panel).at(-1)).not.toHaveProperty('attachment');
+    send('desktop-assistant:owner-update', owner, { phase: 'region-answered', id, text: 'It means the router rejected the password.' });
+    expect(reply(panel).at(-1)).toBe('It means the router rejected the password.');
+    expect(panelStates(panel).at(-1)).not.toHaveProperty('attachment');
+  });
+
+  it('never sends the area once removed, or when no image model is available', async () => {
+    const { owner, panel, id } = await markAndAsk();
+    send('desktop-assistant:owner-update', owner, { phase: 'image-target', id, destination: 'OpenAI · gpt-4.1' });
+    send('desktop-assistant:control', panel, id, 'drop-attachment');
+    expect(panelStates(panel).at(-1)).not.toHaveProperty('attachment.thumb');
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What is this?' });
+    expect(ownerEvents(owner).some(event => event.kind === 'ask-region')).toBe(false);
+    expect(ownerEvents(owner).at(-1)).toMatchObject({ kind: 'ask', id });
+  });
+
+  it('drops the area and says why when the owner has no image model', async () => {
+    const { owner, panel, id } = await markAndAsk();
+    send('desktop-assistant:owner-update', owner, { phase: 'image-target', id, reason: 'Your AI model can’t read images.' });
+    expect(panelStates(panel).at(-1)).toMatchObject({ message: 'Your AI model can’t read images.' });
+    expect(panelStates(panel).at(-1)).not.toHaveProperty('attachment.thumb');
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What is this?' });
+    expect(ownerEvents(owner).some(event => event.kind === 'ask-region')).toBe(false);
   });
 });
