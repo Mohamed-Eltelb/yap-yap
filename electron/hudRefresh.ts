@@ -6,10 +6,8 @@
  * that can break its surface (sleep, unlock, display changes, a GPU restart) and after every long
  * idle stretch, since the trigger is not always known.
  *
- * Creating a window while the graphics driver is being swapped (a driver update resets the
- * displays and kills the GPU process, sometimes several times over a minute) froze the whole
- * main process once, taking the shortcuts with it. So a replacement waits until the events have
- * stopped and the GPU process has been up for a while.
+ * A driver update resets the displays several times over tens of seconds, so a replacement waits
+ * until a burst of display events has stopped and replaces the window once.
  */
 
 /** How long the HUD sits idle before its window is replaced anyway. */
@@ -21,45 +19,30 @@ export const HUD_IDLE_REFRESH_MS = 15 * 60_000;
 export const HUD_EVENT_REFRESH_DELAY_MS = 10_000;
 /** The wait after events that do not come from the graphics stack (resume, unlock, a retry). */
 export const HUD_QUICK_REFRESH_DELAY_MS = 2000;
-/** How long the GPU process must have been running before a window is created. */
-export const HUD_GPU_SETTLE_MS = 10_000;
-/** How often a replacement that is waiting for the GPU checks again. */
-export const HUD_GPU_RECHECK_MS = 2000;
-/**
- * Replaces the window anyway after waiting this long for the GPU, since Chromium may not start a
- * GPU process again until something needs one, and a HUD that never refreshes can stay invisible.
- */
-export const HUD_GPU_MAX_WAIT_MS = 2 * 60_000;
 
 interface Options {
-  /** Replaces the HUD window. Only called while `isIdle()`. `forced` when the GPU never settled. */
-  refresh(reason: string, forced: boolean): void;
+  /** Replaces the HUD window. Only called while `isIdle()`. */
+  refresh(reason: string): void;
   /** Nothing is on the HUD and no pill is shrinking out. */
   isIdle(): boolean;
-  /** The GPU process is up and has been for a while, so creating a window is safe. */
-  gpuSettled?(): boolean;
-  /** A replacement started waiting for the GPU. */
-  onWaitForGpu?(reason: string): void;
 }
 
 export class HudRefresher {
   private eventTimer: ReturnType<typeof setTimeout> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private pending: string | undefined;
-  private gpuWaitStart: number | undefined;
   private eventDue: number | undefined;
 
   constructor(private readonly options: Options) {}
 
   /**
-   * Something happened that can break the window's surface. Graphics events use the default
-   * delay and start a new GPU recovery period. Quick requests never shorten a pending wait.
+   * Something happened that can break the window's surface. Display events use the default
+   * delay. Quick requests never shorten a pending wait.
    */
-  request(reason: string, delay?: number): void {
+  request(reason: string, delay = HUD_EVENT_REFRESH_DELAY_MS): void {
     const now = Date.now();
-    if (delay === undefined) this.gpuWaitStart = undefined;
     this.pending = reason;
-    this.eventDue = Math.max(now + (delay ?? HUD_EVENT_REFRESH_DELAY_MS), this.eventDue ?? 0);
+    this.eventDue = Math.max(now + delay, this.eventDue ?? 0);
     this.schedule(this.eventDue - now);
   }
 
@@ -81,7 +64,6 @@ export class HudRefresher {
     this.eventTimer = undefined;
     this.idleTimer = undefined;
     this.pending = undefined;
-    this.gpuWaitStart = undefined;
     this.eventDue = undefined;
   }
 
@@ -104,24 +86,10 @@ export class HudRefresher {
     }
     this.eventDue = undefined;
 
-    let forced = false;
-    if (this.options.gpuSettled && !this.options.gpuSettled()) {
-      if (this.gpuWaitStart === undefined) {
-        this.gpuWaitStart = now;
-        this.options.onWaitForGpu?.(reason);
-      }
-      if (now - this.gpuWaitStart < HUD_GPU_MAX_WAIT_MS) {
-        this.schedule(Math.min(HUD_GPU_RECHECK_MS, this.gpuWaitStart + HUD_GPU_MAX_WAIT_MS - now));
-        return;
-      }
-      forced = true;
-    }
-
     clearTimeout(this.eventTimer);
     this.eventTimer = undefined;
     this.pending = undefined;
-    this.gpuWaitStart = undefined;
-    this.options.refresh(reason, forced);
+    this.options.refresh(reason);
     this.restartIdleTimer();
   }
 
@@ -135,13 +103,3 @@ export class HudRefresher {
   }
 }
 
-/** The fields of Electron's `ProcessMetric` the GPU check reads. */
-export interface ProcessInfo {
-  type: string;
-  creationTime: number;
-}
-
-/** Whether a GPU process is running and has been for at least `settleMs`. */
-export function gpuProcessSettled(metrics: ProcessInfo[], now: number, settleMs = HUD_GPU_SETTLE_MS): boolean {
-  return metrics.some(metric => metric.type === 'GPU' && now - metric.creationTime >= settleMs);
-}
