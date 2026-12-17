@@ -98,7 +98,6 @@ export function useDesktopAssistant(options: AssistantOptions) {
       const current: Turn = { id, abort: new AbortController(), phase: 'starting', voicedFrames: 0 };
       turn = current;
       let lastVoice = 0;
-      let lastMeterAt = -Infinity;
       const finishAfterPause = () => {
         if (turn !== current || current.phase !== 'listening') return;
         const remaining = ASSISTANT_END_OF_SPEECH_MS - (performance.now() - lastVoice);
@@ -119,13 +118,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
       try {
         const recorder = await startAudioRecording(
           picked.microphoneId === 'default' ? undefined : picked.microphoneId,
-          levels => {
-            const now = performance.now();
-            if (turn !== current || current.phase !== 'listening' || now - lastMeterAt < 50) return;
-            lastMeterAt = now;
-            const mean = levels.reduce((sum, level) => sum + level, 0) / Math.max(1, levels.length);
-            bridge?.ownerUpdate({ id, phase: 'level', level: Math.max(0, Math.min(1, mean * 2)) });
-          },
+          () => {},
           { strongNoiseReduction: picked.strongNoiseReduction, signal: current.abort.signal, onSpeechFrame, maxQuietLeadInMs: ASSISTANT_QUIET_LEAD_IN_MS },
         );
         if (turn !== current || current.abort.signal.aborted) {

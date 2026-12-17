@@ -22,14 +22,13 @@ const desktopAssistant: DesktopAssistantBridge = {
   copyResponse: id => ipcRenderer.invoke('desktop-assistant:copy-response', id),
   setHitRegions: rects => ipcRenderer.send('desktop-assistant:hit-regions', rects),
   onPanelState: cb => subscribeAssistant<AssistantPanelState>('desktop-assistant:panel-state', cb),
-  onLevel: cb => subscribeAssistant<number>('desktop-assistant:level', cb),
 };
 
 const isAssistantPanel = process.argv.includes('--yapyap-desktop-assistant-ui') || window.location.hash === '#/desktop-assistant';
 if (process.platform === 'win32' && isAssistantPanel) {
   // This renderer does not have access to the main window’s provider/store/paste bridge.
-  const { panelReady, control, copyResponse, setHitRegions, onPanelState, onLevel } = desktopAssistant;
-  contextBridge.exposeInMainWorld('yapyap', { isElectron: true, platform: process.platform, desktopAssistant: { panelReady, control, copyResponse, setHitRegions, onPanelState, onLevel } });
+  const { panelReady, control, copyResponse, setHitRegions, onPanelState } = desktopAssistant;
+  contextBridge.exposeInMainWorld('yapyap', { isElectron: true, platform: process.platform, desktopAssistant: { panelReady, control, copyResponse, setHitRegions, onPanelState } });
 } else contextBridge.exposeInMainWorld('yapyap', {
   isElectron: true,
   platform: process.platform,

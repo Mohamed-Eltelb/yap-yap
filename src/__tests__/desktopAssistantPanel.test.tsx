@@ -44,25 +44,13 @@ it('renders the opening action as plain text without writing animation', () => {
   expect(screen.queryByRole('img')).toBeNull();
 });
 
-it('clamps audio levels and stops listening to them in other phases', () => {
-  const dispose = vi.fn();
-  const subscribe = vi.fn((event: (level: number) => void) => {
-    event(2);
-    return dispose;
-  });
-  const control = vi.fn();
-  const view = render(<DesktopAssistantPanelView state={{ phase: 'listening', id: 't' }} control={control} subscribeLevel={subscribe} />);
-  const orb = screen.getByRole('main').querySelector<HTMLElement>('.yy-assistant-orb');
-  expect(orb?.style.getPropertyValue('--yy-assistant-level')).toBe('1');
-  expect(orb).toBe(screen.getByRole('button', { name: 'Stop assistant' }));
-  const sphere = orb?.querySelector('svg.yy-assistant-sphere');
+it('keeps the orb artwork decorative inside the labeled stop button', () => {
+  render(<DesktopAssistantPanelView state={{ phase: 'listening', id: 't' }} control={vi.fn()} />);
+  const orb = screen.getByRole('button', { name: 'Stop assistant' });
+  const sphere = orb.querySelector('svg.yy-assistant-sphere');
   expect(sphere?.getAttribute('aria-hidden')).toBe('true');
   expect(sphere?.querySelector('circle')).toBeTruthy();
-  expect(orb?.querySelector('.yy-assistant-dismiss svg')?.closest('[aria-hidden]')?.getAttribute('aria-hidden')).toBe('true');
-  view.rerender(<DesktopAssistantPanelView state={{ phase: 'thinking', id: 't' }} control={control} subscribeLevel={subscribe} />);
-  expect(dispose).toHaveBeenCalledOnce();
-  expect(subscribe).toHaveBeenCalledOnce();
-  expect(orb?.style.getPropertyValue('--yy-assistant-level')).toBe('0');
+  expect(orb.querySelector('.yy-assistant-dismiss svg')?.closest('[aria-hidden]')?.getAttribute('aria-hidden')).toBe('true');
 });
 
 it('keeps replies scrollable and lets the user copy them from the response card', async () => {

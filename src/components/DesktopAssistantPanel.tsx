@@ -5,7 +5,6 @@ import type { HudHitRect } from '../../electron/hudBounds';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
 
-type SubscribeLevel = (listener: (level: number) => void) => () => void;
 type Activity = 'starting' | 'listening' | 'thinking' | 'answering' | 'searching' | 'opening' | 'running' | 'preview' | 'error' | 'ended';
 
 const activityLabels: Record<Activity, string> = {
@@ -61,12 +60,11 @@ function LiveAnswer({ text }: { text: string }) {
 type Props = {
   state: AssistantPanelState;
   control(action: AssistantPanelAction, token?: string): void;
-  subscribeLevel?: SubscribeLevel;
   copyResponse?(): Promise<boolean>;
   setHitRegions?(rects: HudHitRect[]): void;
 };
 
-export function DesktopAssistantPanelView({ state, control, subscribeLevel, copyResponse, setHitRegions }: Props) {
+export function DesktopAssistantPanelView({ state, control, copyResponse, setHitRegions }: Props) {
   const visualState = state.phase === 'thinking' ? state.activity ?? 'thinking' : state.phase;
   const title = state.phase === 'thinking' && state.activity === 'opening' && state.targetLabel
     ? `Opening ${state.targetLabel}…`
@@ -122,18 +120,6 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
     else if (!streaming && !before?.streaming && before?.answer !== answer) area.scrollTop = 0;
     scrollTurn.current = { id: state.id, streaming, answer };
   }, [answer, state.id, streaming]);
-
-  useEffect(() => {
-    const mark = orb.current;
-    if (!mark) return;
-    const showLevel = (level: number) => {
-      const safe = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
-      mark.style.setProperty('--yy-assistant-level', String(safe));
-    };
-    showLevel(0);
-    if (!subscribeLevel || state.phase !== 'listening') return;
-    return subscribeLevel(showLevel);
-  }, [state.phase, state.id, subscribeLevel]);
 
   async function copy() {
     if (!answer || !copyResponse) return;
@@ -222,7 +208,6 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           <span className="yy-assistant-dismiss" aria-hidden="true"><X size={21} /></span>
         </button>
         <div className="yy-assistant-status" role="status" aria-live="polite" aria-atomic="true">
-          <span className="yy-assistant-status-light" aria-hidden="true" />
           <span className="yy-assistant-title">{title}</span>
           <span className="yy-assistant-sr-only">{' '}{microphone}</span>
         </div>
@@ -261,7 +246,6 @@ export function DesktopAssistantPanel() {
   return (
     <DesktopAssistantPanelView
       state={state}
-      subscribeLevel={api?.onLevel}
       setHitRegions={api?.setHitRegions}
       control={(action, token) => api?.control(state.id, action, token)}
       copyResponse={api ? () => api.copyResponse(state.id) : undefined}

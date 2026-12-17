@@ -23,7 +23,6 @@ export type AssistantOwnerUpdate =
   | { phase: 'answered' | 'answer-preview'; id: string; text: string }
   | { phase: 'propose-action'; id: string; action: DesktopAssistantDiagnostic }
   | { phase: 'propose-app'; id: string; name: string }
-  | { phase: 'level'; id: string; level: number }
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }
   | { phase: 'transcribed'; id: string; text: string };
@@ -41,5 +40,4 @@ export interface DesktopAssistantBridge {
   copyResponse(id: string): Promise<boolean>;
   setHitRegions(rects: HudHitRect[]): void;
   onPanelState(cb: (state: AssistantPanelState) => void): () => void;
-  onLevel(cb: (level: number) => void): () => void;
 }
