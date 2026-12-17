@@ -16,7 +16,7 @@ export function desktopAssistantRequest(transcript: string) {
     return { kind: 'mark-screen' } as const;
   }
   const visible = /^(?:(?:can|could|would) you )?(?:please )?(?:highlight|point out|point (?:to|at)) (?:the )?(.+?) (?:on (?:the|this|my) (?:screen|page)|in (?:this|the) window)$/i.exec(screen)?.[1];
-  const named = /^(?:(?:can|could|would) you )?(?:please )?(?:highlight|point out|point (?:to|at)) (?:the )?(.+ (?:button|link|checkbox|toggle|switch|field|tab))$/i.exec(screen)?.[1];
+  const named = /^(?:(?:can|could|would) you )?(?:please )?(?:highlight|point out|point (?:to|at)|show me|where(?:'s|’s| is)|find) (?:the )?(.+ (?:button|link|checkbox|toggle|switch|field|tab|icon|menu))$/i.exec(screen)?.[1];
   const label = desktopAssistantHighlightLabel(visible ?? named);
   if (label) return { kind: 'highlight', label } as const;
   const click = /^(?:(?:can|could|would) you )?(?:please )?(?:click|press|activate)\b(?: (.+?))?(?: for me| please)?$/i.exec(screen);

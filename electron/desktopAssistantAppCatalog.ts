@@ -178,6 +178,13 @@ export function createDesktopAssistantAppCatalog(deps: DesktopAssistantAppCatalo
   const startRoots = [rooted(deps.appData, ...startMenuTail), rooted(deps.programData, ...startMenuTail)];
   const installRoots = [rooted(deps.localAppData, 'Programs'), localPath(deps.programFiles), localPath(deps.programFilesX86)];
   const discordRoot = rooted(deps.localAppData, 'Discord');
+  // Per-user browsers (Chrome, Brave, Comet, Vivaldi…) install to %LOCALAPPDATA%\<Vendor>\…, not Programs.
+  const userRoot = localPath(deps.localAppData);
+  const userInstall = (target: string) => {
+    if (!userRoot || !under(userRoot, target)) return false;
+    const vendor = path.relative(userRoot, target).split(/[\\/]/)[0] ?? '';
+    return !/^(?:temp|tmp|packages|microsoft|programs|crashdumps|cache|d3dscache)$/i.test(vendor);
+  };
   const fixedDrive = deps.isFixedDrive ?? windowsFixedDrive;
   const resolve = deps.realPath ?? realpath;
   const list = deps.listEntries ?? (directory => readdir(directory, { withFileTypes: true }));
@@ -210,9 +217,10 @@ export function createDesktopAssistantAppCatalog(deps: DesktopAssistantAppCatalo
           key(target) === key(discordUpdater) && /^--processStart\s+"?Discord\.exe"?$/i.test(info.args.trim())) {
         // Squirrel can register an updater command. Ignore arguments; launch only the real app.
         target = discord;
-      } else if (info.args.trim()) {
+      } else if (info.args.trim() && !/^--source-shortcut-location=[\w-]+$/i.test(info.args.trim())) {
+        // Only Chromium's harmless launch-source tag is allowed; it is dropped, the app launches with no arguments.
         return undefined;
-      } else if (!registeredDiscord && !installRoots.some(root => root && under(root, target!))) {
+      } else if (!registeredDiscord && !installRoots.some(root => root && under(root, target!)) && !userInstall(target)) {
         return undefined;
       }
       const executableName = path.basename(target);

@@ -4,11 +4,11 @@ import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, s
 import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
-import { appLabelKey, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
+import { appLabelKey, spokenAppMatches, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS } from './desktopAssistantApproval';
 import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './desktopAssistantSessionClock';
 import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
-import { desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
+import { desktopAssistantHighlightLabel, desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName, type DesktopAssistantAppResult } from './desktopAssistantAppCatalog';
 import { desktopAssistantRequest } from './desktopAssistantRequest';
 import { clearDesktopAssistantGlass, setDesktopAssistantGlass } from './desktopAssistantGlass';
@@ -631,42 +631,65 @@ export function createDesktopAssistant(deps: {
     }
   }
 
+  type AppLookup = { resolved: ResolvedApp } | { message: string } | { missing: true } | { failed: true };
+
+  async function lookUpApp(name: string, current: () => boolean, canLaunch: () => boolean): Promise<AppLookup | undefined> {
+    const [registered, classic] = await Promise.all([
+      readRegisteredDesktopAssistantApps(current),
+      classicAppCatalog().prepareOpen(name, canLaunch),
+    ]);
+    if (!current()) return undefined;
+    const wanted = appLabelKey(name);
+    const exact = [...new Map(registered.filter(candidate => appLabelKey(candidate.label) === wanted)
+      .map(candidate => [candidate.aumid.toLowerCase(), candidate])).values()];
+    if (exact.length > 1 || classic.status === 'ambiguous' || (exact.length && classic.status === 'ready')) {
+      return { message: 'Several apps share that name. Say a distinct Start menu name.' };
+    }
+    if (exact.length && classic.status !== 'not-found') return { message: 'Couldn’t verify a unique app. Nothing opened.' };
+    const packaged = exact[0];
+    if (packaged) return { resolved: { label: packaged.label, launch: () => activateRegisteredDesktopAssistantApp(packaged, canLaunch) } };
+    if (classic.status === 'ready') return { resolved: classic };
+    return classic.status === 'not-found' ? { missing: true } : { failed: true };
+  }
+
   async function openInstalledApp(id: string, name: string, review = false) {
     if (!currentThinkingTurn(id) || (review ? working !== 'answering' : Boolean(working))) return;
     working = 'opening';
     update({ phase: 'thinking', id, activity: 'opening', message: lastResult });
     const current = () => currentThinkingTurn(id);
+    const canLaunch = () => Boolean(current()) && deps.canStart();
     try {
-      const canLaunch = () => current() && deps.canStart();
-      const [registered, classic] = await Promise.all([
-        readRegisteredDesktopAssistantApps(current),
-        classicAppCatalog().prepareOpen(name, canLaunch),
-      ]);
-      if (!current()) return;
-      const wanted = appLabelKey(name);
-      const exact = [...new Map(registered.filter(candidate => appLabelKey(candidate.label) === wanted)
-        .map(candidate => [candidate.aumid.toLowerCase(), candidate])).values()];
-      if (exact.length > 1 || classic.status === 'ambiguous' || (exact.length && classic.status === 'ready')) {
-        nextTurn('Several apps share that name. Say a distinct Start menu name.');
-        return;
-      }
-      if (exact.length && classic.status !== 'not-found') {
-        nextTurn('Couldn’t verify a unique app. Nothing opened.');
-        return;
-      }
-      const packaged = exact[0];
-      const resolved: ResolvedApp | undefined = packaged
-        ? { label: packaged.label, launch: () => activateRegisteredDesktopAssistantApp(packaged, canLaunch) }
-        : classic.status === 'ready' ? classic : undefined;
-      if (resolved) {
-        if (review) showActionPreview(id, { app: resolved });
-        else {
+      let found = await lookUpApp(name, current, canLaunch);
+      if (!found) return;
+      let approximate = false;
+      if ('missing' in found) {
+        // Not an exact Start menu name: match it against the installed names ("comet browser" → Comet).
+        const [classic, registered] = await Promise.all([
+          classicAppCatalog().eligibleLabels(current),
+          readRegisteredDesktopAssistantApps(current),
+        ]);
+        if (!current()) return;
+        const matches = spokenAppMatches([...classic.labels, ...registered.map(app => app.label)], name);
+        if (matches.length === 1) {
+          found = await lookUpApp(matches[0], current, canLaunch);
+          if (!found) return;
+          approximate = true;
+        } else if (matches.length > 1) {
           sendToOwner({ kind: 'discard-speech', id });
-          await launchResolvedApp(id, resolved);
+          nextTurn(`Which one: ${matches.slice(0, 5).join(', ')}? Say “Open” and its name.`);
+          return;
         }
-      } else if (classic.status === 'not-found') {
-        if (review) nextTurn('I couldn’t verify that app on this PC. Which app did you mean?');
-        else askOwner(id, true);
+      }
+      if ('resolved' in found) {
+        sendToOwner({ kind: 'discard-speech', id });
+        // A close match is shown for approval first; an exact name opens right away.
+        if (review || approximate) showActionPreview(id, { app: found.resolved });
+        else await launchResolvedApp(id, found.resolved);
+      } else if ('message' in found) {
+        nextTurn(found.message);
+      } else if ('missing' in found) {
+        sendToOwner({ kind: 'discard-speech', id });
+        nextTurn(`I couldn’t find an installed app called “${name}”. Say “list my apps” to see what I can open.`);
       } else {
         nextTurn('Couldn’t check installed apps. Try again.');
       }
@@ -765,9 +788,12 @@ export function createDesktopAssistant(deps: {
       if (name) void openInstalledApp(id, name, true);
       else nextTurn('Which installed app should I open?');
     } else if (msg.phase === 'highlight' && currentThinkingTurn(id) && working === 'answering') {
-      nextTurn('Say “highlight” followed by the control’s visible label.');
+      // The model named a control ("show me where reload is"); find it the same way as a spoken highlight.
+      const label = desktopAssistantHighlightLabel(msg.label);
+      if (label) void highlight(id, label);
+      else nextTurn('Which control should I point to? Say its label, like “highlight the Reload button”.');
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
-      nextTurn('Say “draw on my screen” or choose Mark screen.');
+      startDrawing();
     } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'
       && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
       update({ phase: 'thinking', id, activity: 'answering', message: msg.text });

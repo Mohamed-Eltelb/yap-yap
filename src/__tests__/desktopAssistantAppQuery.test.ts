@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parseDesktopAssistantAppQuery, sortedDesktopAssistantAppLabels } from '../../electron/desktopAssistantAppQuery';
+import { parseDesktopAssistantAppQuery, spokenAppMatches, sortedDesktopAssistantAppLabels } from '../../electron/desktopAssistantAppQuery';
 
 it('parses an inventory list, next page and explicit app search without arbitrary arguments', () => {
   expect(parseDesktopAssistantAppQuery('List installed apps.')).toEqual({ kind: 'list' });
@@ -15,4 +15,13 @@ it('parses an inventory list, next page and explicit app search without arbitrar
 it('ranks exact before prefix and substring, deduplicating display names', () => {
   expect(sortedDesktopAssistantAppLabels(['The Discord Client', 'Discord Canary', 'Discord', 'Discord'], 'discord'))
     .toEqual(['Discord', 'Discord Canary', 'The Discord Client']);
+});
+
+it('matches a spoken name with extra words to the one installed app it names', () => {
+  const installed = ['Comet', 'Google Chrome', 'Microsoft Edge', 'Visual Studio Code', 'Visual Studio 2022'];
+  expect(spokenAppMatches(installed, 'comet browser')).toEqual(['Comet']);
+  expect(spokenAppMatches(installed, 'the comet browser')).toEqual(['Comet']);
+  expect(spokenAppMatches(installed, 'chrome')).toEqual(['Google Chrome']);
+  expect(spokenAppMatches(installed, 'visual studio')).toEqual(['Visual Studio Code', 'Visual Studio 2022']);
+  expect(spokenAppMatches(installed, 'firefox')).toEqual([]);
 });

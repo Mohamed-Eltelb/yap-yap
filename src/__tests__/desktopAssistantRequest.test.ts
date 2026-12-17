@@ -34,6 +34,12 @@ it('routes one named control to an approved click and refuses risky or chained c
   expect(desktopAssistantRequest('Click Log in')).toEqual({ kind: 'click-unavailable' });
   expect(desktopAssistantRequest('Can you highlight the reload button?')).toEqual({ kind: 'highlight', label: 'reload button' });
   expect(desktopAssistantRequest('Point to the reload button')).toEqual({ kind: 'highlight', label: 'reload button' });
+  expect(desktopAssistantRequest('Show me the reload button')).toEqual({ kind: 'highlight', label: 'reload button' });
+  expect(desktopAssistantRequest('Where is the reload button?')).toEqual({ kind: 'highlight', label: 'reload button' });
+  expect(desktopAssistantRequest('Where’s the settings icon?')).toEqual({ kind: 'highlight', label: 'settings icon' });
+  expect(desktopAssistantRequest('Find the Save button')).toEqual({ kind: 'highlight', label: 'Save button' });
+  expect(desktopAssistantRequest('Show me my apps')).toEqual({ kind: 'app-query', query: { kind: 'list' } });
+  expect(desktopAssistantRequest('Where is the nearest pharmacy?')).toEqual({ kind: 'ask' });
 });
 
 it('routes explicit screen and camera tasks without treating ordinary requests to summarize as screen commands', () => {

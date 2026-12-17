@@ -205,6 +205,23 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     expect(tip.y).toBeLessThan(ring.y + ring.height);
   });
 
+  it('highlights the control the model names for a question like “where do I reload?”', async () => {
+    const owner = new TestWindow('owner');
+    const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn() });
+    dispose = controller.close;
+    controller.install();
+    send('desktop-assistant:owner-ready', owner);
+    invoke('desktop-assistant:start', owner);
+    const { id } = invoke('desktop-assistant:panel-ready', windows[0]) as AssistantPanelState;
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'How do I reload this page?' });
+    expect(mocks.bounds).not.toHaveBeenCalled();
+    send('desktop-assistant:owner-update', owner, { phase: 'highlight', id, label: 'Reload' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.bounds).toHaveBeenCalledExactlyOnceWith('999', 'Reload', expect.any(AbortSignal));
+  });
+
   it('refuses to claim a highlight when Windows places the ring somewhere else', async () => {
     boundsOverride = { x: 600, y: 150, width: 48, height: 600 };
     const { panel, highlight } = await askForHighlight();

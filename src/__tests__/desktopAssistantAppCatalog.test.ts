@@ -126,6 +126,23 @@ describe('desktop assistant installed app catalog', () => {
     expect(deps.launch).toHaveBeenCalledExactlyOnceWith(app);
   });
 
+  it('opens a per-user browser install and drops only Chromium’s launch-source tag', async () => {
+    const comet = path.join(local, 'Perplexity', 'Comet', 'Application', 'comet.exe');
+    const deps = fixture([[start, 'Comet', comet, '--source-shortcut-location=start-menu']]);
+    expect(await createDesktopAssistantAppCatalog(deps).open('comet', () => true)).toEqual({ status: 'opened', label: 'Comet' });
+    expect(deps.launch).toHaveBeenCalledExactlyOnceWith(comet);
+  });
+
+  it.each([
+    ['a temp folder', path.join(local, 'Temp', 'Comet', 'comet.exe'), ''],
+    ['any other argument', path.join(local, 'Perplexity', 'Comet', 'comet.exe'), '--load-extension=C:\\x'],
+    ['a tag with extra arguments', path.join(local, 'Perplexity', 'Comet', 'comet.exe'), '--source-shortcut-location=start-menu --x'],
+  ])('still refuses a per-user shortcut into %s', async (_case, target, args) => {
+    const deps = fixture([[start, 'Comet', target, args]]);
+    expect(await createDesktopAssistantAppCatalog(deps).open('comet', () => true)).toEqual({ status: 'not-found' });
+    expect(deps.launch).not.toHaveBeenCalled();
+  });
+
   it('does not guess between different applications sharing a name', async () => {
     const deps = fixture([[start, 'Test App', app], [common, 'Test App', path.join(programs, 'Other', 'Other.exe')]]);
     expect(await createDesktopAssistantAppCatalog(deps).open('test app', () => true)).toEqual({ status: 'ambiguous' });
