@@ -12,6 +12,7 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
   let currentTarget: (() => boolean) | undefined;
   let pendingHighlight: ((shown: boolean) => void) | undefined;
   let layout: HighlightLayout | undefined;
+  let hold = false;
   let ignored = false;
 
   function close() {
@@ -101,7 +102,8 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
       const resolve = pendingHighlight;
       pendingHighlight = undefined;
       clearTimeout(timer);
-      timer = setTimeout(close, 6_000);
+      // A held highlight stays while an approval card is open; its owner closes it, with a cap in case it can't.
+      timer = setTimeout(close, hold ? 30_000 : 6_000);
       resolve(true);
     });
     ipcMain.on('assistant-markup:close', event => { if (own(event)) close(); });
@@ -121,11 +123,11 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
   return {
     install, close, isDrawing: () => mode === 'draw',
     draw: () => show('draw', screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea),
-    highlight: (target: { window: HighlightBox; layout: HighlightLayout }, stillCurrent: () => boolean) => new Promise<boolean>(resolve => {
+    highlight: (target: { window: HighlightBox; layout: HighlightLayout }, stillCurrent: () => boolean, keep = false) => new Promise<boolean>(resolve => {
       if (!stillCurrent()) { resolve(false); return; }
       try {
         show('highlight', target.window, stillCurrent, resolve);
-        if (window && mode === 'highlight') layout = target.layout;
+        if (window && mode === 'highlight') { layout = target.layout; hold = keep; }
       } catch {
         close();
         resolve(false);

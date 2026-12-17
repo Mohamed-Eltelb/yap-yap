@@ -28,7 +28,7 @@ export type AssistantPanelState =
   | { phase: 'marking'; id: string }
   | { phase: 'selecting-region'; id: string }
   | { phase: 'region-pausing'; id: string }
-  | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean };
+  | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean; click?: boolean };
 
 export type AssistantOwnerEvent =
   | { kind: 'start' | 'cancel'; id: string; session: string }

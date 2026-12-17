@@ -20,6 +20,7 @@ import { createDesktopAssistantRegion } from './desktopAssistantRegion';
 import { findDesktopAssistantHighlight } from './desktopAssistantHighlight';
 import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
+import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } from './desktopAssistantControlClick';
 import { nativeWindowId } from './windowFocus';
 import { foregroundWindow } from './win32';
 
@@ -34,7 +35,7 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
   Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame);
 
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
-type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { ownedButton: DesktopAssistantOwnedButton };
+type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { ownedButton: DesktopAssistantOwnedButton } | { control: DesktopAssistantClickTarget };
 
 export function createDesktopAssistant(deps: {
   owner(): BrowserWindow | null;
@@ -67,6 +68,7 @@ export function createDesktopAssistant(deps: {
   let resumeAfterMarkup = false;
   const regionCapture = createDesktopAssistantRegion(deps.isDev);
   let clickPreview = false;
+  const controlClick = createDesktopAssistantControlClick();
   const ownedClick = createDesktopAssistantOwnedClick(() => {
     const owner = deps.owner();
     return owner && !owner.isDestroyed() && owner.isVisible() && owner.webContents === readyOwner
@@ -413,7 +415,7 @@ export function createDesktopAssistant(deps: {
         return;
       }
       const pointed = await markup.highlight(bounds, () => !abort.signal.aborted && state?.id === id
-        && Boolean(overlay?.isVisible()) && foregroundWindow() === button.hwnd);
+        && Boolean(overlay?.isVisible()) && foregroundWindow() === button.hwnd, true);
       if (!currentThinkingTurn(id)) return;
       if (!pointed || !current() || foregroundWindow() !== button.hwnd) {
         nextTurn('Couldn’t verify the Settings button. Nothing was clicked.');
@@ -443,7 +445,61 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  async function highlight(id: string, label: string, manualClick = false) {
+  async function previewControlClick(id: string, label: string) {
+    const hwnd = foregroundWindow();
+    if (!hwnd || hwnd === '0' || (overlay && hwnd === nativeWindowId(overlay.getNativeWindowHandle()))) {
+      nextTurn('Click the window with that control, then ask me again.');
+      return;
+    }
+    working = 'highlight';
+    const abort = new AbortController();
+    commandAbort = abort;
+    markup.close();
+    const current = () => currentThinkingTurn(id) && deps.canStart();
+    const sameWindow = () => !abort.signal.aborted && foregroundWindow() === hwnd;
+    try {
+      const target = await controlClick.inspect(hwnd, label, current, abort.signal);
+      if (!currentThinkingTurn(id)) return;
+      const geometry = target && highlightBounds(target);
+      if (!target || !geometry) {
+        nextTurn('I couldn’t find one visible button or link with that name. Try the label shown on screen.');
+        return;
+      }
+      // Point first, and keep pointing while the approval card is open.
+      const pointed = await markup.highlight(geometry, sameWindow, true);
+      if (!currentThinkingTurn(id)) return;
+      if (!pointed || !current() || !sameWindow()) {
+        markup.close();
+        nextTurn('Keep the window with that control in front, then try again. Nothing was clicked.');
+        return;
+      }
+      showActionPreview(id, { control: target });
+    } catch {
+      if (currentThinkingTurn(id)) nextTurn('Couldn’t check that control. Nothing was clicked.');
+    } finally {
+      if (commandAbort === abort) commandAbort = undefined;
+    }
+  }
+
+  async function activateControlClick(id: string, target: DesktopAssistantClickTarget) {
+    working = 'diagnostic';
+    const abort = new AbortController();
+    commandAbort = abort;
+    update({ id, phase: 'thinking', activity: 'running' });
+    const current = () => working === 'diagnostic' && currentThinkingTurn(id) && deps.canStart();
+    try {
+      const clicked = await controlClick.activate(target, current, abort.signal);
+      if (currentThinkingTurn(id)) {
+        nextTurn(clicked ? `Clicked ${target.name}.` : `${target.name} moved, changed or lost focus, so I didn’t click it. Try again.`);
+      }
+    } catch {
+      if (currentThinkingTurn(id)) nextTurn('Couldn’t click that. Nothing was changed.');
+    } finally {
+      if (commandAbort === abort) commandAbort = undefined;
+    }
+  }
+
+  async function highlight(id: string, label: string) {
     const hwnd = foregroundWindow();
     if (!hwnd || hwnd === '0' || (overlay && hwnd === nativeWindowId(overlay.getNativeWindowHandle()))) {
       nextTurn('Click the page you want to highlight, then ask me again. You can also mark it by hand.');
@@ -463,7 +519,7 @@ export function createDesktopAssistant(deps: {
         if (!currentThinkingTurn(id)) return;
         const targetStillActive = sameWindow();
         nextTurn(shown && targetStillActive
-          ? (manualClick ? 'I pointed to the control. Click it yourself if you want to continue.' : 'I highlighted the control for a few seconds.')
+          ? 'I highlighted the control for a few seconds.'
           : targetStillActive
             ? 'Could not show the highlight. Try again, or choose Mark screen.'
             : 'Keep the target window active, then try highlighting again.');
@@ -538,7 +594,11 @@ export function createDesktopAssistant(deps: {
       // Clicking Approve must not itself move focus away from the verified app.
       clickPreview = true;
       overlay?.setFocusable(false);
-      update({ id, phase: 'preview', token, title: 'Click Yap Yap Settings', command: 'Yap Yap · Settings button only', opening: true });
+      update({ id, phase: 'preview', token, title: 'Click Settings', command: 'Yap Yap', click: true });
+    } else if ('control' in action) {
+      clickPreview = true;
+      overlay?.setFocusable(false);
+      update({ id, phase: 'preview', token, title: `Click ${action.control.name}`, command: action.control.window || 'Active window', click: true });
     } else {
       update({ id, phase: 'preview', token, title: 'Open this installed app', command: action.app.label, opening: true });
     }
@@ -552,6 +612,7 @@ export function createDesktopAssistant(deps: {
     if (!accepted) { nextTurn('Not run.'); return; }
     if ('diagnostic' in action) void runDiagnostic(id, action.diagnostic);
     else if ('ownedButton' in action) void activateOwnedClick(id, action.ownedButton);
+    else if ('control' in action) void activateControlClick(id, action.control);
     else void launchResolvedApp(id, action.app);
   }
 
@@ -707,9 +768,9 @@ export function createDesktopAssistant(deps: {
         case 'open-app': void openInstalledApp(id, request.name); break;
         case 'mark-screen': startDrawing(); break;
         case 'highlight': void highlight(id, request.label); break;
-        case 'point-to-click': void highlight(id, request.label, true); break;
+        case 'click': void previewControlClick(id, request.label); break;
         case 'click-own-settings': void previewOwnedClick(id); break;
-        case 'click-unavailable': nextTurn('Name one ordinary control to point to. I can only click Yap Yap’s Settings button.'); break;
+        case 'click-unavailable': nextTurn('I click one named button or link at a time, and never ones that delete, send, pay, install or sign in. Click it yourself, or name another control.'); break;
         case 'ask': askOwner(id); break;
       }
     } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {

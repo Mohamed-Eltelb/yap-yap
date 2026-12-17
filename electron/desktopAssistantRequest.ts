@@ -4,6 +4,10 @@ import { parseDesktopAssistantAppQuery } from './desktopAssistantAppQuery';
 import { normalizeDesktopAssistantIntent, normalizeDesktopAssistantOpenSpeech, parseDesktopAssistantCommand } from './desktopAssistantCommand';
 import { parseDesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
 
+const risky = /\b(?:password|security|reset|format|erase|delete|remove|send|submit|pay|purchase|buy|checkout|confirm|authorize|sign in|log in|grant|allow|install|uninstall|execute|run|transfer|order)\b/i;
+/** Controls Yap Yap never clicks for the user, whatever the request: they act on data, money or access. */
+export const isRiskyDesktopAssistantControl = (label: string) => risky.test(label);
+
 /** Prefer known local destinations before treating the words as a possible Start menu label. */
 export function desktopAssistantRequest(transcript: string) {
   const intent = normalizeDesktopAssistantIntent(transcript);
@@ -11,8 +15,8 @@ export function desktopAssistantRequest(transcript: string) {
   if (/^(?:(?:let me|please) )?(?:draw|mark up|annotate)(?: on)? (?:the |this |my )?screen$/i.test(screen)) {
     return { kind: 'mark-screen' } as const;
   }
-  const visible = /^(?:please )?(?:highlight|point out) (?:the )?(.+?) (?:on (?:the|this|my) (?:screen|page)|in (?:this|the) window)$/i.exec(screen)?.[1];
-  const named = /^(?:please )?(?:highlight|point out) (?:the )?(.+ (?:button|link|checkbox|toggle|switch|field|tab))$/i.exec(screen)?.[1];
+  const visible = /^(?:(?:can|could|would) you )?(?:please )?(?:highlight|point out|point (?:to|at)) (?:the )?(.+?) (?:on (?:the|this|my) (?:screen|page)|in (?:this|the) window)$/i.exec(screen)?.[1];
+  const named = /^(?:(?:can|could|would) you )?(?:please )?(?:highlight|point out|point (?:to|at)) (?:the )?(.+ (?:button|link|checkbox|toggle|switch|field|tab))$/i.exec(screen)?.[1];
   const label = desktopAssistantHighlightLabel(visible ?? named);
   if (label) return { kind: 'highlight', label } as const;
   const click = /^(?:(?:can|could|would) you )?(?:please )?(?:click|press|activate)\b(?: (.+?))?(?: for me| please)?$/i.exec(screen);
@@ -22,9 +26,9 @@ export function desktopAssistantRequest(transcript: string) {
     const label = desktopAssistantHighlightLabel(target);
     if (!label || !/^\p{L}[\p{L}\p{N} ._'’()+&-]*$/u.test(label)
       || /^(?:at |it$|this$|that$)/i.test(label)
-      || /\b(?:password|security|reset|format|erase|delete|remove|send|submit|pay|purchase|buy|checkout|confirm|authorize|sign in|grant|allow|install|uninstall|execute|run)\b/i.test(label)
+      || isRiskyDesktopAssistantControl(label)
       || /\b(?:then|and (?:click|press|activate|open|close))\b/i.test(label)) return { kind: 'click-unavailable' } as const;
-    return { kind: 'point-to-click', label } as const;
+    return { kind: 'click', label } as const;
   }
   const opening = normalizeDesktopAssistantOpenSpeech(intent);
   const settings = parseDesktopAssistantSettings(opening);
