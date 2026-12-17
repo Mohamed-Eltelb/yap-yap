@@ -5,7 +5,7 @@ import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, ty
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
 import { appLabelKey, spokenAppMatches, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
-import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS } from './desktopAssistantApproval';
+import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS, DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS } from './desktopAssistantApproval';
 import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './desktopAssistantSessionClock';
 import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
 import { desktopAssistantHighlightLabel, desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
@@ -121,7 +121,7 @@ export function createDesktopAssistant(deps: {
     else if (next.phase === 'marking') clearTimeout(timer);
     else if (next.phase === 'thinking') timeWork();
     else if (next.phase === 'error' || next.phase === 'ended') timerFor(12_000);
-    else if (next.phase === 'preview') timerFor(DESKTOP_ASSISTANT_APPROVAL_MS, () => {
+    else if (next.phase === 'preview') timerFor(next.run ? DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS : DESKTOP_ASSISTANT_APPROVAL_MS, () => {
       nextTurn('Command review expired. Ask again to run it.');
     });
   }
@@ -554,7 +554,7 @@ export function createDesktopAssistant(deps: {
   function showActionPreview(id: string, action: ReviewedAction) {
     if (!currentThinkingTurn(id)) return;
     working = undefined;
-    const token = approval.issue(id, action);
+    const token = approval.issue(id, action, 'shell' in action ? DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS : DESKTOP_ASSISTANT_APPROVAL_MS);
     if ('diagnostic' in action) {
       update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(action.diagnostic), opening: isDesktopAssistantSettings(action.diagnostic) });
     } else if ('ownedButton' in action) {
@@ -707,6 +707,9 @@ export function createDesktopAssistant(deps: {
         else await launchResolvedApp(id, found.resolved);
       } else if ('message' in found) {
         nextTurn(found.message);
+      } else if ('missing' in found && !review) {
+        // Let the model correct a nickname or misspelling ("vs code"); its suggestion is checked and reviewed.
+        askOwner(id, true);
       } else if ('missing' in found) {
         sendToOwner({ kind: 'discard-speech', id });
         nextTurn(`I couldn’t find an installed app called “${name}”. Say “list my apps” to see what I can open.`);

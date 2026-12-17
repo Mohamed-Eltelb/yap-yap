@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   bounds: vi.fn(),
   crop: vi.fn(),
   run: vi.fn(),
+  registered: vi.fn(async () => [] as unknown[]),
+  classic: { prepareOpen: vi.fn(), eligibleLabels: vi.fn() },
 }));
 const screenBounds = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
@@ -51,7 +53,7 @@ class TestWindow extends EventEmitter {
 }
 
 vi.mock('electron', () => ({
-  app: { on: vi.fn(), isPackaged: false },
+  app: { on: vi.fn(), isPackaged: false, getPath: () => 'C:\\Users\\Example\\AppData\\Roaming' },
   BrowserWindow: function (options: { title: string }) {
     const window = new TestWindow(options.title, options);
     windows.push(window);
@@ -76,6 +78,12 @@ vi.mock('electron', () => ({
 vi.mock('../../electron/desktopAssistantHighlight', () => ({ findDesktopAssistantHighlight: mocks.bounds }));
 vi.mock('../../electron/desktopAssistantShell', async importOriginal => ({
   ...await importOriginal<typeof import('../../electron/desktopAssistantShell')>(), runDesktopAssistantCommand: mocks.run,
+}));
+vi.mock('../../electron/desktopAssistantWindowsInventory', async importOriginal => ({
+  ...await importOriginal<typeof import('../../electron/desktopAssistantWindowsInventory')>(), readRegisteredDesktopAssistantApps: mocks.registered,
+}));
+vi.mock('../../electron/desktopAssistantAppCatalog', async importOriginal => ({
+  ...await importOriginal<typeof import('../../electron/desktopAssistantAppCatalog')>(), createDesktopAssistantAppCatalog: () => mocks.classic,
 }));
 vi.mock('../../electron/desktopAssistantScreenCrop', () => ({ captureScreenArea: mocks.crop }));
 vi.mock('../../electron/win32', () => ({ foregroundWindow: mocks.foreground }));
@@ -373,7 +381,9 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     dispose?.();
     windows.length = 0;
     const second = propose('whoami');
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(44_000);
+    expect(second.panel.webContents.send.mock.calls.at(-1)?.[1]).toMatchObject({ phase: 'preview' });
+    await vi.advanceTimersByTimeAsync(1_000);
     send('desktop-assistant:control', second.panel, second.preview.id, 'approve', second.preview.token);
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.run).not.toHaveBeenCalled();
@@ -383,5 +393,61 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     const { panel } = propose('del\u202e important.txt');
     expect(mocks.run).not.toHaveBeenCalled();
     expect(reply(panel).at(-1)).toBe('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
+  });
+});
+
+describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app by a loose name', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.calls.clear();
+    mocks.events.clear();
+    mocks.foreground.mockReset().mockReturnValue('999');
+    mocks.registered.mockReset().mockResolvedValue([]);
+    mocks.classic.prepareOpen.mockReset().mockResolvedValue({ status: 'not-found' });
+    mocks.classic.eligibleLabels.mockReset().mockResolvedValue({ labels: ['Comet', 'Visual Studio Code'], complete: true });
+    windows.length = 0;
+  });
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    vi.useRealTimers();
+  });
+
+  function say(text: string) {
+    const owner = new TestWindow('owner');
+    const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn() });
+    dispose = controller.close;
+    controller.install();
+    send('desktop-assistant:owner-ready', owner);
+    invoke('desktop-assistant:start', owner);
+    const panel = windows[0];
+    const { id } = invoke('desktop-assistant:panel-ready', panel) as AssistantPanelState;
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text });
+    const asks = () => owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string })
+      .filter(event => event?.kind === 'ask');
+    return { owner, panel, id, asks };
+  }
+
+  it('shows the one installed app a longer spoken name points to, for approval', async () => {
+    mocks.classic.prepareOpen.mockImplementation(async (name: string) => name === 'Comet'
+      ? { status: 'ready', label: 'Comet', launch: vi.fn() } : { status: 'not-found' });
+    const { panel, asks } = say('Open Comet browser');
+    await vi.advanceTimersByTimeAsync(0);
+    const states = panel.webContents.send.mock.calls.map(([, state]) => state as AssistantPanelState);
+    expect(reply(panel)).toEqual([]);
+    expect(states.at(-1)).toMatchObject({ phase: 'preview', title: 'Open this installed app', command: 'Comet' });
+    expect(asks()).toEqual([]);
+  });
+
+  it('asks the model to correct a name nothing matches, and does not ask twice', async () => {
+    const { owner, panel, id, asks } = say('Open vs code');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asks()).toEqual([{ kind: 'ask', id, appNotFound: true }]);
+    send('desktop-assistant:owner-update', owner, { phase: 'propose-app', id, name: 'Visual Studio Codium' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asks()).toHaveLength(1);
+    expect(reply(panel).at(-1)).toBe('I couldn’t find an installed app called “visual studio codium”. Say “list my apps” to see what I can open.');
   });
 });
