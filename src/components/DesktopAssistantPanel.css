@@ -197,6 +197,12 @@ html.desktop-assistant-mode #splash { display: none; }
   overflow-wrap: anywhere;
   user-select: text;
 }
+.yy-assistant-command-where {
+  margin: -4px 0 0;
+  color: var(--yy-assistant-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
 .yy-assistant-approval-actions {
   display: flex;
   flex-wrap: wrap;

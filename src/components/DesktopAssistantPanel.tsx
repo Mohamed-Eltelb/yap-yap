@@ -162,7 +162,9 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           {state.phase === 'preview' && (
             <div className="yy-assistant-approval" role="group" aria-label="Command approval">
             <p className="yy-assistant-command-title">{state.title}</p>
-            <code id={commandId}>{state.command}</code>
+            {state.click
+              ? <p id={commandId} className="yy-assistant-command-where">In {state.command}</p>
+              : <code id={commandId}>{state.command}</code>}
             <div className="yy-assistant-approval-actions">
               <button
                 type="button"

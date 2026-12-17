@@ -8,31 +8,44 @@ html.assistant-region-mode #root {
   background: transparent;
 }
 html.assistant-region-mode #splash { display: none; }
+
+/* Same neutral chrome as the assistant panel; the selection uses the markup's marker yellow. */
 .yy-region {
+  --yy-region-surface: #242424;
+  --yy-region-inset: #191919;
+  --yy-region-ink: #f5f5f5;
+  --yy-region-muted: #d0d0d0;
+  --yy-region-focus: #d8d8d8;
+  --yy-region-marker: #ffd21f;
+  --yy-region-marker-edge: #1a1400b3;
+  --yy-region-dim: #00000066;
   position: fixed;
   inset: 0;
   overflow: hidden;
-  color: #edf2fb;
-  font: 14px/1.42 "Segoe UI", system-ui, sans-serif;
+  color: var(--yy-region-ink);
+  font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
 .yy-region-scene {
   position: absolute;
   inset: 0;
   cursor: crosshair;
   touch-action: none;
-  background: #10213b55;
+  background: var(--yy-region-dim);
 }
+/* While dragging, only the area outside the selection stays dimmed. */
+.yy-region-scene:has(.yy-region-selection) { background: transparent; }
 .yy-region-selection {
   position: absolute;
+  box-sizing: border-box;
   pointer-events: none;
-  border: 2px solid #b5caff;
-  background: #9bb9fc28;
-  box-shadow: inset 0 0 0 1px #14294b;
+  border: 2px solid var(--yy-region-marker);
+  box-shadow: 0 0 0 1px var(--yy-region-marker-edge), 0 0 0 100vmax var(--yy-region-dim);
 }
-.yy-region-hint, .yy-region-preview {
-  border: 1px solid #555f72;
-  background: #232630;
-  box-shadow: 0 10px 36px #11172175;
+
+.yy-region-hint,
+.yy-region-preview {
+  background: var(--yy-region-surface);
+  box-shadow: inset 0 0 0 1px #ffffff14, 0 12px 32px #00000073;
 }
 .yy-region-hint {
   position: absolute;
@@ -41,62 +54,98 @@ html.assistant-region-mode #splash { display: none; }
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 12px;
-  max-width: calc(100% - 20px);
-  padding: 7px 8px 7px 13px;
-  border-radius: 12px;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 5px 5px 5px 14px;
+  border-radius: 999px;
+  color: var(--yy-region-muted);
+  font-size: 13px;
 }
+.yy-region-hint > svg { flex: none; color: var(--yy-region-marker); }
+.yy-region-hint [role=status] { min-width: 0; }
+
 .yy-region-preview {
   position: absolute;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: min(560px, calc(100vw - 28px));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(520px, calc(100vw - 28px));
   max-height: calc(100vh - 28px);
   overflow: auto;
-  padding: 16px;
-  border-radius: 16px;
+  padding: 14px 16px 16px;
+  border-radius: 12px;
 }
-.yy-region-title, .yy-region-actions { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.yy-region-title {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
 .yy-region-title > div { min-width: 0; }
-.yy-region-preview h1 { margin: 0 0 2px; font-size: 19px; font-weight: 650; }
-.yy-region-preview p { margin: 0; color: #c0c8d8; }
+.yy-region-preview h1 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.4; }
+.yy-region-preview p { margin: 0; color: var(--yy-region-muted); font-size: 13px; }
 .yy-region-preview figure {
   display: grid;
   place-items: center;
-  margin: 2px 0;
-  border: 1px solid #545e73;
-  border-radius: 8px;
-  background: #141922;
   min-height: 52px;
-}
-.yy-region-preview img { display: block; max-width: 100%; max-height: min(43vh, 340px); object-fit: contain; }
-.yy-region-preview label { font-size: 13px; font-weight: 650; }
-.yy-region-preview textarea {
-  background: #181d27;
-  color: #edf2fb;
-  border: 1px solid #67758f;
-  border-radius: 8px;
+  margin: 2px 0;
   padding: 8px;
+  border-radius: 8px;
+  background: var(--yy-region-inset);
+}
+.yy-region-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: min(43vh, 340px);
+  object-fit: contain;
+  border-radius: 3px;
+}
+.yy-region-preview label { color: var(--yy-region-muted); font-size: 12px; font-weight: 600; }
+.yy-region-preview textarea {
+  margin-top: -4px;
+  padding: 8px 10px;
+  border: 1px solid #ffffff1f;
+  border-radius: 8px;
+  background: var(--yy-region-inset);
+  color: var(--yy-region-ink);
+  font: inherit;
   resize: vertical;
   user-select: text;
 }
+.yy-region-preview textarea:focus { border-color: #ffffff73; outline: none; }
+.yy-region-actions { display: flex; gap: 6px; justify-content: flex-end; }
+
 .yy-region button {
   display: inline-flex;
-  justify-content: center;
   align-items: center;
-  min-height: 32px;
+  justify-content: center;
   gap: 5px;
-  padding: 3px 10px;
-  border-radius: 7px;
-  background: #393f50;
-  color: #edf2fb;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--yy-region-muted);
   cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
 }
-.yy-region button[type=submit] { color: #172236; background: #b4c8fb; }
-.yy-region button:disabled { opacity: .55; cursor: default; }
-.yy-region :is(button, textarea):focus-visible { outline: 2px solid #c5d4ff; outline-offset: 2px; }
-.yy-region-actions { justify-content: end; }
+.yy-region button:hover:enabled { background: #ffffff13; color: var(--yy-region-ink); }
+.yy-region-hint button { border-radius: 999px; }
+.yy-region-title button { width: 32px; padding: 0; }
+.yy-region button[type=submit] { background: var(--yy-region-focus); color: var(--yy-region-inset); }
+.yy-region button[type=submit]:hover:enabled { background: var(--yy-region-ink); color: var(--yy-region-inset); }
+.yy-region button:disabled { opacity: .45; cursor: default; }
+.yy-region button:focus-visible { outline: 2px solid var(--yy-region-focus); outline-offset: 2px; }
+
+@media (forced-colors: active) {
+  .yy-region-hint, .yy-region-preview { border: 1px solid CanvasText; }
+  .yy-region-selection { border-color: Highlight; box-shadow: none; }
+  .yy-region button { border: 1px solid ButtonText; }
+}
