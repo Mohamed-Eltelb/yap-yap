@@ -292,9 +292,14 @@ export function useDesktopAssistant(options: AssistantOptions) {
         const budget = desktopAssistantAnswerBudget(event.request);
         const reply = (text: string) => bridge.ownerUpdate({ id: event.id, phase: 'answered', text });
         if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply(event.fallback);
-        else void explainDesktopAssistantCommand(provider, event.request, event.command, event.output, budget.words, AbortSignal.timeout(30_000))
-          .then(text => boundDesktopAssistantAnswer(text.replace(/\[\[YAP_[\s\S]*?\]\]/g, '').trim(), budget, true) || event.fallback)
-          .then(reply, () => reply(event.fallback));
+        else void explainDesktopAssistantCommand(provider, event.request, event.command, event.output, budget.words, AbortSignal.timeout(45_000),
+          event.more === true && latest.current.commands === true, () => bridge.ownerUpdate({ id: event.id, phase: 'searching' }))
+          .then(text => {
+            // The output was not enough: the model asks for one more command, shown for approval like the first.
+            const next = event.more && latest.current.commands ? desktopAssistantRunProposal(text) : undefined;
+            if (next) { bridge.ownerUpdate({ id: event.id, phase: 'propose-command', command: next }); return; }
+            reply(boundDesktopAssistantAnswer(text.replace(/\[\[YAP_[\s\S]*?\]\]/g, '').trim(), budget, true) || event.fallback);
+          }, () => reply(event.fallback));
       } else if (event.kind === 'pick-control' && event.session === session) {
         const provider = latest.current.answerProvider;
         const reply = (name?: string) => bridge.ownerUpdate({ id: event.id, phase: 'picked-control', ...(name ? { name } : {}) });

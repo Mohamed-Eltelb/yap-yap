@@ -39,6 +39,9 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
 type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { shell: string } | { ownedButton: DesktopAssistantOwnedButton } | { control: DesktopAssistantClickTarget };
 
+/** Commands the model may run, each approved, to answer one question. */
+const DESKTOP_ASSISTANT_COMMAND_STEPS = 4;
+
 export function createDesktopAssistant(deps: {
   owner(): BrowserWindow | null;
   canStart(): boolean;
@@ -60,6 +63,7 @@ export function createDesktopAssistant(deps: {
   let commandAbort: AbortController | undefined;
   let lastExternalWindow: string | undefined;
   /** What the user asked this turn, so a control can be picked by description. */
+  let commandSteps = 0;
   let turnRequest: string | undefined;
   let controlPick: { id: string; names: Set<string>; done(name?: string): void } | undefined;
   let rearming = false;
@@ -736,7 +740,10 @@ export function createDesktopAssistant(deps: {
       update({ id, phase: 'thinking', activity: 'answering' });
       const output = (result.timedOut ? '[stopped after 40 seconds]\n' : '') + (result.exitCode ? `[exit code ${result.exitCode}]\n` : '')
         + result.output.slice(0, 8_000) + (result.truncated || result.output.length > 8_000 ? '\n[output cut off]' : '');
-      sendToOwner({ kind: 'explain-command', id, session, request: turnRequest, command, output, fallback });
+      commandSteps += 1;
+      timeWork();
+      // A few commands per question, each approved, so the model can look somewhere else when the first misses.
+      sendToOwner({ kind: 'explain-command', id, session, request: turnRequest, command, output, fallback, more: commandSteps < DESKTOP_ASSISTANT_COMMAND_STEPS });
     } catch {
       if (current()) nextTurn('Windows couldn’t run that command.');
     } finally {
@@ -872,6 +879,7 @@ export function createDesktopAssistant(deps: {
       sessionClock.verifyActivity();
       timeWork();
       turnRequest = msg.text.trim();
+      commandSteps = 0;
       if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
         acceptOffer(id, offered.token);
         return;

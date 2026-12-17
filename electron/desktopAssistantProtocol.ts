@@ -29,7 +29,7 @@ export type AssistantOwnerEvent =
   | { kind: 'ask'; id: string; appNotFound?: true }
   /** Ask the model which of a window's visible control names the user described. */
   /** Answer the user's question from the output of a command they approved. `fallback` is shown if that fails. */
-  | { kind: 'explain-command'; id: string; session: string; request: string; command: string; output: string; fallback: string }
+  | { kind: 'explain-command'; id: string; session: string; request: string; command: string; output: string; fallback: string; more: boolean }
   | { kind: 'pick-control'; id: string; session: string; request: string; window: string; names: string[]; kinds: string[] }
   | { kind: 'discard-speech'; id: string };
 export type AssistantMicLevel = { id: string; level: number };
