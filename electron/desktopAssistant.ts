@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { app, BrowserWindow, globalShortcut, ipcMain, powerMonitor, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, normalizeDesktopAssistantIntent, normalizeDesktopAssistantOpenSpeech, parseDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
@@ -11,6 +11,7 @@ import { parseDesktopAssistantDiagnostic, describeDesktopAssistantDiagnostic, ru
 import { isDesktopAssistantDiagnostic } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName } from './desktopAssistantAppCatalog';
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
+import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
 
 const errors = {
   busy: 'Finish the current dictation or microphone test, then try again.',
@@ -42,16 +43,30 @@ export function createDesktopAssistant(deps: {
   let commandAbort: AbortController | undefined;
   let rearming = false;
   let lastResult: string | undefined;
+  let hitRegions: HudHitRect[] = [];
+  let mouseTimer: NodeJS.Timeout | undefined;
+  let ignoreMouse = true;
   const sessionClock = createDesktopAssistantSessionClock(endSession);
 
   function sendToOwner(event: AssistantOwnerEvent) {
     const owner = deps.owner();
-    if (owner && !owner.isDestroyed()) owner.webContents.send('desktop-assistant:owner-event', event);
+    if (owner && !owner.isDestroyed() && owner.webContents === readyOwner && !readyOwner.isDestroyed()) {
+      readyOwner.send('desktop-assistant:owner-event', event);
+    }
   }
 
   function timerFor(ms: number, expire = close) {
     clearTimeout(timer);
     timer = setTimeout(expire, ms);
+  }
+
+  function timeWork() {
+    timerFor(45_000, () => {
+      if (state?.phase !== 'thinking') return;
+      commandAbort?.abort();
+      commandAbort = undefined;
+      nextTurn('That request took too long. Try again.');
+    });
   }
 
   function update(next: AssistantPanelState) {
@@ -64,7 +79,7 @@ export function createDesktopAssistant(deps: {
     if (!phaseChanged) return;
     if (next.phase === 'starting') timerFor(38_000);
     else if (next.phase === 'listening') clearTimeout(timer);
-    else if (next.phase === 'thinking') timerFor(45_000);
+    else if (next.phase === 'thinking') timeWork();
     else if (next.phase === 'error' || next.phase === 'ended') timerFor(12_000);
     else if (next.phase === 'preview') timerFor(DESKTOP_ASSISTANT_APPROVAL_MS, () => {
       nextTurn('Command review expired. Ask again to run it.');
@@ -83,6 +98,7 @@ export function createDesktopAssistant(deps: {
     rearming = false;
     working = undefined;
     lastResult = undefined;
+    deps.onActiveChange();
   }
 
   function endSession(reason: AssistantSessionEnd) {
@@ -102,8 +118,18 @@ export function createDesktopAssistant(deps: {
     state = null;
     const window = overlay;
     overlay = null;
+    clearInterval(mouseTimer);
+    mouseTimer = undefined;
+    hitRegions = [];
     if (window && !window.isDestroyed()) window.destroy();
-    deps.onActiveChange();
+  }
+
+  function syncMouse() {
+    if (!overlay || overlay.isDestroyed() || !overlay.isVisible()) return;
+    const outside = !cursorOverHud(screen.getCursorScreenPoint(), overlay.getContentBounds(), hitRegions, 0);
+    if (outside === ignoreMouse) return;
+    ignoreMouse = outside;
+    overlay.setIgnoreMouseEvents(outside, { forward: true });
   }
 
   function beginVisibleTurn() {
@@ -144,16 +170,18 @@ export function createDesktopAssistant(deps: {
     const owner = deps.owner();
     if (!owner || owner.isDestroyed() || readyOwner !== owner.webContents) return false;
     const workArea = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-    const width = Math.min(300, workArea.width);
-    const height = Math.min(188, workArea.height);
+    const width = Math.min(472, workArea.width);
+    const height = Math.min(352, Math.max(1, workArea.height - 24));
     const window = new BrowserWindow({
       width, height, x: Math.round(workArea.x + (workArea.width - width) / 2),
-      y: workArea.y + workArea.height - height - 24,
+      y: Math.max(workArea.y, workArea.y + workArea.height - height - 24),
       title: 'Yap Yap Desktop Assistant', show: false, frame: false, alwaysOnTop: true,
       resizable: false, focusable: true, skipTaskbar: true, minimizable: false,
       maximizable: false, fullscreenable: false, transparent: true, backgroundColor: '#00000000',
       webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, additionalArguments: ['--yapyap-desktop-assistant-ui'] },
     });
+    ignoreMouse = true;
+    window.setIgnoreMouseEvents(true, { forward: true });
     overlay = window;
     session = randomUUID();
     state = { id: randomUUID(), phase: 'starting' };
@@ -231,6 +259,7 @@ export function createDesktopAssistant(deps: {
 
   function askOwner(id: string) {
     working = 'answering';
+    timeWork();
     sendToOwner({ kind: 'ask', id });
   }
 
@@ -378,6 +407,7 @@ export function createDesktopAssistant(deps: {
     } else if (msg.phase === 'transcribed' && state.phase === 'thinking' && !working
       && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
       sessionClock.verifyActivity();
+      timeWork();
       // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
       const intent = normalizeDesktopAssistantIntent(msg.text);
       const opening = normalizeDesktopAssistantOpenSpeech(intent);
@@ -439,6 +469,7 @@ export function createDesktopAssistant(deps: {
       if (!started && state.phase === 'starting') {
         overlay.showInactive();
         if (!overlay.isVisible()) { close(); return null; }
+        syncMouse();
         beginVisibleTurn();
       }
       return state;
@@ -449,10 +480,30 @@ export function createDesktopAssistant(deps: {
       if (action === 'cancel' || action === 'stop') close();
       else if (action === 'approve' || action === 'reject') void actOnDiagnosticPreview(state.id, token, action === 'approve');
     });
+    ipcMain.handle('desktop-assistant:copy-response', async (event, id: unknown) => {
+      if (!isOwnFrame(event, overlay) || !state || id !== state.id || !overlay?.isVisible()
+        || !lastResult || !('message' in state) || state.message !== lastResult) return false;
+      try {
+        await clipboard.writeText(lastResult);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    ipcMain.on('desktop-assistant:hit-regions', (event, value: unknown) => {
+      if (!overlay || !isOwnFrame(event, overlay) || !Array.isArray(value)) return;
+      const rects = value.slice(0, 2).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
+        && [rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite));
+      hitRegions = hudWindowShape(rects, overlay.getContentBounds()).map(({ x, y, width, height }) => ({
+        left: x, top: y, right: x + width, bottom: y + height,
+      }));
+      syncMouse();
+      if (mouseTimer === undefined) mouseTimer = setInterval(syncMouse, 32);
+    });
     powerMonitor.on('suspend', close);
     powerMonitor.on('lock-screen', close);
     app.on('before-quit', close);
   }
 
-  return { install, registerShortcut, close, isActive: () => Boolean(state) };
+  return { install, registerShortcut, close, isActive: () => Boolean(session) };
 }

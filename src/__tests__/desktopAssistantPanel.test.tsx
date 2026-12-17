@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DesktopAssistantPanelView } from '../components/DesktopAssistantPanel';
 
 afterEach(cleanup);
-it('shows the listening status and a visible Stop control without an Open control', () => {
+it('shows the listening status and stops from the orb', () => {
   const control = vi.fn();
   render(<DesktopAssistantPanelView state={{ phase: 'listening', id: 't' }} control={control} />);
   expect(screen.getByRole('status').textContent).toContain('Microphone on');
   expect(screen.queryByRole('button', { name: /open/i })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop assistant' }));
   expect(control).toHaveBeenCalledExactlyOnceWith('stop');
 });
 
@@ -27,7 +27,7 @@ it('shows actual search status with microphone off and immediate Stop', () => {
   render(<DesktopAssistantPanelView state={{ phase: 'thinking', activity: 'searching', id: 't' }} control={control} />);
   expect(screen.getByRole('status').textContent).toContain('Searching the web');
   expect(screen.getByRole('status').textContent).toContain('Microphone off');
-  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop assistant' }));
   expect(control).toHaveBeenCalledExactlyOnceWith('stop');
 });
 
@@ -54,27 +54,34 @@ it('clamps audio levels and stops listening to them in other phases', () => {
   const view = render(<DesktopAssistantPanelView state={{ phase: 'listening', id: 't' }} control={control} subscribeLevel={subscribe} />);
   const orb = screen.getByRole('main').querySelector<HTMLElement>('.yy-assistant-orb');
   expect(orb?.style.getPropertyValue('--yy-assistant-level')).toBe('1');
-  expect(orb?.getAttribute('aria-hidden')).toBe('true');
+  expect(orb).toBe(screen.getByRole('button', { name: 'Stop assistant' }));
   expect(orb?.querySelectorAll('.yy-assistant-sphere')).toHaveLength(1);
-  expect(orb?.querySelector('svg, i')).toBeNull();
+  expect(orb?.querySelector('.yy-assistant-dismiss svg')?.closest('[aria-hidden]')?.getAttribute('aria-hidden')).toBe('true');
   view.rerender(<DesktopAssistantPanelView state={{ phase: 'thinking', id: 't' }} control={control} subscribeLevel={subscribe} />);
   expect(dispose).toHaveBeenCalledOnce();
   expect(subscribe).toHaveBeenCalledOnce();
   expect(orb?.style.getPropertyValue('--yy-assistant-level')).toBe('0');
 });
 
-it('keeps result copy scrollable and stop present in the text pill', () => {
+it('keeps replies scrollable and lets the user copy them from the response card', async () => {
   const message = 'Here is the answer. '.repeat(35);
-  render(<DesktopAssistantPanelView state={{ phase: 'listening', message, id: 't' }} control={vi.fn()} />);
+  const copyResponse = vi.fn(async () => true);
+  render(<DesktopAssistantPanelView state={{ phase: 'listening', message, id: 't' }} control={vi.fn()} copyResponse={copyResponse} />);
   const main = screen.getByRole('main');
   expect(main.getAttribute('data-result')).toBe('true');
   expect(screen.getByLabelText('Assistant response').getAttribute('tabindex')).toBe('0');
-  expect(screen.getByRole('button', { name: 'Stop' }).closest('.yy-assistant-pill')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Stop assistant' }).closest('.yy-assistant-card')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Copy response' }));
+  await waitFor(() => expect(screen.getByText('Response copied.')).toBeTruthy());
+  expect(copyResponse).toHaveBeenCalledOnce();
 });
 
-it('does not add a shortcut-only dismissal or an interactive orb', () => {
+it('keeps the dismiss icon keyboard reachable without rendering a Close label', () => {
   render(<DesktopAssistantPanelView state={{ phase: 'error', message: 'Check your microphone.', id: 't' }} control={vi.fn()} />);
-  expect((screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement).disabled).toBe(false);
+  const dismiss = screen.getByRole<HTMLButtonElement>('button', { name: 'Close assistant' });
+  dismiss.focus();
+  expect(document.activeElement).toBe(dismiss);
+  expect(dismiss.textContent).toBe('');
   expect(screen.getAllByRole('button')).toHaveLength(1);
   expect(screen.queryByText('Esc')).toBeNull();
 });
@@ -96,9 +103,9 @@ it('shows the exact command only as text and sends approval or rejection only fr
   expect(group.textContent).not.toContain('action-1');
   expect(screen.getByRole('status').textContent).toContain('Microphone off.');
   expect(control).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Run command' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop assistant' }));
   expect(control.mock.calls).toEqual([['reject', 'action-1'], ['approve', 'action-1'], ['stop']]);
 });
 
@@ -109,7 +116,7 @@ it('renders command preview values with React text escaping and passes a replace
   const view = render(<DesktopAssistantPanelView state={state} control={control} />);
   expect(screen.getByText(command).querySelector('not-html')).toBeNull();
   view.rerender(<DesktopAssistantPanelView state={{ ...state, token: 'second' }} control={control} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Run command' }));
   expect(control).toHaveBeenCalledExactlyOnceWith('approve', 'second');
 });
 

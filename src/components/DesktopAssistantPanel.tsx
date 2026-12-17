@@ -1,5 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Check, Copy, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState } from '../../electron/desktopAssistantProtocol';
+import type { HudHitRect } from '../../electron/hudBounds';
 import './DesktopAssistantPanel.css';
 
 type SubscribeLevel = (listener: (level: number) => void) => () => void;
@@ -46,9 +48,11 @@ type Props = {
   state: AssistantPanelState;
   control(action: AssistantPanelAction, token?: string): void;
   subscribeLevel?: SubscribeLevel;
+  copyResponse?(): Promise<boolean>;
+  setHitRegions?(rects: HudHitRect[]): void;
 };
 
-export function DesktopAssistantPanelView({ state, control, subscribeLevel }: Props) {
+export function DesktopAssistantPanelView({ state, control, subscribeLevel, copyResponse, setHitRegions }: Props) {
   const visualState = state.phase === 'thinking' ? state.activity ?? 'thinking' : state.phase;
   const title = state.phase === 'thinking' && state.activity === 'opening' && state.targetLabel
     ? `Opening ${state.targetLabel}…`
@@ -56,11 +60,40 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel }: Pr
   const microphone = state.phase === 'listening' ? 'Microphone on.' : 'Microphone off.';
   const answer = 'message' in state ? state.message : undefined;
   const streaming = state.phase === 'thinking' && state.activity === 'answering' && !!answer;
+  const stopped = state.phase === 'error' || state.phase === 'ended';
+  const canCopy = Boolean(answer && copyResponse && !streaming && !stopped);
   const commandId = useId();
-  const orb = useRef<HTMLSpanElement>(null);
+  const orb = useRef<HTMLButtonElement>(null);
+  const card = useRef<HTMLElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   const followAnswer = useRef(true);
-  const scrollTurn = useRef<{ id: string; streaming: boolean } | null>(null);
+  const scrollTurn = useRef<{ id: string; streaming: boolean; answer: string } | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ answer: string; copied: boolean }>();
+  const feedback = copyFeedback?.answer === answer ? copyFeedback : undefined;
+  const hasCard = Boolean(answer || state.phase === 'preview');
+
+  useEffect(() => {
+    if (!copyFeedback) return;
+    const timer = setTimeout(() => setCopyFeedback(undefined), 1_800);
+    return () => clearTimeout(timer);
+  }, [copyFeedback]);
+
+  useLayoutEffect(() => {
+    if (!setHitRegions || !orb.current) return;
+    const regions = card.current ? [card.current, orb.current] : [orb.current];
+    const report = () => setHitRegions(regions.map(region => {
+      const { left, top, right, bottom } = region.getBoundingClientRect();
+      return { left, top, right, bottom };
+    }));
+    report();
+    const observer = new ResizeObserver(report);
+    for (const region of regions) observer.observe(region);
+    window.addEventListener('resize', report);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', report);
+    };
+  }, [hasCard, state.phase, setHitRegions]);
 
   useLayoutEffect(() => {
     const area = detail.current;
@@ -72,7 +105,8 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel }: Pr
     }
     if (streaming && (!before?.streaming || before.id !== state.id)) followAnswer.current = true;
     if ((streaming || before?.streaming) && followAnswer.current) area.scrollTop = area.scrollHeight;
-    scrollTurn.current = { id: state.id, streaming };
+    else if (!streaming && !before?.streaming && before?.answer !== answer) area.scrollTop = 0;
+    scrollTurn.current = { id: state.id, streaming, answer };
   }, [answer, state.id, streaming]);
 
   useEffect(() => {
@@ -87,6 +121,12 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel }: Pr
     return subscribeLevel(showLevel);
   }, [state.phase, state.id, subscribeLevel]);
 
+  async function copy() {
+    if (!answer || !copyResponse) return;
+    const copied = await copyResponse().catch(() => false);
+    setCopyFeedback({ copied, answer });
+  }
+
   return (
     <main
       className="yy-assistant"
@@ -94,62 +134,88 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel }: Pr
       data-result={answer && state.phase === 'listening' ? 'true' : undefined}
       aria-label="Yap Yap Desktop Assistant"
     >
-      <div className="yy-assistant-pill">
-        <header className="yy-assistant-header">
-          <div className="yy-assistant-status" role="status" aria-live="polite" aria-atomic="true">
-            <span className="yy-assistant-title">{title}</span>
-            <span className="yy-assistant-sr-only">{' '}{microphone}</span>
-          </div>
-          <button type="button" className="yy-assistant-stop" disabled={!state.id} onClick={() => control('stop')}>
-            {state.phase === 'error' || state.phase === 'ended' ? 'Close' : 'Stop'}
-          </button>
-        </header>
-        {state.phase === 'preview' && (
-          <div className="yy-assistant-approval" role="group" aria-label="Command approval">
-            <p>{state.title}</p>
+      {hasCard && (
+        <section className="yy-assistant-card" ref={card} aria-label={state.phase === 'preview' ? 'Command review' : 'Response'}>
+          {state.phase === 'preview' && (
+            <div className="yy-assistant-approval" role="group" aria-label="Command approval">
+            <p className="yy-assistant-command-title">{state.title}</p>
             <code id={commandId}>{state.command}</code>
             <div className="yy-assistant-approval-actions">
               <button
                 type="button"
-                className="yy-assistant-stop"
+                className="yy-assistant-command-button"
                 aria-describedby={commandId}
                 onClick={() => control('reject', state.token)}
               >
-                Reject
+                Cancel
               </button>
               <button
                 type="button"
-                className="yy-assistant-stop yy-assistant-approve"
+                className="yy-assistant-command-button yy-assistant-approve"
                 aria-describedby={commandId}
                 onClick={() => control('approve', state.token)}
               >
-                Approve
+                Run command
               </button>
             </div>
-          </div>
-        )}
-        {answer && (
-          <div
-            ref={detail}
-            className="yy-assistant-detail"
-            tabIndex={0}
-            aria-label="Assistant response"
-            onScroll={({ currentTarget: area }) => {
-              followAnswer.current = area.scrollHeight - area.scrollTop - area.clientHeight < 8;
-            }}
-          >
-            {streaming
-              ? <LiveAnswer key={state.id} text={answer} />
-              : <p className="yy-assistant-answer" dir="auto">{answer}</p>}
-          </div>
-        )}
+            </div>
+          )}
+          {answer && (
+            <div className="yy-assistant-response">
+              <div
+                ref={detail}
+                className="yy-assistant-detail"
+                tabIndex={0}
+                aria-label="Assistant response"
+                onScroll={({ currentTarget: area }) => {
+                  followAnswer.current = area.scrollHeight - area.scrollTop - area.clientHeight < 8;
+                }}
+              >
+                {streaming
+                  ? <LiveAnswer key={state.id} text={answer} />
+                  : <p className="yy-assistant-answer" dir="auto">{answer}</p>}
+              </div>
+              {canCopy && (
+                <button
+                  type="button"
+                  className="yy-assistant-copy"
+                  aria-label="Copy response"
+                  title={feedback ? feedback.copied ? 'Copied' : 'Couldn’t copy' : 'Copy response'}
+                  onClick={() => void copy()}
+                >
+                  {feedback ? feedback.copied ? <Check size={15} aria-hidden="true" /> : <X size={15} aria-hidden="true" />
+                    : <Copy size={15} aria-hidden="true" />}
+                </button>
+              )}
+            </div>
+          )}
+          <span className="yy-assistant-sr-only" aria-live="polite">
+            {feedback ? feedback.copied ? 'Response copied.' : 'Couldn’t copy the response.' : undefined}
+          </span>
+        </section>
+      )}
+      <div className="yy-assistant-dock">
+        <button
+          type="button"
+          className="yy-assistant-orb"
+          ref={orb}
+          aria-label={stopped ? 'Close assistant' : 'Stop assistant'}
+          title={stopped ? 'Close assistant' : 'Stop assistant (Esc)'}
+          disabled={!state.id}
+          onClick={() => control('stop')}
+        >
+          <span className="yy-assistant-sphere" aria-hidden="true" />
+          <span className="yy-assistant-dismiss" aria-hidden="true"><X size={21} /></span>
+        </button>
+        <div className="yy-assistant-status" role="status" aria-live="polite" aria-atomic="true">
+          <span className="yy-assistant-status-light" aria-hidden="true" />
+          <span className="yy-assistant-title">{title}</span>
+          <span className="yy-assistant-sr-only">{' '}{microphone}</span>
+        </div>
       </div>
       <div className="yy-assistant-sr-only" aria-live="polite" aria-atomic="true">
         {state.phase !== 'thinking' ? answer : undefined}
       </div>
-      <span className="yy-assistant-orb" ref={orb} aria-hidden="true">
-        <span className="yy-assistant-sphere" />
-      </span>
     </main>
   );
 }
@@ -178,5 +244,13 @@ export function DesktopAssistantPanel() {
     return () => window.removeEventListener('keydown', key);
   }, [state, api]);
   if (!state) return <DesktopAssistantPanelView state={{ phase: 'starting', id: '' }} control={() => {}} />;
-  return <DesktopAssistantPanelView state={state} subscribeLevel={api?.onLevel} control={(action, token) => api?.control(state.id, action, token)} />;
+  return (
+    <DesktopAssistantPanelView
+      state={state}
+      subscribeLevel={api?.onLevel}
+      setHitRegions={api?.setHitRegions}
+      control={(action, token) => api?.control(state.id, action, token)}
+      copyResponse={api ? () => api.copyResponse(state.id) : undefined}
+    />
+  );
 }

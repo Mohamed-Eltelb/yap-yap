@@ -1,4 +1,5 @@
 import type { DesktopAssistantDiagnostic } from './desktopAssistantActions';
+import type { HudHitRect } from './hudBounds';
 
 export const DESKTOP_ASSISTANT_SHORTCUTS = ['off', 'Control+Shift+F10', 'Control+Shift+F11'] as const;
 export type DesktopAssistantShortcut = (typeof DESKTOP_ASSISTANT_SHORTCUTS)[number];
@@ -35,6 +36,8 @@ export interface DesktopAssistantBridge {
   onOwnerEvent(cb: (event: AssistantOwnerEvent) => void): () => void;
   panelReady(): Promise<AssistantPanelState | null>;
   control(id: string, action: AssistantPanelAction, token?: string): void;
+  copyResponse(id: string): Promise<boolean>;
+  setHitRegions(rects: HudHitRect[]): void;
   onPanelState(cb: (state: AssistantPanelState) => void): () => void;
   onLevel(cb: (level: number) => void): () => void;
 }
