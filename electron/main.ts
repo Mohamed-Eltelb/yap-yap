@@ -18,8 +18,10 @@ import * as path from 'path';
 import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
 import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator, transformAccelerator, usableTransformShortcuts, type TransformShortcut } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
+import { startHangWatchdog, waitForReplacedProcess } from './hangWatchdog';
 import {
   launchedHiddenAtLogin,
+  LOGIN_HIDDEN_FLAG,
   linuxAutostartCommand,
   loginItemSettings,
   shouldShowMainWindowOnSecondInstance,
@@ -1193,7 +1195,9 @@ const updates = new UpdateController({
 // One installed Yap Yap at a time. A second launch brings the running window forward instead of
 // registering the shortcuts and checking for updates a second time. (Dev runs skip the lock so
 // `npm run dev` still starts while the installed app is open.)
+if (app.isPackaged) waitForReplacedProcess(process.argv);
 if (app.isPackaged && !app.requestSingleInstanceLock()) app.exit(0);
+let stopHangWatchdog = () => {};
 app.on('second-instance', (_event, argv) => {
   if (!shouldShowMainWindowOnSecondInstance(argv)) return;
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -1215,6 +1219,17 @@ app.whenReady().then(() => {
   createMainWindow({ startHidden });
   createHudWindow();
   if (app.isPackaged) void updates.check(true);
+  // Restarts the app, hidden in the tray, if the main thread freezes (as it did once when a
+  // graphics driver update reset the displays). Dev runs stop at breakpoints, so they skip it.
+  if (app.isPackaged && process.platform === 'win32') {
+    stopHangWatchdog = startHangWatchdog({
+      exe: process.execPath,
+      args: [LOGIN_HIDDEN_FLAG],
+      logDir: app.getPath('logs'),
+      stateFile: path.join(app.getPath('userData'), 'hang-restarts.json'),
+      onError: error => hudLog().warn(`Hang watchdog failed: ${String(error)}`),
+    });
+  }
 
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
   ipcMain.on('window:maximize', () => {
@@ -1781,6 +1796,7 @@ function getLiveSocketManager(sender: Electron.WebContents) {
 }
 
 app.on('will-quit', () => {
+  stopHangWatchdog();
   for (const manager of liveSocketsBySender.values()) {
     manager.closeAll();
   }
