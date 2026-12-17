@@ -5,7 +5,7 @@
  *
  * It is loaded from its source text, so it must not import anything but Node built-ins.
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { workerData } from 'node:worker_threads';
 
@@ -93,6 +93,66 @@ export interface WatchdogData {
   checkMs?: number;
 }
 
+interface RecoveryActions {
+  readState(): string;
+  saveState(contents: string): void;
+  spawnReplacement(): Pick<ChildProcess, 'once' | 'unref'>;
+  terminate(): void;
+  log(message: string): void;
+}
+
+function readRelaunchHistory(readState: RecoveryActions['readState']): number[] {
+  let contents: string;
+  try {
+    contents = readState();
+  } catch (error) {
+    // A first run has no restart record. Any other read failure leaves the budget unknown.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const history: unknown = JSON.parse(contents);
+  if (!Array.isArray(history) || !history.every(time => Number.isSafeInteger(time) && time >= 0)) {
+    throw new Error('Invalid restart history');
+  }
+  return history;
+}
+
+/** Persists a restart attempt before launching and leaves the current process alive on failure. */
+export async function recoverFromHang(stalled: number, now: number, actions: RecoveryActions): Promise<void> {
+  let allowed: boolean;
+  try {
+    const decision = allowRelaunch(readRelaunchHistory(actions.readState), now, RELAUNCH_WINDOW_MS, MAX_RELAUNCHES);
+    allowed = decision.allowed;
+    if (allowed) actions.saveState(JSON.stringify(decision.history));
+  } catch (error) {
+    actions.log(`ERROR Could not record the watchdog restart budget: ${String(error)}; leaving the app running`);
+    return;
+  }
+  if (allowed) {
+    actions.log(`WARN  Main process stopped responding for ${stalled}s: starting a replacement`);
+    try {
+      const child = actions.spawnReplacement();
+      // A failed OS launch can emit 'error' asynchronously instead of throwing from spawn().
+      await new Promise<void>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('spawn', resolve);
+      });
+      child.unref();
+    } catch (error) {
+      actions.log(`ERROR Could not start the app again: ${String(error)}; leaving the app running`);
+      return;
+    }
+    actions.log('WARN  Replacement process started; stopping the frozen process');
+  } else {
+    actions.log(`WARN  Main process stopped responding for ${stalled}s: quitting without a restart (restarted ${MAX_RELAUNCHES} times recently)`);
+  }
+  try {
+    actions.terminate();
+  } catch (error) {
+    actions.log(`ERROR Could not stop the frozen process: ${String(error)}`);
+  }
+}
+
 function run(data: WatchdogData): void {
   const beats = new Int32Array(data.heartbeat);
   const detector = new HangDetector(Date.now(), data.hangMs ?? HANG_MS, data.checkMs ?? CHECK_MS);
@@ -103,12 +163,16 @@ function run(data: WatchdogData): void {
       // Logging is best effort.
     }
   };
-  const readHistory = (): number[] => {
+
+  const saveState = (contents: string) => {
+    const temporary = `${data.stateFile}.${data.pid}.tmp`;
     try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(data.stateFile, 'utf8'));
-      return Array.isArray(parsed) ? parsed.filter((time): time is number => typeof time === 'number') : [];
-    } catch {
-      return [];
+      // Keep the previous record intact if writing the new one fails partway through.
+      fs.writeFileSync(temporary, contents, 'utf8');
+      fs.renameSync(temporary, data.stateFile);
+    } catch (error) {
+      try { fs.unlinkSync(temporary); } catch { /* Best-effort cleanup. */ }
+      throw error;
     }
   };
 
@@ -118,25 +182,14 @@ function run(data: WatchdogData): void {
     if (verdict !== 'hung') return;
     clearInterval(timer);
     const stalled = Math.round(detector.stalledFor(now) / 1000);
-    const { allowed, history } = allowRelaunch(readHistory(), now, RELAUNCH_WINDOW_MS, MAX_RELAUNCHES);
-    try {
-      fs.writeFileSync(data.stateFile, JSON.stringify(history));
-    } catch {
-      // Without the file the cap only holds for this run.
-    }
-    if (allowed) {
-      log(`WARN  Main process stopped responding for ${stalled}s: restarting the app`);
-      try {
-        // Started straight from here, detached, since a child that is not detached dies with this
-        // process, and a detached console helper does not run at all from Electron.
-        spawn(data.exe, relaunchArgs(data.args, data.pid), { detached: true, stdio: 'ignore' }).unref();
-      } catch (error) {
-        log(`ERROR Could not start the app again: ${String(error)}`);
-      }
-    } else {
-      log(`WARN  Main process stopped responding for ${stalled}s: quitting without a restart (restarted ${MAX_RELAUNCHES} times recently)`);
-    }
-    process.kill(data.pid, 'SIGKILL');
+    void recoverFromHang(stalled, now, {
+      readState: () => fs.readFileSync(data.stateFile, 'utf8'),
+      saveState,
+      // Keep the replacement alive after the frozen process is terminated.
+      spawnReplacement: () => spawn(data.exe, relaunchArgs(data.args, data.pid), { detached: true, stdio: 'ignore' }),
+      terminate: () => process.kill(data.pid, 'SIGKILL'),
+      log,
+    });
   }, data.checkMs ?? CHECK_MS);
 }
 

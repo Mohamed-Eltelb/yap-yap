@@ -52,18 +52,20 @@ export class HudRefresher {
   constructor(private readonly options: Options) {}
 
   /**
-   * Something happened that can break the window's surface. A quick request never shortens the
-   * wait of a display or GPU event that is already pending.
+   * Something happened that can break the window's surface. Graphics events use the default
+   * delay and start a new GPU recovery period. Quick requests never shorten a pending wait.
    */
-  request(reason: string, delay = HUD_EVENT_REFRESH_DELAY_MS): void {
-    const due = Math.max(Date.now() + delay, this.eventDue ?? 0);
-    this.schedule(reason, due - Date.now());
+  request(reason: string, delay?: number): void {
+    const now = Date.now();
+    if (delay === undefined) this.gpuWaitStart = undefined;
+    this.pending = reason;
+    this.eventDue = Math.max(now + (delay ?? HUD_EVENT_REFRESH_DELAY_MS), this.eventDue ?? 0);
+    this.schedule(this.eventDue - now);
   }
 
-  /** The HUD emptied: replace the window now if that was waiting, and start the idle wait. */
+  /** The HUD emptied: process any queued refresh without bypassing its recovery deadline. */
   idle(): void {
-    const reason = this.pending;
-    if (reason) this.fire(reason);
+    if (this.pending) this.fire();
     else this.restartIdleTimer();
   }
 
@@ -76,37 +78,48 @@ export class HudRefresher {
   dispose(): void {
     clearTimeout(this.eventTimer);
     clearTimeout(this.idleTimer);
+    this.eventTimer = undefined;
+    this.idleTimer = undefined;
+    this.pending = undefined;
+    this.gpuWaitStart = undefined;
+    this.eventDue = undefined;
   }
 
-  private schedule(reason: string, delay: number): void {
+  private schedule(delay: number): void {
     clearTimeout(this.eventTimer);
-    this.eventDue = Date.now() + delay;
     this.eventTimer = setTimeout(() => {
       this.eventTimer = undefined;
-      this.eventDue = undefined;
-      this.fire(reason);
+      this.fire();
     }, delay);
   }
 
-  private fire(reason: string): void {
-    if (!this.options.isIdle()) {
-      this.pending = reason;
+  private fire(): void {
+    const reason = this.pending;
+    if (!reason || !this.options.isIdle()) return;
+
+    const now = Date.now();
+    if (this.eventDue !== undefined && now < this.eventDue) {
+      this.schedule(this.eventDue - now);
       return;
     }
-    this.pending = undefined;
+    this.eventDue = undefined;
+
     let forced = false;
     if (this.options.gpuSettled && !this.options.gpuSettled()) {
-      const now = Date.now();
       if (this.gpuWaitStart === undefined) {
         this.gpuWaitStart = now;
         this.options.onWaitForGpu?.(reason);
       }
       if (now - this.gpuWaitStart < HUD_GPU_MAX_WAIT_MS) {
-        this.schedule(reason, HUD_GPU_RECHECK_MS);
+        this.schedule(Math.min(HUD_GPU_RECHECK_MS, this.gpuWaitStart + HUD_GPU_MAX_WAIT_MS - now));
         return;
       }
       forced = true;
     }
+
+    clearTimeout(this.eventTimer);
+    this.eventTimer = undefined;
+    this.pending = undefined;
     this.gpuWaitStart = undefined;
     this.options.refresh(reason, forced);
     this.restartIdleTimer();
@@ -116,7 +129,8 @@ export class HudRefresher {
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined;
-      this.fire('idle');
+      this.pending ??= 'idle';
+      this.fire();
     }, HUD_IDLE_REFRESH_MS);
   }
 }

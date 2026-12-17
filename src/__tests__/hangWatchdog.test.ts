@@ -1,6 +1,7 @@
-import { expect, it } from 'vitest';
+import { ChildProcess } from 'node:child_process';
+import { expect, it, vi } from 'vitest';
 import { waitForReplacedProcess } from '../../electron/hangWatchdog';
-import { allowRelaunch, HangDetector, relaunchArgs, replacedPid } from '../../electron/hangWatchdogWorker';
+import { allowRelaunch, HangDetector, recoverFromHang, relaunchArgs, replacedPid } from '../../electron/hangWatchdogWorker';
 
 const HANG = 45_000;
 const CHECK = 5000;
@@ -81,4 +82,86 @@ it('does not wait on a normal launch', () => {
   let checked = false;
   waitForReplacedProcess(['Yap Yap.exe', '--hidden'], 5000, () => (checked = true));
   expect(checked).toBe(false);
+});
+
+function recoveryFixture(state = '[]') {
+  const child = new ChildProcess();
+  vi.spyOn(child, 'unref').mockImplementation(() => {});
+  return {
+    child,
+    actions: {
+      readState: vi.fn(() => state),
+      saveState: vi.fn(),
+      spawnReplacement: vi.fn(() => child),
+      terminate: vi.fn(),
+      log: vi.fn(),
+    },
+  };
+}
+
+it('records the first attempt and starts the replacement before terminating the frozen process', async () => {
+  const { child, actions } = recoveryFixture();
+  actions.readState.mockImplementation(() => { throw Object.assign(new Error('Missing'), { code: 'ENOENT' }); });
+  const recovery = recoverFromHang(45, 45_000, actions);
+  expect(actions.saveState).toHaveBeenCalledWith('[45000]');
+  expect(actions.saveState.mock.invocationCallOrder[0]).toBeLessThan(actions.spawnReplacement.mock.invocationCallOrder[0]);
+  expect(actions.terminate).not.toHaveBeenCalled();
+  child.emit('spawn');
+  await recovery;
+  expect(child.unref).toHaveBeenCalledOnce();
+  expect(actions.terminate).toHaveBeenCalledOnce();
+});
+
+it('does not relaunch or terminate across hangs when the attempt cannot be persisted', async () => {
+  for (let hang = 1; hang <= 4; hang++) {
+    const { actions } = recoveryFixture();
+    actions.saveState.mockImplementation(() => { throw new Error('EROFS'); });
+    await recoverFromHang(45, 45_000 * hang, actions);
+    expect(actions.spawnReplacement).not.toHaveBeenCalled();
+    expect(actions.terminate).not.toHaveBeenCalled();
+    expect(actions.log).toHaveBeenCalledWith(expect.stringContaining('restart budget'));
+  }
+});
+
+it.each(['invalid JSON', '[45000, "90000"]'])('leaves the app running if history is corrupt: %s', async state => {
+  const { actions } = recoveryFixture(state);
+  await recoverFromHang(45, 100_000, actions);
+  expect(actions.saveState).not.toHaveBeenCalled();
+  expect(actions.spawnReplacement).not.toHaveBeenCalled();
+  expect(actions.terminate).not.toHaveBeenCalled();
+});
+
+it('does not assume an empty budget when existing history cannot be read', async () => {
+  const { actions } = recoveryFixture();
+  actions.readState.mockImplementation(() => { throw Object.assign(new Error('Denied'), { code: 'EACCES' }); });
+  await recoverFromHang(45, 45_000, actions);
+  expect(actions.saveState).not.toHaveBeenCalled();
+  expect(actions.spawnReplacement).not.toHaveBeenCalled();
+  expect(actions.terminate).not.toHaveBeenCalled();
+});
+
+it('keeps the original if starting the replacement throws', async () => {
+  const { actions } = recoveryFixture();
+  actions.spawnReplacement.mockImplementation(() => { throw new Error('Launch failed'); });
+  await recoverFromHang(45, 45_000, actions);
+  expect(actions.terminate).not.toHaveBeenCalled();
+  expect(actions.log).toHaveBeenCalledWith(expect.stringContaining('Could not start'));
+});
+
+it('keeps the original if the OS reports an asynchronous launch error', async () => {
+  const { child, actions } = recoveryFixture();
+  const recovery = recoverFromHang(45, 45_000, actions);
+  child.emit('error', new Error('Launch failed'));
+  await recovery;
+  expect(child.unref).not.toHaveBeenCalled();
+  expect(actions.terminate).not.toHaveBeenCalled();
+  expect(actions.log).toHaveBeenCalledWith(expect.stringContaining('Could not start'));
+});
+
+it('does not attempt another launch when the stored budget is exhausted', async () => {
+  const { actions } = recoveryFixture('[45000,90000]');
+  await recoverFromHang(45, 135_000, actions);
+  expect(actions.saveState).not.toHaveBeenCalled();
+  expect(actions.spawnReplacement).not.toHaveBeenCalled();
+  expect(actions.terminate).toHaveBeenCalledOnce();
 });

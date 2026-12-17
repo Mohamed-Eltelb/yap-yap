@@ -151,3 +151,51 @@ it('does not let a quick request cut short the wait after a display change', () 
   vi.advanceTimersByTime(1);
   expect(refresh).toHaveBeenCalledTimes(1);
 });
+
+it('does not let the idle timer cut short a new display recovery wait', () => {
+  refresher.idle();
+  vi.advanceTimersByTime(HUD_IDLE_REFRESH_MS - 1000);
+  refresher.request('display-metrics-changed');
+
+  vi.advanceTimersByTime(HUD_EVENT_REFRESH_DELAY_MS - 1);
+  expect(refresh).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith('display-metrics-changed', false);
+});
+
+it('does not let an older pending refresh jump ahead of a new display event when the HUD closes', () => {
+  idle = false;
+  refresher.busy();
+  refresher.request('unlock-screen', HUD_QUICK_REFRESH_DELAY_MS);
+  vi.advanceTimersByTime(HUD_QUICK_REFRESH_DELAY_MS);
+
+  refresher.request('display-added');
+  vi.advanceTimersByTime(500);
+  idle = true;
+  refresher.idle();
+  expect(refresh).not.toHaveBeenCalled();
+
+  vi.advanceTimersByTime(HUD_EVENT_REFRESH_DELAY_MS - 501);
+  expect(refresh).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith('display-added', false);
+});
+
+it('starts a fresh forced-refresh timeout after a new GPU event even if a busy HUD delayed an older wait', () => {
+  gpu = false;
+  refresher.request('display-removed');
+  vi.advanceTimersByTime(HUD_EVENT_REFRESH_DELAY_MS);
+
+  idle = false;
+  refresher.busy();
+  vi.advanceTimersByTime(HUD_GPU_MAX_WAIT_MS);
+  refresher.request('gpu-process-gone');
+  vi.advanceTimersByTime(250);
+  idle = true;
+  refresher.idle();
+
+  vi.advanceTimersByTime(HUD_EVENT_REFRESH_DELAY_MS + HUD_GPU_MAX_WAIT_MS - 251);
+  expect(refresh).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith('gpu-process-gone', true);
+});
