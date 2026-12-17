@@ -32,7 +32,7 @@ if ($env:YAPYAP_MARK_MODE -eq 'list') {
     if ($seen.Count -ge 250) { break }
     $name = ($item.Current.Name -replace '[\r\n\t]+', ' ').Trim()
     if (!$name -or $name.Length -gt 100 -or $seen.ContainsKey($name)) { continue }
-    if (Visible $item) { $seen[$name] = $true; $name }
+    if (Visible $item) { $seen[$name] = $true; ($item.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '') + [char]9 + $name }
   }
   exit 0
 }
@@ -44,10 +44,11 @@ foreach ($name in (@($target, $shorter) | Select-Object -Unique)) {
   if ($items.Count -gt 64) { exit 0 }
   $boxes = @(foreach ($item in $items) {
     $box = Visible $item
-    if ($box) { '{0},{1},{2},{3}' -f ([int]$box.Left), ([int]$box.Top), ([int]$box.Right), ([int]$box.Bottom) }
-  }) | Select-Object -Unique
-  # Pointing is harmless, so with several controls of the same name (Discord shows Disconnect twice) show the first.
-  if ($boxes) { 'COUNT ' + @($boxes).Count; @($boxes)[0]; exit 0 }
+    if ($box) { [pscustomobject]@{ Key = '{0},{1},{2},{3}' -f ([int]$box.Left), ([int]$box.Top), ([int]$box.Right), ([int]$box.Bottom); Area = $box.Width * $box.Height } }
+  }) | Sort-Object Key -Unique
+  # Pointing is harmless, so with several controls of the same name (Discord shows Disconnect in the
+  # sidebar and in the call) show the largest, usually the main one.
+  if ($boxes) { 'COUNT ' + @($boxes).Count; (@($boxes) | Sort-Object Area -Descending | Select-Object -First 1).Key; exit 0 }
 }
 `, 'utf16le').toString('base64');
 
@@ -82,14 +83,23 @@ export async function findDesktopAssistantHighlight(hwnd: string, label: string,
 }
 
 /** The visible control names in a window, for the model to pick the one the user described. */
-export async function listDesktopAssistantControls(hwnd: string, signal: AbortSignal): Promise<{ title: string; names: string[] } | undefined> {
+export type DesktopAssistantControlList = { title: string; names: string[]; kinds: string[] };
+
+export async function listDesktopAssistantControls(hwnd: string, signal: AbortSignal): Promise<DesktopAssistantControlList | undefined> {
   if (!windowId.test(hwnd)) return undefined;
   try {
     const lines = (await run(hwnd, 'list', '', signal, 64 * 1024))?.split(/\r?\n/) ?? [];
     const title = /^TITLE (.*)$/.exec(lines[0] ?? '')?.[1]?.trim().slice(0, 120) ?? '';
-    const names = [...new Set(lines.slice(1).map(line => line.trim())
-      .filter(name => desktopAssistantHighlightLabel(name) === name))].slice(0, 250);
-    return names.length ? { title, names } : undefined;
+    const names: string[] = [], kinds: string[] = [];
+    for (const line of lines.slice(1)) {
+      const [kind = '', ...rest] = line.split('\t');
+      const name = rest.join(' ').trim();
+      if (!/^[A-Za-z]{1,20}$/.test(kind) || desktopAssistantHighlightLabel(name) !== name || names.includes(name)) continue;
+      names.push(name);
+      kinds.push(kind);
+      if (names.length >= 250) break;
+    }
+    return names.length ? { title, names, kinds } : undefined;
   } catch {
     return undefined;
   }

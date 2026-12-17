@@ -257,10 +257,6 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
       <div ref={highlightRing} className="yy-markup-focus" style={{
         left: layout.ring.x, top: layout.ring.y, width: layout.ring.width, height: layout.ring.height,
       }} />
-      <svg className="yy-markup-pointer" viewBox="0 0 22 28" width="22" height="28" data-flip-x={layout.flipX} data-flip-y={layout.flipY}
-        style={{ left: layout.tip.x - (layout.flipX ? 20.5 : 1.5), top: layout.tip.y - (layout.flipY ? 26.5 : 1.5) }}>
-        <path d="M1.5 1.5v20.2l5.3-5 3.6 8.6 3.6-1.5-3.5-8.4h7.4z" />
-      </svg>
     </div>
   ) : null;
   if (mode !== 'draw') return null;

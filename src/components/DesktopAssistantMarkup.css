@@ -122,7 +122,7 @@ html.assistant-markup-mode #splash { display: none; }
 .yy-markup-notice:empty { display: none; }
 .yy-markup-divider { width: 1px; height: 18px; margin: 0 4px; background: #ffffff1f; }
 
-/* The assistant's own highlight uses the same marker as hand-drawn marks, plus a cursor that glides onto the control. */
+/* The assistant's own highlight uses the same marker as hand-drawn marks. */
 .yy-markup-spot { position: fixed; inset: 0; pointer-events: none; }
 .yy-markup-focus {
   position: absolute;
@@ -130,35 +130,15 @@ html.assistant-markup-mode #splash { display: none; }
   border: 3px solid var(--yy-markup-marker);
   border-radius: 6px;
   box-shadow: 0 0 0 1px var(--yy-markup-marker-edge), inset 0 0 0 1px var(--yy-markup-marker-edge);
-  animation: yy-markup-arrive 320ms 260ms cubic-bezier(.2, .7, .2, 1) both;
+  animation: yy-markup-arrive 320ms cubic-bezier(.2, .7, .2, 1) both;
 }
-.yy-markup-pointer {
-  position: absolute;
-  overflow: visible;
-  fill: var(--yy-markup-marker);
-  stroke: var(--yy-markup-marker-edge);
-  stroke-width: 1.5;
-  stroke-linejoin: round;
-  filter: drop-shadow(0 1px 2px #0000008c);
-  --yy-from-x: 30px;
-  --yy-from-y: 24px;
-  animation: yy-markup-glide 360ms cubic-bezier(.2, .8, .25, 1) both;
-}
-.yy-markup-pointer[data-flip-x=true] { scale: -1 1; --yy-from-x: -30px; }
-.yy-markup-pointer[data-flip-y=true] { --yy-from-y: -24px; }
-.yy-markup-pointer[data-flip-x=true][data-flip-y=true] { scale: -1 -1; }
-.yy-markup-pointer[data-flip-x=false][data-flip-y=true] { scale: 1 -1; }
 @keyframes yy-markup-arrive {
   from { opacity: 0; scale: 1.18; }
   to { opacity: 1; scale: 1; }
 }
-@keyframes yy-markup-glide {
-  from { opacity: 0; translate: var(--yy-from-x) var(--yy-from-y); }
-  to { opacity: 1; translate: 0 0; }
-}
 
 @media (prefers-reduced-motion: reduce) {
-  .yy-markup-focus, .yy-markup-pointer { animation: none; }
+  .yy-markup-focus { animation: none; }
 }
 @media (forced-colors: active) {
   .yy-markup { box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
@@ -169,5 +149,4 @@ html.assistant-markup-mode #splash { display: none; }
   .yy-markup-box { fill: transparent; }
   .yy-markup-dot { fill: Highlight; }
   .yy-markup-focus { border-color: Highlight; box-shadow: none; }
-  .yy-markup-pointer { fill: Highlight; stroke: CanvasText; filter: none; }
 }

@@ -481,7 +481,7 @@ export function createDesktopAssistant(deps: {
     if (hwnd && hwnd !== '0' && hwnd !== ownWindow()) lastExternalWindow = hwnd;
   }
 
-  function pickControl(id: string, request: string, controls: { title: string; names: string[] }) {
+  function pickControl(id: string, request: string, controls: { title: string; names: string[]; kinds: string[] }) {
     return new Promise<string | undefined>(resolve => {
       const finish = (name?: string) => {
         if (controlPick?.id === id) controlPick = undefined;
@@ -492,7 +492,7 @@ export function createDesktopAssistant(deps: {
       commandAbort?.signal.addEventListener('abort', () => finish(), { once: true });
       if (!session) { finish(); return; }
       controlPick = { id, names: new Set(controls.names), done: finish };
-      sendToOwner({ kind: 'pick-control', id, session, request, window: controls.title, names: controls.names });
+      sendToOwner({ kind: 'pick-control', id, session, request, window: controls.title, names: controls.names, kinds: controls.kinds });
     });
   }
 

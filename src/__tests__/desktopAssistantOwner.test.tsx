@@ -257,9 +257,9 @@ it('asks the model which visible control the user described, only for the curren
   render(<TestOwner />);
   await act(async () => emit({ kind: 'start', id: 'd', session: 's' }));
   const names = ['Mute', 'Deafen', 'Disconnect'];
-  await act(async () => emit({ kind: 'pick-control', id: 'd', session: 'other', request: 'the button that ends the call', window: 'Discord', names }));
+  await act(async () => emit({ kind: 'pick-control', id: 'd', session: 'other', request: 'the button that ends the call', window: 'Discord', names, kinds: [] }));
   expect(mocks.pick).not.toHaveBeenCalled();
-  await act(async () => emit({ kind: 'pick-control', id: 'd', session: 's', request: 'the button that ends the call', window: 'Discord', names }));
-  expect(mocks.pick).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'the button that ends the call', 'Discord', names, expect.any(AbortSignal));
+  await act(async () => emit({ kind: 'pick-control', id: 'd', session: 's', request: 'the button that ends the call', window: 'Discord', names, kinds: [] }));
+  expect(mocks.pick).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'the button that ends the call', 'Discord', names, expect.any(AbortSignal), []);
   expect(report).toHaveBeenLastCalledWith({ id: 'd', phase: 'picked-control', name: 'Disconnect' });
 });

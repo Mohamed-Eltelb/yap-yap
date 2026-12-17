@@ -16,10 +16,11 @@ type ClickTarget = Readonly<{
 const windowId = /^-?[1-9]\d{0,18}$/;
 const targetStamp = /^(-?\d+),(-?\d+),(-?\d+),(-?\d+)\|(-?\d+(?:,-?\d+){0,23})\|(invoke|toggle|select)$/;
 
-// Activates exactly one visible, enabled, named control in the foreground window through
-// UI Automation (Invoke, Toggle or Select). No coordinates, no synthetic mouse input. The
-// invoke phase re-finds the control and compares bounds, runtime id and pattern in the
-// same process that acts, after re-checking the foreground window.
+// Activates exactly one visible, enabled, named control in the foreground window. The invoke
+// phase re-finds the control and compares bounds, runtime id and pattern in the same process
+// that acts, after re-checking the foreground window. Then the real mouse glides to the control
+// and clicks it, only if that control is what lies under the cursor; otherwise UI Automation
+// (Invoke, Toggle or Select) activates it without the mouse.
 const script = Buffer.from(String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -30,8 +31,20 @@ using System.Runtime.InteropServices;
 public static class YapYapClickForeground {
   [DllImport("user32.dll")]
   public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]
+  public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")]
+  public static extern bool GetCursorPos(out POINT point);
+  [DllImport("user32.dll")]
+  public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")]
+  public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT { public int X; public int Y; }
 }
 '@
+# Physical pixels for both UI Automation bounds and the cursor.
+try { [void][YapYapClickForeground]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) } catch {}
 $hwnd = [IntPtr]::new([long]$env:YAPYAP_CLICK_WINDOW)
 if ([YapYapClickForeground]::GetForegroundWindow() -ne $hwnd) { exit 0 }
 $auto = [Windows.Automation.AutomationElement]
@@ -58,7 +71,7 @@ foreach ($name in (@($target, $shorter) | Select-Object -Unique)) {
       elseif ($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $verb = 'select' }
       else { continue }
       $stamp = '{0},{1},{2},{3}|{4}|{5}' -f ([int]$box.Left), ([int]$box.Top), ([int]$box.Right), ([int]$box.Bottom), ($item.GetRuntimeId() -join ','), $verb
-      @{ Stamp = $stamp; Pattern = $pattern; Verb = $verb; Name = ($state.Name -replace '[\r\n\t]+', ' ') }
+      @{ Stamp = $stamp; Pattern = $pattern; Verb = $verb; Element = $item; Name = ($state.Name -replace '[\r\n\t]+', ' ') }
     }
   )
   if ($found.Count -gt 1) { exit 0 }
@@ -73,6 +86,36 @@ if ($env:YAPYAP_CLICK_PHASE -eq 'inspect') {
   exit 0
 }
 if ($env:YAPYAP_CLICK_PHASE -ne 'invoke' -or $hit.Stamp -cne $env:YAPYAP_CLICK_STAMP) { exit 0 }
+$box = $hit.Element.Current.BoundingRectangle
+$x = [int]($box.Left + $box.Width / 2)
+$y = [int]($box.Top + $box.Height / 2)
+$from = [YapYapClickForeground+POINT]::new()
+[void][YapYapClickForeground]::GetCursorPos([ref]$from)
+# Glide, so the user sees where the click goes.
+for ($step = 1; $step -le 20; $step++) {
+  $t = $step / 20
+  $ease = 1 - [Math]::Pow(1 - $t, 3)
+  [void][YapYapClickForeground]::SetCursorPos([int]($from.X + ($x - $from.X) * $ease), [int]($from.Y + ($y - $from.Y) * $ease))
+  Start-Sleep -Milliseconds 15
+}
+Start-Sleep -Milliseconds 120
+$under = $null
+try { $under = $auto::FromPoint([Windows.Point]::new($x, $y)) } catch {}
+$wanted = $hit.Element.GetRuntimeId() -join ','
+$onTarget = $false
+$walker = [Windows.Automation.TreeWalker]::RawViewWalker
+for ($depth = 0; $under -and $depth -lt 8; $depth++) {
+  if (($under.GetRuntimeId() -join ',') -eq $wanted) { $onTarget = $true; break }
+  $under = $walker.GetParent($under)
+}
+if ([YapYapClickForeground]::GetForegroundWindow() -ne $hwnd) { exit 0 }
+if ($onTarget) {
+  [YapYapClickForeground]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 40
+  [YapYapClickForeground]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+  'clicked'
+  exit 0
+}
 switch ($hit.Verb) {
   'invoke' { $hit.Pattern.Invoke() }
   'toggle' { $hit.Pattern.Toggle() }
@@ -138,7 +181,8 @@ export function createDesktopAssistantControlClick(deps: Deps = { foreground: fo
       try {
         const again = parseTarget(target.hwnd, target.label, await deps.probe(target.hwnd, target.label, 'inspect', signal));
         if (again?.stamp !== target.stamp || !stillActive(target.hwnd, current, signal)) return false;
-        return await deps.probe(target.hwnd, target.label, 'invoke', signal, target.stamp) === 'invoked';
+        const done = await deps.probe(target.hwnd, target.label, 'invoke', signal, target.stamp);
+        return done === 'clicked' || done === 'invoked';
       } catch { return false; }
     },
   };

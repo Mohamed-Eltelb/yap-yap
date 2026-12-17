@@ -287,7 +287,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         const provider = latest.current.answerProvider;
         const reply = (name?: string) => bridge.ownerUpdate({ id: event.id, phase: 'picked-control', ...(name ? { name } : {}) });
         if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply();
-        else void pickDesktopAssistantControl(provider, event.request, event.window, event.names, AbortSignal.timeout(12_000))
+        else void pickDesktopAssistantControl(provider, event.request, event.window, event.names, AbortSignal.timeout(12_000), event.kinds)
           .then(reply, () => reply());
       } else if (event.kind === 'pause' && turn?.id === event.id) {
         cancel();

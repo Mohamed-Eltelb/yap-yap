@@ -461,7 +461,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: highlighting a
     mocks.foreground.mockReset().mockReturnValue('999');
     mocks.bounds.mockReset().mockImplementation(async (_hwnd: string, label: string) =>
       label === 'Disconnect' ? { left: 150, top: 145, right: 210, bottom: 170, matches: 2 } : undefined);
-    mocks.list.mockReset().mockResolvedValue({ title: 'Voice call - Discord', names: ['Mute', 'Deafen', 'Disconnect'] });
+    mocks.list.mockReset().mockResolvedValue({ title: 'Voice call - Discord', names: ['Mute', 'Deafen', 'Disconnect'], kinds: ['Button', 'Button', 'Button'] });
     windows.length = 0;
     boundsOverride = undefined;
     dipScale = 1;
@@ -494,7 +494,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: highlighting a
     send('desktop-assistant:owner-update', owner, { phase: 'highlight', id, label: 'End call' });
     await vi.advanceTimersByTimeAsync(0);
     expect(picks()).toEqual([{ kind: 'pick-control', id, session: expect.any(String),
-      request: 'Highlight the button that ends the Discord call', window: 'Voice call - Discord', names: ['Mute', 'Deafen', 'Disconnect'] }]);
+      request: 'Highlight the button that ends the Discord call', window: 'Voice call - Discord', names: ['Mute', 'Deafen', 'Disconnect'], kinds: ['Button', 'Button', 'Button'] }]);
     send('desktop-assistant:owner-update', owner, { phase: 'picked-control', id, name: 'Disconnect' });
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.bounds).toHaveBeenLastCalledWith('999', 'Disconnect', expect.any(AbortSignal));

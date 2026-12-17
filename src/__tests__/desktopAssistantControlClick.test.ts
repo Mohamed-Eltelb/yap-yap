@@ -47,3 +47,12 @@ it('refuses risky labels and controls whose real name is risky, and never acts o
   expect(await click.activate(target!, () => true, signal)).toBe(false);
   expect(await click.activate({ ...target! }, () => true, signal)).toBe(false);
 });
+
+it('reports a real mouse click as done, and anything else as not done', async () => {
+  for (const [result, expected] of [['clicked', true], ['invoked', true], ['', false], ['clicked twice', false]] as const) {
+    const probe = vi.fn(async (_hwnd: string, _label: string, phase: string) => phase === 'invoke' ? result : found);
+    const click = createDesktopAssistantControlClick({ foreground: () => '55', probe });
+    const target = await click.inspect('55', 'Reload', () => true, signal);
+    expect(await click.activate(target!, () => true, signal)).toBe(expected);
+  }
+});

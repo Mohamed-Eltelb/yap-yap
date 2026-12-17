@@ -28,7 +28,7 @@ export type AssistantOwnerEvent =
   | { kind: 'ask-region'; id: string; session: string; question: string; pngDataUrl: string }
   | { kind: 'ask'; id: string; appNotFound?: true }
   /** Ask the model which of a window's visible control names the user described. */
-  | { kind: 'pick-control'; id: string; session: string; request: string; window: string; names: string[] }
+  | { kind: 'pick-control'; id: string; session: string; request: string; window: string; names: string[]; kinds: string[] }
   | { kind: 'discard-speech'; id: string };
 export type AssistantMicLevel = { id: string; level: number };
 export type AssistantOwnerUpdate =
