@@ -93,9 +93,13 @@ html.assistant-markup-mode #splash { display: none; }
 .yy-markup-toolbar[data-dragging=true] .yy-markup-grip { cursor: grabbing; color: var(--yy-markup-ink); }
 .yy-markup-toolbar button:focus-visible { outline: 2px solid var(--yy-markup-pressed); outline-offset: 2px; }
 .yy-markup-toolbar button:disabled { opacity: .35; cursor: default; }
+/* A slim pill so the one text button doesn't outweigh the icon tools. */
 .yy-markup-toolbar .yy-markup-ask {
   width: auto;
-  padding: 0 12px;
+  height: 24px;
+  margin: 0 2px;
+  padding: 0 10px;
+  border-radius: 6px;
   background: var(--yy-markup-pressed);
   color: var(--yy-markup-pressed-ink);
   font: 600 12px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
