@@ -5,7 +5,7 @@ import { STYLE_PRESETS } from '../services/personalization';
 import type { PersistedAppState } from '../services/storage';
 import { startMicrophoneTest } from '../utils/audioRecorder';
 import { defaultShortcuts } from '../data/seedData';
-import { MacAccessList, useMacAccess, usesFn } from './MacAccess';
+import { MacAccessList, useMacAccess } from './MacAccess';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 import { loudness, type HudState } from './DictationHud';
 import { parseDictionaryImportText, type ImportedWord } from './DictionaryView';
@@ -100,7 +100,7 @@ export function Onboarding(props: Props) {
   const steps = STEPS.filter((item) => item.id !== 'access' || window.yapyap?.platform === 'darwin');
   const index = steps.findIndex((item) => item.id === step);
   const go = (to: number) => setStep(steps[Math.min(steps.length - 1, Math.max(0, to))].id);
-  const access = useMacAccess(step === 'access', usesFn(Object.values(settings.shortcuts)));
+  const access = useMacAccess(step === 'access');
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus({ preventScroll: true }), [step]);
   const { onTryStepChange } = props;
@@ -206,7 +206,7 @@ export function Onboarding(props: Props) {
               <>
                 <Intro heading={heading} title="Let Yap Yap work everywhere" lead="macOS asks you to allow this once. Yap Yap checks again on its own." />
                 {access
-                  ? <MacAccessList access={access} fn={usesFn(Object.values(settings.shortcuts))} explainPrompts />
+                  ? <MacAccessList access={access} explainPrompts />
                   : <p role="status" className="yy-ob-status">Checking…</p>}
               </>
             )}

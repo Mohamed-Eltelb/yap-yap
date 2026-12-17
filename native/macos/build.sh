@@ -4,5 +4,5 @@ set -e
 cd "$(dirname "$0")"
 mkdir -p build
 clang -dynamiclib -arch arm64 -O2 -Wall -Werror -mmacosx-version-min=13.0 \
-  -framework ApplicationServices -framework CoreFoundation \
+  -framework ApplicationServices -framework Carbon -framework CoreFoundation \
   -o build/yapyap-keys.dylib keyhook.c

@@ -25,7 +25,7 @@ import { PersonalizationChart } from './PersonalizationChart';
 import { WindowControls } from './YapLogo';
 import { displayKey } from '../utils/shortcutKeys';
 import { defaultShortcuts } from '../data/seedData';
-import { MacAccessList, macAccessMissing, useMacAccess, usesFn } from './MacAccess';
+import { MacAccessList, macAccessMissing, useMacAccess } from './MacAccess';
 
 interface Props {
   stats: InsightsStats;
@@ -50,9 +50,8 @@ export function HomeView({
   const saved = formatDurationParts(stats.timeSavedMinutes);
   const totalTime = formatDurationParts(stats.totalDictationMinutes);
 
-  const fn = usesFn(Object.values(settings.shortcuts));
-  const macAccess = useMacAccess(true, fn);
-  const showMacAccess = macAccess && macAccessMissing(macAccess, fn);
+  const macAccess = useMacAccess(true);
+  const showMacAccess = macAccess && macAccessMissing(macAccess);
   const dictateKeys = settings.shortcuts.dictate[0] ?? defaultShortcuts(window.yapyap?.platform).dictate[0];
   const translateKeys = settings.shortcuts.translate[0] ?? [];
   const askKeys = settings.shortcuts.ask[0] ?? [];
@@ -72,7 +71,7 @@ export function HomeView({
         {showMacAccess && (
           <section className="yy-mac-access-card mb-5" aria-labelledby="mac-access-title">
             <h2 id="mac-access-title" className="text-[15px] font-semibold text-[var(--text-primary)]">Finish setting up your Mac</h2>
-            <MacAccessList access={macAccess} fn={fn} />
+            <MacAccessList access={macAccess} />
           </section>
         )}
 

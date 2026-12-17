@@ -10,6 +10,7 @@
 // Yap Yap falls back to uiohook.
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -385,5 +386,33 @@ __attribute__((visibility("default"))) int yk_paste(void) {
   if (down) CFRelease(down);
   if (up) CFRelease(up);
   CFRelease(source);
+  return ok;
+}
+
+// What the Globe (Fn) key does on its own: System Settings -> Keyboard -> "Press Globe key to".
+// 0 Do Nothing, 1 Change Input Source, 2 Show Emoji & Symbols, 3 Start Dictation. -1 when the
+// user never changed it, which macOS treats as 2. Swallowing Fn in the tap does not stop this
+// action, so while Fn is a Yap Yap shortcut the setting is switched to Do Nothing.
+static const CFStringRef kFnUsageKey = CFSTR("AppleFnUsageType");
+static const CFStringRef kHIToolbox = CFSTR("com.apple.HIToolbox");
+
+__attribute__((visibility("default"))) int yk_get_fn_usage(void) {
+  CFPropertyListRef value = CFPreferencesCopyAppValue(kFnUsageKey, kHIToolbox);
+  int result = -1;
+  if (value && CFGetTypeID(value) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)value, kCFNumberIntType, &result);
+  if (value) CFRelease(value);
+  return result;
+}
+
+// Writes the setting (a negative usage removes it) and tells HIToolbox, which caches it, so the
+// Globe key changes at once. Returns 1 when the setting was written.
+__attribute__((visibility("default"))) int yk_set_fn_usage(int usage) {
+  CFNumberRef number = usage >= 0 ? CFNumberCreate(NULL, kCFNumberIntType, &usage) : NULL;
+  CFPreferencesSetAppValue(kFnUsageKey, number, kHIToolbox);
+  if (number) CFRelease(number);
+  const int ok = CFPreferencesAppSynchronize(kHIToolbox) ? 1 : 0;
+  // A private HIToolbox function, looked up at run time so a macOS without it still loads us.
+  void (*update)(int32_t) = (void (*)(int32_t))dlsym(RTLD_DEFAULT, "TISUpdateFnUsageType");
+  if (update) update(usage >= 0 ? usage : 2);
   return ok;
 }

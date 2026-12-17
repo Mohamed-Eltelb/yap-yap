@@ -1,25 +1,26 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { MacAccessList, usesFn } from '../components/MacAccess';
+import { MacAccessList, macAccessMissing } from '../components/MacAccess';
 import { formatKeyName } from '../utils/shortcutKeys';
 
 describe('Mac permissions', () => {
-  it('asks for what is missing and ticks what is allowed', () => {
-    render(<MacAccessList access={{ accessibility: false, keyHookFailed: false, globeKey: 'nothing' }} fn />);
+  it('asks only for Accessibility, never for the Globe key setting', () => {
+    const { container } = render(<MacAccessList access={{ accessibility: false, keyHookFailed: false }} />);
     expect(screen.getAllByRole('button', { name: 'Open settings' })).toHaveLength(1);
-    expect(screen.getByText(/Set to Do Nothing/)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/Globe|Do Nothing|Fn key/);
   });
 
   it('explains the System Events and browser prompts in setup', () => {
-    const { container } = render(<MacAccessList access={{ accessibility: true, keyHookFailed: false, globeKey: 'nothing' }} fn={false} explainPrompts />);
+    const { container } = render(<MacAccessList access={{ accessibility: true, keyHookFailed: false }} explainPrompts />);
     expect(container.textContent).toContain('Two more questions from macOS');
     expect(container.querySelector('button')).toBeNull();
   });
 
-  it('only mentions the Fn key when a shortcut uses it', () => {
-    expect(usesFn([[['Fn', 'Space']], [['Right Alt']]])).toBe(true);
-    expect(usesFn([[['Right Alt']]])).toBe(false);
+  it('needs nothing more once Accessibility is allowed and the hook runs', () => {
+    expect(macAccessMissing({ accessibility: true, keyHookFailed: false })).toBe(false);
+    expect(macAccessMissing({ accessibility: false, keyHookFailed: false })).toBe(true);
+    expect(macAccessMissing({ accessibility: true, keyHookFailed: true })).toBe(true);
   });
 });
 

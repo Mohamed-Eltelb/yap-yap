@@ -14,6 +14,9 @@ type Library = {
   setMasks: (codes: number[], count: number) => void;
   /** macOS only: presses Command + V. */
   paste?: () => number;
+  /** macOS only: reads and writes what the Globe key does on its own. */
+  getFnUsage?: () => number;
+  setFnUsage?: (usage: number) => number;
   // Registered once and never released: a call from an earlier start may still be on its way.
   callback: unknown;
 };
@@ -47,7 +50,11 @@ function load(): Library {
     stop: lib.func('void yk_stop()'),
     setKeys: lib.func('void yk_set_keys(const int *leads, int leadCount, const int *chords, int chordCount)'),
     setMasks: lib.func('void yk_set_mask_keys(const int *codes, int count)'),
-    ...(process.platform === 'darwin' ? { paste: lib.func('int yk_paste()') } : {}),
+    ...(process.platform === 'darwin' ? {
+      paste: lib.func('int yk_paste()'),
+      getFnUsage: lib.func('int yk_get_fn_usage()'),
+      setFnUsage: lib.func('int yk_set_fn_usage(int usage)'),
+    } : {}),
     callback: koffi.register((down: number, code: number, time: number) => {
       if (running) onKey?.(down !== 0, code, time);
     }, koffi.pointer(KeyCallback)),
@@ -90,6 +97,31 @@ export function pasteWithNativeKeys(): boolean {
     return load().paste?.() === 1;
   } catch (error) {
     console.warn('Yap Yap could not paste with its key helper', error);
+    return false;
+  }
+}
+
+/**
+ * macOS: what the Globe key does on its own (see yk_get_fn_usage), or undefined without the
+ * helper. -1 means the user never changed it.
+ */
+export function getGlobeKeyUsage(): number | undefined {
+  if (process.platform !== 'darwin') return undefined;
+  try {
+    return load().getFnUsage?.();
+  } catch (error) {
+    console.warn('Yap Yap could not read the Globe key setting', error);
+    return undefined;
+  }
+}
+
+/** macOS: sets what the Globe key does on its own; a negative usage restores the default. */
+export function setGlobeKeyUsage(usage: number): boolean {
+  if (process.platform !== 'darwin') return false;
+  try {
+    return load().setFnUsage?.(usage) === 1;
+  } catch (error) {
+    console.warn('Yap Yap could not change the Globe key setting', error);
     return false;
   }
 }

@@ -17,6 +17,9 @@ describe.runIf(process.platform === 'darwin' && existsSync(dylib))('macOS key ho
     const trusted = lib.func('int yk_trusted()');
     // Exported for pasting; not called, so the test never presses keys.
     expect(lib.func('int yk_paste()')).toBeTypeOf('function');
+    // Reading the Globe key setting is harmless; writing it would change the runner's.
+    expect(lib.func('int yk_set_fn_usage(int usage)')).toBeTypeOf('function');
+    expect(lib.func('int yk_get_fn_usage()')()).toBeGreaterThanOrEqual(-1);
     expect([0, 1]).toContain(trusted());
 
     setKeys([FN], 1, [SPACE], 1);

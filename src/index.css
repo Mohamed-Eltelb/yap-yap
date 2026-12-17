@@ -3395,7 +3395,7 @@ html.dark .yy-personalization-options > div {
 
 /* Room for the macOS window buttons beside the logo (see trafficLightPosition in electron/main.ts). */
 [data-platform="darwin"]:not([data-full-screen]) .yy-side-brand {
-  padding-left: 84px;
+  padding-left: 96px;
 }
 
 /* macOS permissions: setup's Permissions step and the card on Home (MacAccess.tsx). */

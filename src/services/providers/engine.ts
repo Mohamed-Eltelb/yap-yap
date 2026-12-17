@@ -72,8 +72,8 @@ declare global {
       onShortcutFnKey?: (cb: (down: boolean) => void) => () => void;
       onFullScreen?: (cb: (fullScreen: boolean) => void) => () => void;
       macAccess?: {
-        get: () => Promise<{ accessibility: boolean; keyHookFailed: boolean; globeKey: 'nothing' | 'other' } | null>;
-        open: (pane: 'accessibility' | 'keyboard' | 'microphone') => Promise<void>;
+        get: () => Promise<{ accessibility: boolean; keyHookFailed: boolean } | null>;
+        open: (pane: 'accessibility' | 'microphone') => Promise<void>;
         restart: () => Promise<boolean>;
       };
       onHudState: (cb: (state: unknown) => void) => () => void;
