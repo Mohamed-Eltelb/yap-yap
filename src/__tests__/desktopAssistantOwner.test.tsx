@@ -177,7 +177,7 @@ it('hands questions to Ask Anything only after main requests it, aborting when t
   expect(mocks.answer).not.toHaveBeenCalled();
   await act(async () => emit({ kind: 'ask', id: 'q' }));
   expect(mocks.answer).toHaveBeenCalledExactlyOnceWith('What is a comet?', 'ask', expect.anything(),
-    expect.objectContaining({ canOpenWebsites: false, dictionaryWords: [], signal: expect.anything() }));
+    expect.objectContaining({ canOpenWebsites: false, dictionaryWords: ['Typeless', 'Wispr Flow'], signal: expect.anything() }));
   expect(report).toHaveBeenLastCalledWith({ phase: 'searching', id: 'q' });
   const signal = mocks.answer.mock.calls[0][3].signal;
   await act(async () => emit({ kind: 'cancel', id: 'q', session: 's' }));
