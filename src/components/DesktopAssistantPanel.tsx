@@ -73,7 +73,9 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const visualState = state.phase === 'thinking' ? state.activity ?? 'thinking' : state.phase;
   const title = state.phase === 'thinking' && state.activity === 'opening' && state.targetLabel
     ? `Opening ${state.targetLabel}…`
-    : activityLabels[visualState];
+    : state.phase === 'thinking' && state.activity === 'running' && state.targetLabel
+      ? `Running ${state.targetLabel}`
+      : activityLabels[visualState];
   const microphone = state.phase === 'listening' ? 'Microphone on.' : 'Microphone off.';
   const answer = 'message' in state ? state.message : undefined;
   const offer = 'offer' in state ? state.offer : undefined;

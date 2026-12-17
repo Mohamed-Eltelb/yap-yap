@@ -77,6 +77,13 @@ interface Props {
 }
 
 /** AI cleanup levels, as Wispr Flow names them. None is cleanup off. */
+const COMMAND_CHOICES = [
+  { id: 'off', label: 'Off', description: 'Never run commands.' },
+  { id: 'ask', label: 'Ask for approval', description: 'Shows each command; it runs only when you press Run.' },
+  { id: 'safe', label: 'Approve for me', description: 'Commands that only read information run on their own. Anything else asks first.' },
+  { id: 'full', label: 'Full access', description: 'Runs every command without asking, including ones that change or delete things.' },
+] as const;
+
 const CLEANUP_CHOICES = [
   { id: 'none', label: 'None', description: 'Your words exactly as transcribed' },
   { id: 'light', label: 'Light', description: 'Removes filler words, fixes grammar and punctuation' },
@@ -747,20 +754,34 @@ export function SettingsModal({
                     />
 
                     {window.yapyap?.desktopAssistant && (
-                      <div className="py-2.5 flex items-center justify-between gap-4">
-                        <div>
-                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                            Let the assistant run commands
-                          </div>
-                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                            It can suggest a PowerShell command for what you ask. You see the whole command and it runs only when you press Run.
-                          </p>
+                      <div className="py-2.5">
+                        <div id="yy-commands-heading" className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                          Assistant commands
                         </div>
-                        <Toggle
-                          label="Let the assistant run commands"
-                          checked={settings.desktopAssistantCommands !== false}
-                          onChange={(val) => onUpdateSettings({ desktopAssistantCommands: val })}
-                        />
+                        <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 mb-2">
+                          The assistant can run PowerShell commands to find things out or do what you ask.
+                        </p>
+                        <div className="yy-style-choices yy-command-choices" role="radiogroup" aria-labelledby="yy-commands-heading">
+                          {COMMAND_CHOICES.map((choice) => {
+                            const current = settings.desktopAssistantCommands === false ? 'off' : settings.desktopAssistantCommandApproval ?? 'ask';
+                            const checked = choice.id === current;
+                            return (
+                              <label key={choice.id} className="yy-style-choice" data-checked={checked || undefined} data-risky={choice.id === 'full' || undefined}>
+                                <input
+                                  type="radio"
+                                  name="yy-command-approval"
+                                  className="sr-only"
+                                  checked={checked}
+                                  onChange={() => onUpdateSettings(choice.id === 'off'
+                                    ? { desktopAssistantCommands: false }
+                                    : { desktopAssistantCommands: true, desktopAssistantCommandApproval: choice.id })}
+                                />
+                                <strong>{choice.label}</strong>
+                                <span>{choice.description}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
 

@@ -344,7 +344,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     vi.useRealTimers();
   });
 
-  function propose(command: string) {
+  function propose(command: string, approval?: 'ask' | 'safe' | 'full') {
     const owner = new TestWindow('owner');
     const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn() });
     dispose = controller.close;
@@ -356,7 +356,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
     send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
     send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What is my IP address?' });
-    send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command });
+    send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command, ...(approval ? { approval } : {}) });
     const states = panel.webContents.send.mock.calls.filter(([name]) => name === 'desktop-assistant:panel-state').map(([, state]) => state as AssistantPanelState);
     return { owner, panel, preview: states.at(-1) as Extract<AssistantPanelState, { phase: 'preview' }> };
   }
@@ -399,6 +399,23 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     }
     send('desktop-assistant:owner-update', owner, { phase: 'answered', id, text: 'Typeless is in AppData.' });
     expect(reply(panel).at(-1)).toBe('Typeless is in AppData.');
+  });
+
+  it.each([
+    ['safe', 'ipconfig /all', true],
+    ['safe', 'Remove-Item C:/temp/x.txt', false],
+    ['full', 'Remove-Item C:/temp/x.txt', true],
+    ['ask', 'ipconfig /all', false],
+    [undefined, 'ipconfig /all', false],
+  ] as const)('with approval %s, "%s" runs without asking: %s', async (approval, command, runs) => {
+    const { panel } = propose(command, approval);
+    await vi.advanceTimersByTimeAsync(0);
+    const states = panel.webContents.send.mock.calls.filter(([name]) => name === 'desktop-assistant:panel-state').map(([, state]) => state as AssistantPanelState);
+    expect(states.some(state => state.phase === 'preview')).toBe(!runs);
+    if (runs) {
+      expect(mocks.run).toHaveBeenCalledExactlyOnceWith(command, expect.any(AbortSignal));
+      expect(states).toContainEqual(expect.objectContaining({ phase: 'thinking', activity: 'running', targetLabel: command }));
+    } else expect(mocks.run).not.toHaveBeenCalled();
   });
 
   it('never runs a rejected or expired command', async () => {

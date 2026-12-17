@@ -4,6 +4,7 @@ import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, s
 import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
+import { isDesktopAssistantCommandApproval, runsWithoutApproval } from './desktopAssistantCommandSafety';
 import { matchInstalledPrograms, plainProgramName, readInstalledPrograms } from './desktopAssistantAppVersions';
 import { appLabelKey, spokenAppMatches, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS, DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS } from './desktopAssistantApproval';
@@ -728,7 +729,7 @@ export function createDesktopAssistant(deps: {
     working = 'command';
     const abort = new AbortController();
     commandAbort = abort;
-    update({ id, phase: 'thinking', activity: 'running' });
+    update({ id, phase: 'thinking', activity: 'running', targetLabel: command.replace(/\s+/g, ' ').slice(0, 48) + (command.length > 48 ? '…' : '') });
     const current = () => working === 'command' && currentThinkingTurn(id);
     try {
       const result = await runDesktopAssistantCommand(command, abort.signal);
@@ -933,7 +934,9 @@ export function createDesktopAssistant(deps: {
       controlPick.done(typeof msg.name === 'string' && controlPick.names.has(msg.name) ? msg.name : undefined);
     } else if (msg.phase === 'propose-command' && currentThinkingTurn(id) && working === 'answering') {
       const command = desktopAssistantCommand(msg.command);
-      if (command) showActionPreview(id, { shell: command });
+      const approval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
+      if (command && runsWithoutApproval(command, approval)) void runApprovedCommand(id, command);
+      else if (command) showActionPreview(id, { shell: command });
       else nextTurn('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
       startDrawing();

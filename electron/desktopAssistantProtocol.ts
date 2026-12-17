@@ -43,7 +43,8 @@ export type AssistantOwnerUpdate =
   | { phase: 'propose-app'; id: string; name: string }
   | { phase: 'highlight'; id: string; label: string }
   | { phase: 'picked-control'; id: string; name?: string }
-  | { phase: 'propose-command'; id: string; command: string }
+  /** `approval` is the user's setting: ask for each command, run read-only ones on their own, or run all. */
+  | { phase: 'propose-command'; id: string; command: string; approval?: 'ask' | 'safe' | 'full' }
   | { phase: 'mark-screen'; id: string }
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }

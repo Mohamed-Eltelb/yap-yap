@@ -32,6 +32,8 @@ interface AssistantOptions {
   imageModel?: { target: DesktopAssistantImageTarget } | { reason: string };
   /** The assistant may suggest PowerShell commands; each one is shown for approval before it runs. */
   commands?: boolean;
+  /** Which proposed commands run without the user pressing Run. */
+  commandApproval?: 'ask' | 'safe' | 'full';
   /** The user's dictionary, so names like "Typeless" are heard and spelled their way. */
   dictionaryWords?: string[];
   microphoneId: string;
@@ -218,7 +220,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
           }
           const command = latest.current.commands ? desktopAssistantRunProposal(output) : undefined;
           if (command) {
-            bridge?.ownerUpdate({ id: current.id, phase: 'propose-command', command });
+            bridge?.ownerUpdate({ id: current.id, phase: 'propose-command', command, approval: latest.current.commandApproval ?? 'ask' });
             return;
           }
           const name = desktopAssistantAppProposal(output);
@@ -297,7 +299,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
           .then(text => {
             // The output was not enough: the model asks for one more command, shown for approval like the first.
             const next = event.more && latest.current.commands ? desktopAssistantRunProposal(text) : undefined;
-            if (next) { bridge.ownerUpdate({ id: event.id, phase: 'propose-command', command: next }); return; }
+            if (next) { bridge.ownerUpdate({ id: event.id, phase: 'propose-command', command: next, approval: latest.current.commandApproval ?? 'ask' }); return; }
             reply(boundDesktopAssistantAnswer(text.replace(/\[\[YAP_[\s\S]*?\]\]/g, '').trim(), budget, true) || event.fallback);
           }, () => reply(event.fallback));
       } else if (event.kind === 'pick-control' && event.session === session) {

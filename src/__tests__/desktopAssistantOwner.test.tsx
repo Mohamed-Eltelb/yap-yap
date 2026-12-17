@@ -287,7 +287,7 @@ it('turns a follow-up command from the model into a new approval, only when more
   const event = { kind: 'explain-command' as const, id: 'm', session: 's', request: 'Where is Typeless installed?', command: 'Get-Item x', output: 'not found', fallback: 'not found', more: true };
   await act(async () => emit(event));
   expect(mocks.explain).toHaveBeenLastCalledWith(expect.anything(), 'Where is Typeless installed?', 'Get-Item x', 'not found', expect.any(Number), expect.any(AbortSignal), true, expect.any(Function));
-  expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA' });
+  expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'ask' });
   await act(async () => emit({ ...event, more: false }));
   expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'answered', text: 'Not there; checking the per-user apps.' });
 });

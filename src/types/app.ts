@@ -178,6 +178,8 @@ export interface SettingsState {
   desktopAssistantShortcut?: import('../../electron/desktopAssistantProtocol').DesktopAssistantShortcut;
   /** Lets the Desktop Assistant suggest PowerShell commands. Each one still needs approval. On unless turned off. */
   desktopAssistantCommands?: boolean;
+  /** Ask before each command, run read-only ones on their own, or run every command without asking. */
+  desktopAssistantCommandApproval?: 'ask' | 'safe' | 'full';
   autoPaste: boolean;
   /** Leaves the dictation on the clipboard after delivery. Off restores what was there before. */
   keepOnClipboard: boolean;
