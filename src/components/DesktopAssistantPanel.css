@@ -37,6 +37,13 @@ html.desktop-assistant-mode #splash { display: none; }
   flex-direction: column;
   border-radius: 12px;
   background: var(--yy-assistant-surface);
+  /* A faint edge keeps the card distinct on dark desktops and dark app windows. */
+  box-shadow: inset 0 0 0 1px #ffffff14;
+}
+.yy-assistant-alert {
+  flex: none;
+  margin: 7px 0 0 7px;
+  color: #ff9b8f;
 }
 /* The offer is the card's one action: it uses the approval button, aligned with the answer text. */
 .yy-assistant-offer {

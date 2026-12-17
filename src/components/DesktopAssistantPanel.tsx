@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Copy, PenLine, X } from 'lucide-react';
+import { Check, CircleAlert, Copy, PenLine, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
@@ -177,6 +177,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           )}
           {answer && (
             <div className="yy-assistant-response">
+              {state.phase === 'error' && <CircleAlert className="yy-assistant-alert" size={16} aria-hidden="true" />}
               <div
                 ref={detail}
                 className="yy-assistant-detail"
