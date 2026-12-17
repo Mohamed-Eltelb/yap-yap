@@ -40,7 +40,11 @@ it.each(['What version is this?', 'Check the version', 'What version of Windows 
 });
 
 it.skipIf(process.platform !== 'win32')('reads installed programs from this PC', async () => {
-  const found = await readInstalledPrograms(AbortSignal.timeout(15_000));
+  const found = await readInstalledPrograms(AbortSignal.timeout(25_000));
   expect(found.length).toBeGreaterThan(0);
   expect(found.every(program => program.name && program.version)).toBe(true);
-}, 20_000);
+  // A follow-up within two minutes reuses the list instead of starting PowerShell again.
+  const started = Date.now();
+  expect(await readInstalledPrograms(AbortSignal.timeout(25_000))).toBe(found);
+  expect(Date.now() - started).toBeLessThan(50);
+}, 30_000);

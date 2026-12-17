@@ -485,6 +485,27 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app
     expect(asks()).toEqual([]);
   });
 
+  it.each([['safe', true], ['full', true], ['ask', false]] as const)('with approval %s, a loose name opens without a card: %s', async (approval, opens) => {
+    const launch = vi.fn(async () => ({ ok: true }));
+    mocks.classic.prepareOpen.mockImplementation(async (name: string) => name === 'Comet'
+      ? { status: 'ready', label: 'Comet', launch } : { status: 'not-found' });
+    const owner = new TestWindow('owner');
+    const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn() });
+    dispose = controller.close;
+    controller.install();
+    send('desktop-assistant:owner-ready', owner);
+    invoke('desktop-assistant:start', owner);
+    const panel = windows[0];
+    const { id } = invoke('desktop-assistant:panel-ready', panel) as AssistantPanelState;
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'Open Comet browser', approval });
+    await vi.advanceTimersByTimeAsync(0);
+    const states = panel.webContents.send.mock.calls.map(([, state]) => state as AssistantPanelState);
+    expect(states.some(state => state.phase === 'preview')).toBe(!opens);
+    expect(launch).toHaveBeenCalledTimes(opens ? 1 : 0);
+  });
+
   it('asks the model to correct a name nothing matches, and does not ask twice', async () => {
     const { owner, panel, id, asks } = say('Open vs code');
     await vi.advanceTimersByTimeAsync(0);

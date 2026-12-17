@@ -4,7 +4,7 @@ import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, s
 import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
-import { isDesktopAssistantCommandApproval, runsWithoutApproval } from './desktopAssistantCommandSafety';
+import { isDesktopAssistantCommandApproval, runsWithoutApproval, type DesktopAssistantCommandApproval } from './desktopAssistantCommandSafety';
 import { matchInstalledPrograms, plainProgramName, readInstalledPrograms } from './desktopAssistantAppVersions';
 import { appLabelKey, spokenAppMatches, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS, DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS } from './desktopAssistantApproval';
@@ -65,6 +65,8 @@ export function createDesktopAssistant(deps: {
   let lastExternalWindow: string | undefined;
   /** What the user asked this turn, so a control can be picked by description. */
   let commandSteps = 0;
+  /** The user's approval setting for this turn. Opening an installed app only launches it, so it needs no card unless it is "ask". */
+  let turnApproval: DesktopAssistantCommandApproval = 'ask';
   let turnRequest: string | undefined;
   let controlPick: { id: string; names: Set<string>; done(name?: string): void } | undefined;
   let rearming = false;
@@ -640,7 +642,7 @@ export function createDesktopAssistant(deps: {
   async function answerVersion(id: string, name: string) {
     const current = () => currentThinkingTurn(id);
     try {
-      const programs = await readInstalledPrograms(AbortSignal.timeout(12_000));
+      const programs = await readInstalledPrograms(AbortSignal.timeout(22_000));
       if (!current()) return;
       sendToOwner({ kind: 'discard-speech', id });
       const found = matchInstalledPrograms(programs, name);
@@ -816,7 +818,7 @@ export function createDesktopAssistant(deps: {
       if ('resolved' in found) {
         sendToOwner({ kind: 'discard-speech', id });
         // A close match is shown for approval first; an exact name opens right away.
-        if (review || approximate) showActionPreview(id, { app: found.resolved });
+        if ((review || approximate) && turnApproval === 'ask') showActionPreview(id, { app: found.resolved });
         else await launchResolvedApp(id, found.resolved);
       } else if ('message' in found) {
         nextTurn(found.message);
@@ -880,6 +882,7 @@ export function createDesktopAssistant(deps: {
       sessionClock.verifyActivity();
       timeWork();
       turnRequest = msg.text.trim();
+      turnApproval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
       commandSteps = 0;
       if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
         acceptOffer(id, offered.token);

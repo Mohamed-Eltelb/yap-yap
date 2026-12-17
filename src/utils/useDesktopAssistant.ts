@@ -90,7 +90,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         else {
           current.transcript = text;
           current.phase = 'awaiting';
-          bridge?.ownerUpdate({ id: current.id, phase: 'transcribed', text });
+          bridge?.ownerUpdate({ id: current.id, phase: 'transcribed', text, approval: latest.current.commandApproval ?? 'ask' });
         }
       } catch {
         if (turn === current && !current.abort.signal.aborted) reportError(current.id, 'failed');

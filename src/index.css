@@ -2822,6 +2822,8 @@ html.dark .yy-personalization-options > div {
   /* Keeps the hidden radio inside the card: placed far away, focusing it scrolled the page. */
   position: relative;
   display: grid;
+  /* Title then description at the top, however tall the row's other cards are. */
+  align-content: start;
   gap: 2px;
   color: var(--text-primary);
   padding: 8px 10px;

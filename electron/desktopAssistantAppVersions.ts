@@ -11,13 +11,24 @@ export type InstalledProgram = { name: string; version: string };
 const probe = Buffer.from(String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$keys = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
-foreach ($entry in Get-ItemProperty $keys) {
-  if ($entry.DisplayName -and $entry.DisplayVersion) {
-    ($entry.DisplayName -replace '[\r\n\t]+', ' ') + [char]9 + ($entry.DisplayVersion -replace '[\r\n\t]+', ' ')
+$path = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+$roots = @(
+  @([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64),
+  @([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32),
+  @([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Default))
+foreach ($root in $roots) {
+  $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($root[0], $root[1])
+  $list = $base.OpenSubKey($path)
+  if (!$list) { continue }
+  foreach ($name in $list.GetSubKeyNames()) {
+    $entry = $list.OpenSubKey($name)
+    if (!$entry) { continue }
+    $display = $entry.GetValue('DisplayName')
+    $version = $entry.GetValue('DisplayVersion')
+    if ($display -and $version) { ([string]$display -replace '[\r\n\t]+', ' ') + [char]9 + ([string]$version -replace '[\r\n\t]+', ' ') }
+    $entry.Close()
   }
+  $list.Close()
 }
 `, 'utf16le').toString('base64');
 
@@ -58,11 +69,22 @@ export function matchInstalledPrograms(programs: InstalledProgram[], spoken: str
   return names.flatMap(name => byName.get(name) ?? []);
 }
 
-export async function readInstalledPrograms(signal: AbortSignal): Promise<InstalledProgram[]> {
+let cached: { at: number; programs: InstalledProgram[] } | undefined;
+const CACHE_MS = 2 * 60_000;
+
+/** Reading takes seconds (PowerShell starting), so a follow-up question reuses the list for two minutes. */
+export async function readInstalledPrograms(signal: AbortSignal, now = Date.now()): Promise<InstalledProgram[]> {
+  if (cached && now - cached.at < CACHE_MS) return cached.programs;
+  const programs = await readFresh(signal);
+  if (programs.length) cached = { at: now, programs };
+  return programs;
+}
+
+async function readFresh(signal: AbortSignal): Promise<InstalledProgram[]> {
   const powershell = desktopAssistantPowerShell();
   if (!powershell) return [];
   const result = await promisify(execFile)(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', probe], {
-    cwd: path.dirname(powershell), windowsHide: true, shell: false, timeout: 10_000, maxBuffer: 512 * 1024, signal, encoding: 'utf8',
+    cwd: path.dirname(powershell), windowsHide: true, shell: false, timeout: 20_000, maxBuffer: 512 * 1024, signal, encoding: 'utf8',
   });
   return parseInstalledPrograms(result.stdout);
 }

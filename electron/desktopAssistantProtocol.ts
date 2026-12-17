@@ -48,7 +48,8 @@ export type AssistantOwnerUpdate =
   | { phase: 'mark-screen'; id: string }
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }
-  | { phase: 'transcribed'; id: string; text: string };
+  /** `approval` is the user's setting for what runs without a card: see propose-command. */
+  | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' | 'full' };
 
 export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'accept-offer' | 'mark-screen' | 'drop-attachment';
 

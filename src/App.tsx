@@ -204,7 +204,7 @@ export function App() {
     imageModel: resolveDesktopAssistantImageModel(appState.providers, appState.settings.activeLlmProvider,
       appState.settings.imageProvider),
     commands: appState.settings.desktopAssistantCommands !== false,
-    commandApproval: appState.settings.desktopAssistantCommandApproval ?? 'ask',
+    commandApproval: appState.settings.desktopAssistantCommands === false ? 'ask' : appState.settings.desktopAssistantCommandApproval ?? 'ask',
     dictionaryWords: assistantDictionary,
     microphoneId: appState.settings.microphoneId,
     strongNoiseReduction: appState.settings.strongNoiseReduction,

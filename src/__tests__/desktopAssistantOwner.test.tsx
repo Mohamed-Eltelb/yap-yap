@@ -63,7 +63,7 @@ it('stops the mic and transcribes a finalized utterance after a pause without ma
   expect(recorder.stop.mock.invocationCallOrder[0]).toBeLessThan(mocks.transcribe.mock.invocationCallOrder[0]);
   // The user's dictionary goes to speech-to-text, so names like Typeless are heard their way.
   expect(mocks.transcribe).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ dictionaryWords: ['Typeless', 'Wispr Flow'] }));
-  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.' });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.', approval: 'ask' });
   await act(async () => emit({ kind: 'discard-speech', id: 'a' }));
   await act(async () => emit({ kind: 'ask', id: 'a' }));
   expect(mocks.answer).not.toHaveBeenCalled();
@@ -119,7 +119,7 @@ it('stays listening beyond the old quiet timeout, ignores isolated peaks, and he
   await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
   expect(recorder.stop).toHaveBeenCalledOnce();
   expect(mocks.transcribe).toHaveBeenCalledOnce();
-  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'idle', text: 'Open Discord.' });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'idle', text: 'Open Discord.', approval: 'ask' });
 });
 
 it('does not upload an empty local recording and never retries after the controlling session stops', async () => {
@@ -157,7 +157,7 @@ it('classifies empty speech-provider output as recoverable and accepts a later t
   const secondFrame = mocks.record.mock.calls[1][2].onSpeechFrame;
   secondFrame(true); secondFrame(true); secondFrame(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
-  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'real', text: 'Open Zed.' });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'real', text: 'Open Zed.', approval: 'ask' });
   expect(mocks.answer).not.toHaveBeenCalled();
 });
 
