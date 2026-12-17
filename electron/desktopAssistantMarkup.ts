@@ -2,13 +2,14 @@ import path from 'node:path';
 import { BrowserWindow, ipcMain, screen, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from 'electron';
 import { cursorOverHud, type HudHitRect } from './hudBounds';
 
-export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () => void) {
+export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () => void, cancelSession: () => void) {
   let window: BrowserWindow | undefined;
   let mode: 'draw' | 'highlight' | undefined;
   let timer: NodeJS.Timeout | undefined;
   let polling: NodeJS.Timeout | undefined;
   let toolbar: HudHitRect | undefined;
   let currentTarget: (() => boolean) | undefined;
+  let pendingHighlight: ((shown: boolean) => void) | undefined;
   let ignored = false;
 
   function close() {
@@ -17,6 +18,8 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
     window = undefined;
     mode = undefined;
     currentTarget = undefined;
+    pendingHighlight?.(false);
+    pendingHighlight = undefined;
     toolbar = undefined;
     clearTimeout(timer);
     clearInterval(polling);
@@ -34,7 +37,7 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
     }
   }
 
-  function show(next: 'draw' | 'highlight', bounds: Rectangle, stillCurrent?: () => boolean) {
+  function show(next: 'draw' | 'highlight', bounds: Rectangle, stillCurrent?: () => boolean, onPresented?: (shown: boolean) => void) {
     close();
     const mark = new BrowserWindow({
       ...bounds, show: false, frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true,
@@ -42,11 +45,13 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false,
         additionalArguments: ['--yapyap-assistant-markup'],
+        backgroundThrottling: next !== 'highlight',
       },
     });
     window = mark;
     mode = next;
     currentTarget = stillCurrent;
+    pendingHighlight = onPresented;
     ignored = next === 'highlight';
     mark.setIgnoreMouseEvents(ignored);
     mark.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -67,17 +72,29 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
       if (!own(event) || !window || !mode) return null;
       if (!window.isVisible()) {
         if (currentTarget && !currentTarget()) { close(); return null; }
-        clearTimeout(timer);
-        if (mode === 'draw') window.show();
-        else {
+        if (mode === 'draw') {
+          clearTimeout(timer);
+          window.show();
+        } else {
           window.showInactive();
-          timer = setTimeout(close, 6_000);
+          if (!window.isVisible()) { close(); return null; }
+          // Keep the startup deadline until the renderer presents a live ring.
           polling = setInterval(() => { if (!currentTarget?.()) close(); }, 125);
         }
       }
       return mode;
     });
+    ipcMain.on('assistant-markup:highlight-presented', event => {
+      if (!own(event) || !window || mode !== 'highlight' || !pendingHighlight) return;
+      if (!window.isVisible() || !currentTarget?.()) { close(); return; }
+      const resolve = pendingHighlight;
+      pendingHighlight = undefined;
+      clearTimeout(timer);
+      timer = setTimeout(close, 6_000);
+      resolve(true);
+    });
     ipcMain.on('assistant-markup:close', event => { if (own(event)) close(); });
+    ipcMain.on('assistant-markup:cancel-session', event => { if (own(event) && mode === 'draw') cancelSession(); });
     ipcMain.on('assistant-markup:pin', (event, rect: HudHitRect | null) => {
       if (!own(event) || mode !== 'draw') return;
       if (rect && ![rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite)) return;
@@ -93,6 +110,14 @@ export function createDesktopAssistantMarkup(isDev: boolean, onActiveChange: () 
   return {
     install, close, isDrawing: () => mode === 'draw',
     draw: () => show('draw', screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea),
-    highlight: (bounds: Rectangle, stillCurrent: () => boolean) => show('highlight', bounds, stillCurrent),
+    highlight: (bounds: Rectangle, stillCurrent: () => boolean) => new Promise<boolean>(resolve => {
+      if (!stillCurrent()) { resolve(false); return; }
+      try {
+        show('highlight', bounds, stillCurrent, resolve);
+      } catch {
+        close();
+        resolve(false);
+      }
+    }),
   };
 }

@@ -68,7 +68,7 @@ export function createDesktopAssistant(deps: {
       nextTurn();
     }
     deps.onActiveChange();
-  });
+  }, close);
 
   function sendToOwner(event: AssistantOwnerEvent) {
     const owner = deps.owner();
@@ -341,8 +341,14 @@ export function createDesktopAssistant(deps: {
           && b.x - a.x < width * 0.85 && b.y - a.y < height * 0.65) {
           const left = Math.max(x, a.x - 6), top = Math.max(y, a.y - 6);
           const right = Math.min(x + width, b.x + 7), bottom = Math.min(y + height, b.y + 7);
-          markup.highlight({ x: left, y: top, width: right - left, height: bottom - top }, sameWindow);
-          nextTurn('I highlighted the control for a few seconds.');
+          const shown = await markup.highlight({ x: left, y: top, width: right - left, height: bottom - top }, sameWindow);
+          if (!currentThinkingTurn(id)) return;
+          const targetStillActive = sameWindow();
+          nextTurn(shown && targetStillActive
+            ? 'I highlighted the control for a few seconds.'
+            : targetStillActive
+              ? 'Could not show the highlight. Try again, or choose Mark screen.'
+              : 'Keep the target window active, then try highlighting again.');
           return;
         }
       }
@@ -673,6 +679,6 @@ export function createDesktopAssistant(deps: {
 
   return {
     install, registerShortcut, close, isActive: () => Boolean(session),
-    cancel: () => { if (markup.isDrawing()) markup.close(); else close(); },
+    cancel: close,
   };
 }

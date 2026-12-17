@@ -57,6 +57,7 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
   const [board, setBoard] = useState<{ marks: Mark[]; prior: Mark[][] }>({ marks: [], prior: [] });
   const [preview, setPreview] = useState<Gesture>();
   const toolbar = useRef<HTMLDivElement>(null);
+  const highlightRing = useRef<HTMLDivElement>(null);
   const active = useRef<{ pointer: number; gesture: Gesture } | undefined>(undefined);
   // Toolbar position in window pixels; undefined keeps it centred at the top.
   const [place, setPlace] = useState<Point>();
@@ -68,6 +69,20 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
     void api?.ready().then(next => { if (live) setMode(next); }).catch(() => {});
     return () => { live = false; };
   }, [api]);
+
+  useEffect(() => {
+    if (mode !== 'highlight' || !api) return;
+    // Main shows the transparent native window before returning this mode. Allow
+    // its mounted ring a paint opportunity before acknowledging presentation.
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        const ring = highlightRing.current;
+        if (ring?.isConnected && ring.offsetWidth > 0 && ring.offsetHeight > 0) api.highlightPresented();
+      });
+    });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [api, mode]);
 
   useLayoutEffect(() => {
     if (mode !== 'draw' || !api) return;
@@ -143,7 +158,11 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') api?.close();
+      if (event.key === 'Escape' && mode === 'draw') {
+        event.preventDefault();
+        api?.cancelSession();
+        return;
+      }
       if (mode === 'draw' && event.ctrlKey && event.key.toLowerCase() === 'z') undo();
     };
     window.addEventListener('keydown', key);
@@ -209,7 +228,7 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
     }
   }
 
-  if (mode === 'highlight') return <div className="yy-markup-focus" aria-hidden="true" />;
+  if (mode === 'highlight') return <div ref={highlightRing} className="yy-markup-focus" aria-hidden="true" />;
   if (mode !== 'draw') return null;
   return (
     <main className="yy-markup" data-tool={tool} data-pinned={pinned} data-moving={preview?.kind === 'move'}>
@@ -241,7 +260,7 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
         <button type="button" title="Undo" aria-label="Undo" disabled={!board.prior.length} onClick={undo}><Undo2 size={16} aria-hidden="true" /></button>
         <button type="button" title="Clear marks" aria-label="Clear marks" disabled={!board.marks.length}
           onClick={() => commit(() => [])}><Trash2 size={16} aria-hidden="true" /></button>
-        <button type="button" title="Close markup (Esc)" aria-label="Close markup" onClick={() => api?.close()}><X size={16} aria-hidden="true" /></button>
+        <button type="button" title="Close markup and return to the assistant" aria-label="Close markup" onClick={() => api?.close()}><X size={16} aria-hidden="true" /></button>
       </div>
     </main>
   );

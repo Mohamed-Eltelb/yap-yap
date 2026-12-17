@@ -30,8 +30,10 @@ const isAssistantMarkup = process.argv.includes('--yapyap-assistant-markup');
 if (process.platform === 'win32' && isAssistantMarkup) {
   const bridge: AssistantMarkupBridge = {
     ready: () => ipcRenderer.invoke('assistant-markup:ready'),
+    highlightPresented: () => ipcRenderer.send('assistant-markup:highlight-presented'),
     pin: rect => ipcRenderer.send('assistant-markup:pin', rect),
     close: () => ipcRenderer.send('assistant-markup:close'),
+    cancelSession: () => ipcRenderer.send('assistant-markup:cancel-session'),
   };
   contextBridge.exposeInMainWorld('yapMarkup', bridge);
 } else if (process.platform === 'win32' && isAssistantPanel) {

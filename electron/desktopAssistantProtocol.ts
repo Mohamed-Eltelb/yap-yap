@@ -38,8 +38,10 @@ export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'a
 
 export interface AssistantMarkupBridge {
   ready(): Promise<'draw' | 'highlight' | null>;
+  highlightPresented(): void;
   pin(toolbar: HudHitRect | null): void;
   close(): void;
+  cancelSession(): void;
 }
 
 export interface DesktopAssistantBridge {
