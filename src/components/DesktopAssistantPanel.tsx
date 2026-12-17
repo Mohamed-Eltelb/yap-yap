@@ -179,7 +179,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 aria-describedby={commandId}
                 onClick={() => control('approve', state.token)}
               >
-                {state.click ? 'Click' : state.opening ? 'Open' : 'Run command'}
+                {state.click ? 'Click' : state.opening ? 'Open' : state.run ? 'Run' : 'Run command'}
               </button>
             </div>
             </div>

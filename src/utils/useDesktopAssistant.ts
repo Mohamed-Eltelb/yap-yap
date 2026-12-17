@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
-import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
+import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { askDesktopAssistantImage, ImageModelError, processTranscriptWithLlm, transcribeAudio, type DesktopAssistantImageTarget } from '../services/providers/engine';
@@ -30,6 +30,8 @@ interface AssistantOptions {
   answerProvider?: ProviderConfig;
   /** The model that answers about a screen area, or why there is none. */
   imageModel?: { target: DesktopAssistantImageTarget } | { reason: string };
+  /** The assistant may suggest PowerShell commands; each one is shown for approval before it runs. */
+  commands?: boolean;
   microphoneId: string;
   strongNoiseReduction: boolean;
   spokenLanguages: string[];
@@ -178,7 +180,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         let lastPreview = '';
         const result = await processTranscriptWithLlm(transcript, 'ask', provider, {
           targetLanguages: [], dictionaryWords: [], smartCleanup: false, canOpenWebsites: false,
-          desktopAssistant: { previous, answerWords: budget.words, appNotFound },
+          desktopAssistant: { previous, answerWords: budget.words, appNotFound, commands: latest.current.commands },
           signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted) return;
@@ -208,6 +210,11 @@ export function useDesktopAssistant(options: AssistantOptions) {
           const action = desktopAssistantActionProposal(output);
           if (action) {
             bridge?.ownerUpdate({ id: current.id, phase: 'propose-action', action });
+            return;
+          }
+          const command = latest.current.commands ? desktopAssistantRunProposal(output) : undefined;
+          if (command) {
+            bridge?.ownerUpdate({ id: current.id, phase: 'propose-command', command });
             return;
           }
           const name = desktopAssistantAppProposal(output);

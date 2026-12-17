@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   foreground: vi.fn(),
   bounds: vi.fn(),
   crop: vi.fn(),
+  run: vi.fn(),
 }));
 const screenBounds = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
@@ -73,6 +74,9 @@ vi.mock('electron', () => ({
   clipboard: {},
 }));
 vi.mock('../../electron/desktopAssistantHighlight', () => ({ findDesktopAssistantHighlight: mocks.bounds }));
+vi.mock('../../electron/desktopAssistantShell', async importOriginal => ({
+  ...await importOriginal<typeof import('../../electron/desktopAssistantShell')>(), runDesktopAssistantCommand: mocks.run,
+}));
 vi.mock('../../electron/desktopAssistantScreenCrop', () => ({ captureScreenArea: mocks.crop }));
 vi.mock('../../electron/win32', () => ({ foregroundWindow: mocks.foreground }));
 vi.mock('../../electron/windowFocus', () => ({ nativeWindowId: () => '101' }));
@@ -313,5 +317,71 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: ask about a ma
     send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
     send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What is this?' });
     expect(ownerEvents(owner).some(event => event.kind === 'ask-region')).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the model proposes', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.calls.clear();
+    mocks.events.clear();
+    mocks.foreground.mockReset().mockReturnValue('999');
+    mocks.run.mockReset().mockResolvedValue({ output: 'IPv4 Address: 192.168.1.20', exitCode: 0, timedOut: false, truncated: false });
+    windows.length = 0;
+  });
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    vi.useRealTimers();
+  });
+
+  function propose(command: string) {
+    const owner = new TestWindow('owner');
+    const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn() });
+    dispose = controller.close;
+    controller.install();
+    send('desktop-assistant:owner-ready', owner);
+    invoke('desktop-assistant:start', owner);
+    const panel = windows[0];
+    const { id } = invoke('desktop-assistant:panel-ready', panel) as AssistantPanelState;
+    send('desktop-assistant:owner-update', owner, { phase: 'listening', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
+    send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What is my IP address?' });
+    send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command });
+    const states = panel.webContents.send.mock.calls.filter(([name]) => name === 'desktop-assistant:panel-state').map(([, state]) => state as AssistantPanelState);
+    return { panel, preview: states.at(-1) as Extract<AssistantPanelState, { phase: 'preview' }> };
+  }
+
+  it('shows the whole command, runs nothing until Run, and runs it once', async () => {
+    const { panel, preview } = propose('ipconfig | Select-String IPv4');
+    expect(preview).toMatchObject({ phase: 'preview', title: 'Run this PowerShell command', command: 'ipconfig | Select-String IPv4', run: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.run).not.toHaveBeenCalled();
+    send('desktop-assistant:control', panel, preview.id, 'approve', 'wrong token');
+    expect(mocks.run).not.toHaveBeenCalled();
+    send('desktop-assistant:control', panel, preview.id, 'approve', preview.token);
+    send('desktop-assistant:control', panel, preview.id, 'approve', preview.token);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.run).toHaveBeenCalledExactlyOnceWith('ipconfig | Select-String IPv4', expect.any(AbortSignal));
+    expect(reply(panel).at(-1)).toBe('IPv4 Address: 192.168.1.20');
+  });
+
+  it('never runs a rejected or expired command', async () => {
+    const first = propose('whoami');
+    send('desktop-assistant:control', first.panel, first.preview.id, 'reject', first.preview.token);
+    expect(reply(first.panel).at(-1)).toBe('Not run.');
+    dispose?.();
+    windows.length = 0;
+    const second = propose('whoami');
+    await vi.advanceTimersByTimeAsync(20_000);
+    send('desktop-assistant:control', second.panel, second.preview.id, 'approve', second.preview.token);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it('refuses a command with hidden characters instead of showing it', () => {
+    const { panel } = propose('del\u202e important.txt');
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(reply(panel).at(-1)).toBe('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
   });
 });

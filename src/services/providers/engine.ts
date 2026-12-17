@@ -866,7 +866,7 @@ export async function processTranscriptWithLlm(
     onAnswerPreview?: (text: string) => void;
     signal?: AbortSignal;
     /** The desktop voice panel supplies a small window of in-session questions and answers. */
-    desktopAssistant?: { previous: readonly { question: string; answer: string }[]; answerWords: number; appNotFound?: true };
+    desktopAssistant?: { previous: readonly { question: string; answer: string }[]; answerWords: number; appNotFound?: true; commands?: boolean };
     /** Ask anything: text the user selected before asking, which the request is about. */
     selection?: SelectedText;
     /** Ask anything: a rewrite of the selection may replace it, because it sits in a field the user can edit. */
@@ -1079,6 +1079,9 @@ export async function processTranscriptWithLlm(
           'For an explicit request to perform one supported local action, use the closest matching action by meaning, in any language, and return only its exact marker. When asked to open a named Windows app, return only [[YAP_OPEN_APP:exact app display name]]. Use the conventional display name (“Microsoft Edge” for “Edge”). Choose a Settings marker for a request to open a Windows settings page (“take me to where I pair headphones” means Bluetooth settings). Do not guess an app when the user has not identified one. ' +
           'When someone describes a problem or wants to change a Windows setting you can open, troubleshoot it and offer the relevant Settings page. Begin with [[YAP_OFFER:page-id]], using the Settings ID from the actions below, then a line break and helpful advice in the user’s language. “My headphones aren’t connecting” should offer bluetooth-settings with two pairing checks. “Let this app use my webcam” should offer camera-settings and explain which access switch to use. “Open camera privacy” should use the direct action marker. If you offer a page, skip directions for finding it. Never claim a permission was changed. ' +
           'If asked to highlight or point to a specific control on the screen, return only [[YAP_HIGHLIGHT:visible control label]], using the label the user gave you or its plain name. Do not claim to see the screen or invent coordinates. If the user wants to draw or put their own marks on the screen, return only [[YAP_SCREEN:draw]]. Questions about how to do either get an ordinary answer. ' +
+          (options.desktopAssistant.commands
+            ? 'You can also run Windows PowerShell commands. When the user asks you to run a command, or asks for something on this PC that one PowerShell command can do or find out (their IP address, free disk space, what is using a port, the largest files in Downloads, flushing DNS), return only [[YAP_RUN:the command]]. Yap Yap shows the exact command and runs it only after the user approves, as the user without administrator rights, then shows them the output. Spoken commands are transcribed, so fix their spelling (“ip config” is ipconfig). Write one short, readable command, without Markdown. Prefer commands that only read information. Use one that deletes, overwrites or uninstalls something, changes security settings, or downloads and runs code only when the user plainly asked for exactly that. For a long multi-step job, explain the steps instead. Never claim a command ran. '
+            : '') +
           (options.desktopAssistant.appNotFound
             ? 'A literal installed-app lookup for the current request found no exact match. Consider a Windows Settings page or a different, corrected app display name. If neither fits, ask a useful clarification or answer the actual question. Do not repeat the failed lookup using the same name. '
             : '') +

@@ -17,6 +17,7 @@ import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
 import { setAssistantOutputMute } from './systemAudio';
 import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
 import { captureScreenArea } from './desktopAssistantScreenCrop';
+import { describeDesktopAssistantCommandResult, desktopAssistantCommand, runDesktopAssistantCommand } from './desktopAssistantShell';
 import { findDesktopAssistantHighlight } from './desktopAssistantHighlight';
 import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
@@ -35,7 +36,7 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
   Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame);
 
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
-type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { ownedButton: DesktopAssistantOwnedButton } | { control: DesktopAssistantClickTarget };
+type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { shell: string } | { ownedButton: DesktopAssistantOwnedButton } | { control: DesktopAssistantClickTarget };
 
 export function createDesktopAssistant(deps: {
   owner(): BrowserWindow | null;
@@ -48,7 +49,7 @@ export function createDesktopAssistant(deps: {
   let state: AssistantPanelState | null = null;
   let shortcut: DesktopAssistantShortcut = 'off';
   let registeredShortcut: string | undefined;
-  let working: 'opening' | 'answering' | 'inventory' | 'diagnostic' | 'highlight' | undefined;
+  let working: 'opening' | 'answering' | 'inventory' | 'diagnostic' | 'highlight' | 'command' | undefined;
   let regionAnswerId: string | undefined;
   let session: string | undefined;
   let appPages: { labels: string[]; index: number } | undefined;
@@ -561,6 +562,8 @@ export function createDesktopAssistant(deps: {
       clickPreview = true;
       overlay?.setFocusable(false);
       update({ id, phase: 'preview', token, title: 'Click Settings', command: 'Yap Yap', click: true });
+    } else if ('shell' in action) {
+      update({ id, phase: 'preview', token, title: 'Run this PowerShell command', command: action.shell, run: true });
     } else if ('control' in action) {
       clickPreview = true;
       overlay?.setFocusable(false);
@@ -579,6 +582,7 @@ export function createDesktopAssistant(deps: {
     if ('diagnostic' in action) void runDiagnostic(id, action.diagnostic);
     else if ('ownedButton' in action) void activateOwnedClick(id, action.ownedButton);
     else if ('control' in action) void activateControlClick(id, action.control);
+    else if ('shell' in action) void runApprovedCommand(id, action.shell);
     else void launchResolvedApp(id, action.app);
   }
 
@@ -612,6 +616,22 @@ export function createDesktopAssistant(deps: {
         const message = advice && result.ok ? advice : [result.message, advice].filter(Boolean).join('\n\n');
         nextTurn(message.slice(0, 1_500));
       }
+    } catch {
+      if (current()) nextTurn('Windows couldn’t run that command.');
+    } finally {
+      if (commandAbort === abort) commandAbort = undefined;
+    }
+  }
+
+  async function runApprovedCommand(id: string, command: string) {
+    working = 'command';
+    const abort = new AbortController();
+    commandAbort = abort;
+    update({ id, phase: 'thinking', activity: 'running' });
+    const current = () => working === 'command' && currentThinkingTurn(id);
+    try {
+      const result = await runDesktopAssistantCommand(command, abort.signal);
+      if (current()) nextTurn(describeDesktopAssistantCommandResult(result));
     } catch {
       if (current()) nextTurn('Windows couldn’t run that command.');
     } finally {
@@ -792,6 +812,10 @@ export function createDesktopAssistant(deps: {
       const label = desktopAssistantHighlightLabel(msg.label);
       if (label) void highlight(id, label);
       else nextTurn('Which control should I point to? Say its label, like “highlight the Reload button”.');
+    } else if (msg.phase === 'propose-command' && currentThinkingTurn(id) && working === 'answering') {
+      const command = desktopAssistantCommand(msg.command);
+      if (command) showActionPreview(id, { shell: command });
+      else nextTurn('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
       startDrawing();
     } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'

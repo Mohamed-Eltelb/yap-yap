@@ -219,6 +219,9 @@ html.desktop-assistant-mode #splash { display: none; }
 }
 .yy-assistant-approval code {
   display: block;
+  max-height: 136px;
+  overflow-y: auto;
+  white-space: pre-wrap;
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--yy-assistant-inset);

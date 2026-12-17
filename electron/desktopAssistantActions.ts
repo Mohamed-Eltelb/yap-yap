@@ -59,6 +59,15 @@ const marker = '[[YAP_ACTION:';
 const offerMarker = '[[YAP_OFFER:';
 const highlightMarker = '[[YAP_HIGHLIGHT:';
 export const desktopAssistantDrawMarker = '[[YAP_SCREEN:draw]]';
+const runMarker = '[[YAP_RUN:';
+
+/** A PowerShell command the model proposes. The main process shows it in full and runs it only after approval. */
+export function desktopAssistantRunProposal(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(runMarker) || !trimmed.endsWith(']]')) return undefined;
+  const command = trimmed.slice(runMarker.length, -2).trim();
+  return command && !command.includes('[[YAP_') ? command : undefined;
+}
 export const desktopAssistantActionInstructions = [
   ...(Object.keys(diagnostics) as (keyof typeof diagnostics)[]), ...settingsIds,
 ].map(id => describeDesktopAssistantDiagnostic(id).title + ': ' + marker + id + ']]').join('\n');
@@ -71,7 +80,7 @@ export function desktopAssistantActionProposal(text: string): DesktopAssistantDi
 
 export function isDesktopAssistantActionOutput(text: string): boolean {
   const start = text.trimStart().toUpperCase();
-  return [marker, offerMarker, highlightMarker, '[[YAP_SCREEN:', '[[YAP_OPEN_APP:']
+  return [marker, offerMarker, highlightMarker, '[[YAP_SCREEN:', '[[YAP_OPEN_APP:', runMarker]
     .some(prefix => prefix.startsWith(start) || start.startsWith(prefix));
 }
 

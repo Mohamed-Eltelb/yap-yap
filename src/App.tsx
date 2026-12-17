@@ -201,6 +201,7 @@ export function App() {
     answerProvider: appState.settings.activeLlmProvider === 'none' ? undefined : appState.providers[appState.settings.activeLlmProvider],
     imageModel: resolveDesktopAssistantImageModel(appState.providers, appState.settings.activeLlmProvider,
       appState.settings.imageProvider),
+    commands: appState.settings.desktopAssistantCommands !== false,
     microphoneId: appState.settings.microphoneId,
     strongNoiseReduction: appState.settings.strongNoiseReduction,
     spokenLanguages: appState.settings.spokenLanguages,

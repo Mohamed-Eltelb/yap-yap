@@ -19,7 +19,7 @@ export type AssistantPanelState =
   | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering' | 'running'; targetLabel?: string; message?: string; attachment?: AssistantAttachment }
   | { phase: 'error' | 'ended'; id: string; message: string }
   | { phase: 'marking'; id: string }
-  | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean; click?: boolean };
+  | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean; click?: boolean; run?: true };
 
 export type AssistantOwnerEvent =
   | { kind: 'start'; id: string; session: string; image?: true }
@@ -38,6 +38,7 @@ export type AssistantOwnerUpdate =
   | { phase: 'propose-action'; id: string; action: DesktopAssistantDiagnostic }
   | { phase: 'propose-app'; id: string; name: string }
   | { phase: 'highlight'; id: string; label: string }
+  | { phase: 'propose-command'; id: string; command: string }
   | { phase: 'mark-screen'; id: string }
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }

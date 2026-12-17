@@ -746,6 +746,24 @@ export function SettingsModal({
                       onChange={desktopAssistantShortcut => onUpdateSettings({ desktopAssistantShortcut })}
                     />
 
+                    {window.yapyap?.desktopAssistant && (
+                      <div className="py-2.5 flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                            Let the assistant run commands
+                          </div>
+                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                            It can suggest a PowerShell command for what you ask. You see the whole command and it runs only when you press Run.
+                          </p>
+                        </div>
+                        <Toggle
+                          label="Let the assistant run commands"
+                          checked={settings.desktopAssistantCommands !== false}
+                          onChange={(val) => onUpdateSettings({ desktopAssistantCommands: val })}
+                        />
+                      </div>
+                    )}
+
                     <div className="py-2.5">
                       <div id="yy-cleanup-heading" className="text-[13.5px] font-medium text-[var(--text-primary)]">
                         AI cleanup
