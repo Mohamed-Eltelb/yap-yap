@@ -159,6 +159,18 @@ html.desktop-assistant-mode #splash { display: none; }
   height: 32px;
   display: grid;
   place-items: center;
+  /* Keeps its space so text never reflows; appears when the card is in use. */
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.yy-assistant-card:is(:hover, :focus-within) .yy-assistant-copy,
+.yy-assistant-copy[data-feedback] { opacity: 1; }
+
+/* The previous answer steps back while a new request is being worked on. */
+.yy-assistant-card[data-stale] .yy-assistant-answer {
+  color: var(--yy-assistant-muted);
+  opacity: .55;
+  transition: opacity 160ms ease-out;
 }
 .yy-assistant-copy:hover,
 .yy-assistant-command-button:hover {

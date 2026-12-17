@@ -79,7 +79,9 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const offer = 'offer' in state ? state.offer : undefined;
   const streaming = state.phase === 'thinking' && state.activity === 'answering' && !!answer;
   const stopped = state.phase === 'error' || state.phase === 'ended';
-  const canCopy = Boolean(answer && copyResponse && !streaming && !stopped);
+  // Plain thinking and web search keep the previous answer on screen while the new request runs.
+  const stale = state.phase === 'thinking' && (!state.activity || state.activity === 'searching') && Boolean(answer);
+  const canCopy = Boolean(answer && copyResponse && !streaming && !stopped && !stale);
   const commandId = useId();
   const orb = useRef<HTMLButtonElement>(null);
   const markup = useRef<HTMLButtonElement>(null);
@@ -153,7 +155,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       aria-label="Yap Yap Desktop Assistant"
     >
       {hasCard && (
-        <section className="yy-assistant-card" ref={card} aria-label={state.phase === 'preview' ? 'Command review' : 'Response'}>
+        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={state.phase === 'preview' ? 'Command review' : 'Response'}>
           {state.phase === 'preview' && (
             <div className="yy-assistant-approval" role="group" aria-label="Command approval">
             <p className="yy-assistant-command-title">{state.title}</p>
@@ -198,6 +200,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 <button
                   type="button"
                   className="yy-assistant-copy"
+                  data-feedback={feedback ? 'true' : undefined}
                   aria-label="Copy response"
                   title={feedback ? feedback.copied ? 'Copied' : 'Couldn’t copy' : 'Copy response'}
                   onClick={() => void copy()}

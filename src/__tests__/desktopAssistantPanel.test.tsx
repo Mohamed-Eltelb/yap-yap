@@ -231,3 +231,20 @@ it('captions only the activities the orb cannot show, without a second announcem
   rerender(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'listening', id: 't' }} />);
   expect(caption()).toBeNull();
 });
+
+it('marks the previous answer as stale while a new request runs and offers no copy of it', () => {
+  const message = 'Your PC has 16 GB of memory.';
+  const copyResponse = vi.fn(async () => true);
+  const { rerender } = render(<DesktopAssistantPanelView control={vi.fn()} copyResponse={copyResponse}
+    state={{ phase: 'listening', id: 't', message }} />);
+  const card = () => screen.getByRole('region', { name: 'Response' });
+  expect(card().hasAttribute('data-stale')).toBe(false);
+  expect(screen.getByRole('button', { name: 'Copy response' })).toBeTruthy();
+  rerender(<DesktopAssistantPanelView control={vi.fn()} copyResponse={copyResponse}
+    state={{ phase: 'thinking', id: 't', activity: 'searching', message }} />);
+  expect(card().hasAttribute('data-stale')).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Copy response' })).toBeNull();
+  rerender(<DesktopAssistantPanelView control={vi.fn()} copyResponse={copyResponse}
+    state={{ phase: 'thinking', id: 't', activity: 'answering', message: 'New answer' }} />);
+  expect(card().hasAttribute('data-stale')).toBe(false);
+});
