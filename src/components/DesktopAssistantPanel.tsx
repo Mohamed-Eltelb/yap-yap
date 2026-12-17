@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, Copy, Pencil, X } from 'lucide-react';
+import { Check, Copy, PenLine, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
@@ -206,8 +206,9 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           )}
           {offer && (
             <div className="yy-assistant-offer">
-              <button type="button" onClick={() => control('accept-offer', offer.token)}>
-                <ArrowUpRight size={15} aria-hidden="true" /> {offer.title}
+              <button type="button" className="yy-assistant-command-button yy-assistant-approve"
+                onClick={() => control('accept-offer', offer.token)}>
+                {offer.title}
               </button>
             </div>
           )}
@@ -220,7 +221,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
         {enableMarkup && (
           <button ref={markup} type="button" className="yy-assistant-mark-screen" aria-label="Mark screen" title="Mark screen"
             onClick={() => control('mark-screen')}>
-            <Pencil size={16} aria-hidden="true" />
+            <PenLine size={15} aria-hidden="true" />
           </button>
         )}
         <button

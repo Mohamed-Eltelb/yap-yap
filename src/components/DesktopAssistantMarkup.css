@@ -10,57 +10,101 @@ html.assistant-markup-mode #root {
 }
 html.assistant-markup-mode #splash { display: none; }
 
-.yy-markup { position: fixed; inset: 0; background: #15244612; }
-.yy-markup[data-pinned=true] { background: transparent; }
+/* Same neutral chrome as the assistant panel; marker yellow is reserved for marks. */
+.yy-markup,
+.yy-markup-focus {
+  --yy-markup-surface: #242424;
+  --yy-markup-ink: #f5f5f5;
+  --yy-markup-muted: #d0d0d0;
+  --yy-markup-pressed: #d8d8d8;
+  --yy-markup-pressed-ink: #191919;
+  --yy-markup-marker: #ffd21f;
+  --yy-markup-marker-edge: #1a1400b3;
+}
+
+.yy-markup {
+  position: fixed;
+  inset: 0;
+  background: #00000012;
+  box-shadow: inset 0 0 0 2px #ffd21f8c;
+}
+.yy-markup[data-pinned=true] { background: transparent; box-shadow: none; }
 .yy-markup-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 .yy-markup[data-tool=move] .yy-markup-canvas { cursor: move; }
 .yy-markup[data-pinned=true] .yy-markup-canvas { pointer-events: none; }
-.yy-markup-stroke, .yy-markup-box, .yy-markup-dot {
-  stroke: #94f2e6;
-  stroke-width: 3px;
+
+.yy-markup-stroke,
+.yy-markup-box,
+.yy-markup-dot {
+  stroke: var(--yy-markup-marker);
   stroke-linejoin: round;
   stroke-linecap: round;
-  filter: drop-shadow(0 1px 2px #020714de);
+  /* A thin dark edge keeps the marker readable on white pages. */
+  filter: drop-shadow(0 0 1px var(--yy-markup-marker-edge));
 }
-.yy-markup-stroke { fill: none; }
-.yy-markup-box { fill: #52dece28; }
-.yy-markup-dot { fill: #94f2e6; }
+.yy-markup-stroke { fill: none; stroke-width: 4px; }
+.yy-markup-box { fill: #ffe57a33; stroke-width: 2.5px; }
+.yy-markup-dot { fill: var(--yy-markup-marker); stroke-width: 1px; }
 
 .yy-markup-toolbar {
   position: absolute;
-  inset-block-start: 18px;
+  inset-block-start: 16px;
   inset-inline-start: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 3px;
+  gap: 2px;
   align-items: center;
-  padding: 5px;
-  border: 1px solid #5d7197;
+  padding: 4px;
   border-radius: 12px;
-  background: #1b2740;
-  box-shadow: 0 4px 18px #09122680;
+  background: var(--yy-markup-surface);
+  box-shadow: inset 0 0 0 1px #ffffff14, 0 6px 20px #0000004d;
 }
 .yy-markup-toolbar button {
   display: grid;
   place-items: center;
-  width: 35px;
-  height: 35px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: #f3f7ff;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--yy-markup-muted);
   cursor: pointer;
 }
-.yy-markup-toolbar button:hover:enabled { background: #344864; }
-.yy-markup-toolbar button[aria-pressed=true] { color: #b7fff4; background: #324e61; border-color: #6ccdc3; }
-.yy-markup-toolbar button:focus-visible { outline: 2px solid #b7fff4; outline-offset: 1px; }
-.yy-markup-toolbar button:disabled { opacity: .38; cursor: default; }
-.yy-markup-divider { width: 1px; height: 20px; margin: 0 3px; background: #536784; }
+.yy-markup-toolbar button:hover:enabled { background: #ffffff13; color: var(--yy-markup-ink); }
+.yy-markup-toolbar button[aria-pressed=true],
+.yy-markup-toolbar button[aria-pressed=true]:hover {
+  background: var(--yy-markup-pressed);
+  color: var(--yy-markup-pressed-ink);
+}
+.yy-markup-toolbar button:focus-visible { outline: 2px solid var(--yy-markup-pressed); outline-offset: 2px; }
+.yy-markup-toolbar button:disabled { opacity: .35; cursor: default; }
+.yy-markup-divider { width: 1px; height: 18px; margin: 0 4px; background: #ffffff1f; }
 
+/* The assistant's own highlight uses the same marker as hand-drawn marks. */
 .yy-markup-focus {
   position: fixed;
-  inset: 1px;
-  border: 3px solid #94f2e6;
-  border-radius: 7px;
-  box-shadow: inset 0 0 0 2px #153346cc;
+  inset: 2px;
+  border: 3px solid var(--yy-markup-marker);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--yy-markup-marker-edge), inset 0 0 0 1px var(--yy-markup-marker-edge);
+  animation: yy-markup-arrive 420ms cubic-bezier(.2, .7, .2, 1);
+}
+@keyframes yy-markup-arrive {
+  from { opacity: 0; inset: -4px; }
+  to { opacity: 1; inset: 2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yy-markup-focus { animation: none; }
+}
+@media (forced-colors: active) {
+  .yy-markup { box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
+  .yy-markup-toolbar { border: 1px solid CanvasText; }
+  .yy-markup-toolbar button { border: 1px solid ButtonText; }
+  .yy-markup-toolbar button[aria-pressed=true] { background: Highlight; color: HighlightText; }
+  .yy-markup-stroke, .yy-markup-box, .yy-markup-dot { stroke: Highlight; filter: none; }
+  .yy-markup-box { fill: transparent; }
+  .yy-markup-dot { fill: Highlight; }
+  .yy-markup-focus { border-color: Highlight; box-shadow: none; }
 }

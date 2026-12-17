@@ -152,15 +152,15 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
       <div className="yy-markup-toolbar" role="group" aria-label="Screen markup" ref={toolbar}>
         {tools.map(({ id, label, Icon }) => (
           <button key={id} type="button" title={label} aria-label={label} aria-pressed={tool === id && !pinned}
-            onClick={() => { setTool(id); setPinned(false); }}><Icon size={17} /></button>
+            onClick={() => { setTool(id); setPinned(false); }}><Icon size={16} aria-hidden="true" /></button>
         ))}
         <button type="button" title="Use apps under markup" aria-label="Use apps under markup" aria-pressed={pinned}
-          onClick={() => setPinned(value => !value)}><MousePointer2 size={17} /></button>
+          onClick={() => setPinned(value => !value)}><MousePointer2 size={16} aria-hidden="true" /></button>
         <span aria-hidden="true" className="yy-markup-divider" />
-        <button type="button" title="Undo" aria-label="Undo" disabled={!board.prior.length} onClick={undo}><Undo2 size={17} /></button>
+        <button type="button" title="Undo" aria-label="Undo" disabled={!board.prior.length} onClick={undo}><Undo2 size={16} aria-hidden="true" /></button>
         <button type="button" title="Clear marks" aria-label="Clear marks" disabled={!board.marks.length}
-          onClick={() => commit(() => [])}><Trash2 size={16} /></button>
-        <button type="button" title="Close markup (Esc)" aria-label="Close markup" onClick={() => api?.close()}><X size={18} /></button>
+          onClick={() => commit(() => [])}><Trash2 size={16} aria-hidden="true" /></button>
+        <button type="button" title="Close markup (Esc)" aria-label="Close markup" onClick={() => api?.close()}><X size={16} aria-hidden="true" /></button>
       </div>
     </main>
   );
