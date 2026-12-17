@@ -20,6 +20,9 @@ describe.runIf(process.platform === 'darwin' && existsSync(dylib))('macOS key ho
     // Reading the Globe key setting is harmless; writing it would change the runner's.
     expect(lib.func('int yk_set_fn_usage(int usage)')).toBeTypeOf('function');
     expect(lib.func('int yk_get_fn_usage()')()).toBeGreaterThanOrEqual(-1);
+    // The private call that makes a new Globe key setting take effect; bound, never called.
+    const carbon = koffi.load('/System/Library/Frameworks/Carbon.framework/Carbon');
+    expect(carbon.func('void TISUpdateFnUsageType(int usage)')).toBeTypeOf('function');
     expect([0, 1]).toContain(trusted());
 
     setKeys([FN], 1, [SPACE], 1);
