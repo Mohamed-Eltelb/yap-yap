@@ -44,7 +44,7 @@ import {
   isAskAnswerHud,
   type HudHitRect,
 } from './hudBounds';
-import { HUD_QUICK_REFRESH_DELAY_MS, HudRefresher } from './hudRefresh';
+import { gpuProcessSettled, HUD_QUICK_REFRESH_DELAY_MS, HudRefresher } from './hudRefresh';
 import { pasteIntoWindowsField, prepareWindowsPaste } from './windowsPaste';
 import { copyPlanFor, copySelection, isExcel, type CopiedSelection } from './selectionCopy';
 import { webUrl } from './webUrl';
@@ -102,7 +102,9 @@ if (isWayland) {
   app.commandLine.appendSwitch('enable-features', [features, 'GlobalShortcutsPortal'].filter(Boolean).join(','));
 }
 
-if (process.platform === 'win32') {
+/** Windows draws in software; macOS and Linux keep hardware acceleration. */
+const softwareRendering = process.platform === 'win32';
+if (softwareRendering) {
   // Draw without the graphics card on Windows. When a graphics driver updates or resets, a window
   // created while it is swapped out can freeze the whole app, and its HUD and shortcuts with it.
   // Yap Yap's windows are simple enough that software drawing costs little.
@@ -405,10 +407,14 @@ function hudIsIdle(): boolean {
 
 const hudRefresher = new HudRefresher({
   isIdle: hudIsIdle,
-  refresh(reason) {
+  // With hardware acceleration, a replacement waits for the GPU process to settle. Software
+  // rendering does not use the graphics driver, so it only waits out the display events.
+  gpuSettled: softwareRendering ? undefined : () => gpuProcessSettled(app.getAppMetrics(), Date.now()),
+  onWaitForGpu: reason => hudLog().info(`HUD: replacement (${reason}) waiting for the GPU process to settle`),
+  refresh(reason, forced) {
     if (hudReplacement) return;
     // Written before the window is created, so a hang inside it shows in the log.
-    hudLog().info(`HUD: creating replacement window (${reason})`);
+    hudLog().info(`HUD: creating replacement window (${reason}${forced ? ', GPU never settled' : ''})`);
     hudReplacement = newHudWindow();
     hudLog().info(`HUD window ${hudReplacement.id} loading to replace ${hudWindow?.id} (${reason})`);
   },
