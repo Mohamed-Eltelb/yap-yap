@@ -155,7 +155,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 aria-describedby={commandId}
                 onClick={() => control('approve', state.token)}
               >
-                Run command
+                {state.opening ? 'Open' : 'Run command'}
               </button>
             </div>
             </div>

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
-import { desktopAssistantActionProposal, isDesktopAssistantActionOutput } from '../../electron/desktopAssistantActions';
+import { desktopAssistantActionProposal, desktopAssistantAppProposal, isDesktopAssistantActionOutput } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { processTranscriptWithLlm, transcribeAudio } from '../services/providers/engine';
@@ -143,7 +143,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
     }
 
-    async function answer(current: Turn) {
+    async function answer(current: Turn, appNotFound?: true) {
       if (turn !== current || current.phase !== 'awaiting') return;
       current.phase = 'answering';
       const transcript = current.transcript;
@@ -156,7 +156,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
       };
       if (!transcript) { show('That request was too long. Try a shorter question.'); return; }
       if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) {
-        show('Set up an AI model in Providers to ask questions.');
+        show(appNotFound ? 'I couldn’t find that installed app. Try its name from the Windows Start menu.'
+          : 'Set up an AI model in Providers to ask questions.');
         return;
       }
       try {
@@ -164,7 +165,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         let lastPreview = '';
         const result = await processTranscriptWithLlm(transcript, 'ask', provider, {
           targetLanguages: [], dictionaryWords: [], smartCleanup: false, canOpenWebsites: false,
-          desktopAssistant: { previous, answerWords: budget.words },
+          desktopAssistant: { previous, answerWords: budget.words, appNotFound },
           signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted || isDesktopAssistantActionOutput(text)) return;
@@ -179,10 +180,17 @@ export function useDesktopAssistant(options: AssistantOptions) {
         });
         if (turn !== current || current.abort.signal.aborted) return;
         const output = result.answer || result.finalText;
-        const action = desktopAssistantActionProposal(output);
-        if (action && !result.searchedWeb) {
-          bridge?.ownerUpdate({ id: current.id, phase: 'propose-action', action });
-          return;
+        if (!result.searchedWeb) {
+          const action = desktopAssistantActionProposal(output);
+          if (action) {
+            bridge?.ownerUpdate({ id: current.id, phase: 'propose-action', action });
+            return;
+          }
+          const name = desktopAssistantAppProposal(output);
+          if (name) {
+            bridge?.ownerUpdate({ id: current.id, phase: 'propose-app', name });
+            return;
+          }
         }
         if (output && isDesktopAssistantActionOutput(output)) {
           show('Couldn’t identify a supported command. Try “check memory” or “open sound settings”.');
@@ -208,7 +216,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
       } else if (event.kind === 'discard-speech' && turn?.id === event.id && turn.phase === 'awaiting') {
         turn.transcript = undefined;
       } else if (event.kind === 'ask' && turn?.id === event.id) {
-        void answer(turn);
+        void answer(turn, event.appNotFound);
       }
     });
     bridge.ownerReady();

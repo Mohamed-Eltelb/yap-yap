@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { statfs } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { isDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantActions';
+import { desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantDiagnostic, type DesktopAssistantSettingsUri } from './desktopAssistantActions';
 
 export { describeDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantActions';
 type DiagnosticResult = { ok: boolean; message: string };
@@ -14,8 +14,6 @@ const systemCommands = {
   'power-plan': { file: 'powercfg.exe', args: ['/getactivescheme'] },
 };
 type SystemCommand = keyof typeof systemCommands;
-const settingsPages = { 'display-settings': 'ms-settings:display', 'sound-settings': 'ms-settings:sound' } as const;
-type SettingsPage = typeof settingsPages[keyof typeof settingsPages];
 const versionPhrases = new Set([
   'windows version',
   'check windows version',
@@ -46,8 +44,6 @@ export function parseDesktopAssistantDiagnostic(transcript: string): DesktopAssi
   if (/^(?:run|execute) powercfg(?:\.exe)? \/getactivescheme$/.test(phrase)) return 'power-plan';
   if (/^(?:check|show(?: me)?) (?:my )?(?:memory|ram)(?: usage)?$/.test(phrase)) return 'memory';
   if (/^(?:check|show(?: me)?) (?:system |windows )?uptime$/.test(phrase)) return 'uptime';
-  if (/^(?:open|show(?: me)?) (?:the )?(?:windows )?display settings$/.test(phrase)) return 'display-settings';
-  if (/^(?:open|show(?: me)?) (?:the )?(?:windows )?sound settings$/.test(phrase)) return 'sound-settings';
   return null;
 }
 
@@ -59,7 +55,7 @@ export type DesktopAssistantDiagnosticDeps = {
   readMemory(): { free: number; total: number };
   readUptime(): number;
   runCommand(command: SystemCommand, signal: AbortSignal): Promise<string>;
-  openSettings(page: SettingsPage): Promise<void>;
+  openSettings(page: DesktopAssistantSettingsUri): Promise<void>;
 };
 
 async function fixedSystemDrive(stillApproved: StillApproved): Promise<string | null> {
@@ -167,11 +163,12 @@ export async function runDesktopAssistantDiagnostic(
       if (!current()) return expired;
       return output ? { ok: true, message: output } : { ok: false, message: 'Windows returned no output.' };
     }
-    if (id === 'display-settings' || id === 'sound-settings') {
+    if (isDesktopAssistantSettings(id)) {
       if (!deps.openSettings) return { ok: false, message: 'Windows settings are unavailable.' };
-      await deps.openSettings(settingsPages[id]);
+      const page = desktopAssistantSettingsPage(id);
+      await deps.openSettings(page.command);
       if (!current()) return expired;
-      return { ok: true, message: 'Asked Windows to open ' + (id === 'display-settings' ? 'display' : 'sound') + ' settings.' };
+      return { ok: true, message: 'Asked Windows to open ' + page.label + '.' };
     }
     const root = await deps.fixedSystemDrive(current);
     if (!current()) return expired;

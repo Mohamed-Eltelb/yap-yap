@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
-import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, normalizeDesktopAssistantIntent, normalizeDesktopAssistantOpenSpeech, parseDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
+import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
-import { appLabelKey, parseDesktopAssistantAppQuery, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
+import { appLabelKey, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS } from './desktopAssistantApproval';
 import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './desktopAssistantSessionClock';
-import { parseDesktopAssistantDiagnostic, describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
-import { isDesktopAssistantDiagnostic } from './desktopAssistantActions';
-import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName } from './desktopAssistantAppCatalog';
+import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
+import { desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings } from './desktopAssistantActions';
+import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName, type DesktopAssistantAppResult } from './desktopAssistantAppCatalog';
+import { desktopAssistantRequest } from './desktopAssistantRequest';
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
 
@@ -22,6 +23,9 @@ const errors = {
 
 const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow | null) =>
   Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame);
+
+type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
+type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp };
 
 export function createDesktopAssistant(deps: {
   owner(): BrowserWindow | null;
@@ -37,7 +41,7 @@ export function createDesktopAssistant(deps: {
   let working: 'opening' | 'answering' | 'inventory' | 'diagnostic' | undefined;
   let session: string | undefined;
   let appPages: { labels: string[]; index: number } | undefined;
-  const approval = desktopAssistantApproval<DesktopAssistantDiagnostic>();
+  const approval = desktopAssistantApproval<ReviewedAction>();
   let started = false;
   let timer: NodeJS.Timeout | undefined;
   let commandAbort: AbortController | undefined;
@@ -257,10 +261,11 @@ export function createDesktopAssistant(deps: {
     return state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
   }
 
-  function askOwner(id: string) {
+  function askOwner(id: string, appNotFound?: true) {
     working = 'answering';
     timeWork();
-    sendToOwner({ kind: 'ask', id });
+    update({ id, phase: 'thinking', message: lastResult });
+    sendToOwner({ kind: 'ask', id, appNotFound });
   }
 
   function nextAppPage() {
@@ -307,27 +312,41 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  function showDiagnosticPreview(id: string, diagnostic: DesktopAssistantDiagnostic) {
-    if (!currentThinkingTurn(id) || (working && working !== 'answering')) return;
+  function showActionPreview(id: string, action: ReviewedAction) {
+    if (!currentThinkingTurn(id)) return;
     working = undefined;
-    const token = approval.issue(id, diagnostic);
-    update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(diagnostic) });
+    const token = approval.issue(id, action);
+    if ('diagnostic' in action) {
+      update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(action.diagnostic), opening: isDesktopAssistantSettings(action.diagnostic) });
+    } else {
+      update({ id, phase: 'preview', token, title: 'Open this installed app', command: action.app.label, opening: true });
+    }
   }
 
-  async function actOnDiagnosticPreview(id: string, token: unknown, accepted: boolean) {
+  function actOnPreview(id: string, token: unknown, accepted: boolean) {
     if (state?.id !== id || state.phase !== 'preview' || !overlay?.isVisible()) return;
-    const diagnostic = approval.consume(id, token);
-    if (!diagnostic) return;
+    const action = approval.consume(id, token);
+    if (!action) return;
     sessionClock.verifyActivity();
     if (!accepted) { nextTurn('Not run.'); return; }
+    if ('diagnostic' in action) void runDiagnostic(id, action.diagnostic);
+    else void launchResolvedApp(id, action.app);
+  }
+
+  async function runDiagnostic(id: string, diagnostic: DesktopAssistantDiagnostic) {
     working = 'diagnostic';
     const abort = new AbortController();
     commandAbort = abort;
-    update({ id, phase: 'thinking', activity: 'running', targetLabel: describeDesktopAssistantDiagnostic(diagnostic).title });
+    update(isDesktopAssistantSettings(diagnostic)
+      ? { id, phase: 'thinking', activity: 'opening', targetLabel: desktopAssistantSettingsPage(diagnostic).label }
+      : { id, phase: 'thinking', activity: 'running' });
     const current = () => working === 'diagnostic' && currentThinkingTurn(id);
     try {
       const result = await runDesktopAssistantDiagnostic(diagnostic, current, {
-        openSettings: page => shell.openExternal(page),
+        openSettings: page => {
+          if (!current() || !deps.canStart()) throw new Error('Could not switch to Settings');
+          return shell.openExternal(page);
+        },
       }, abort.signal);
       if (current()) nextTurn(result.message.slice(0, 1_500));
     } catch {
@@ -337,11 +356,23 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  async function openInstalledApp(id: string, name: string) {
-    if (state?.id !== id || state.phase !== 'thinking' || working || !overlay?.isVisible()) return;
+  async function launchResolvedApp(id: string, app: ResolvedApp) {
     working = 'opening';
-    update({ phase: 'thinking', id, activity: 'opening' });
-    const current = () => state?.id === id && state.phase === 'thinking' && Boolean(overlay?.isVisible());
+    update({ phase: 'thinking', id, activity: 'opening', targetLabel: app.label });
+    try {
+      const result = await app.launch();
+      if (!currentThinkingTurn(id)) return;
+      nextTurn(result.status === 'opened' ? 'Asked Windows to open ' + result.label + '.' : 'Windows could not open ' + app.label + '.');
+    } catch {
+      if (currentThinkingTurn(id)) nextTurn('Windows could not open ' + app.label + '.');
+    }
+  }
+
+  async function openInstalledApp(id: string, name: string, review = false) {
+    if (!currentThinkingTurn(id) || (review ? working !== 'answering' : Boolean(working))) return;
+    working = 'opening';
+    update({ phase: 'thinking', id, activity: 'opening', message: lastResult });
+    const current = () => currentThinkingTurn(id);
     try {
       const canLaunch = () => current() && deps.canStart();
       const [registered, classic] = await Promise.all([
@@ -360,23 +391,22 @@ export function createDesktopAssistant(deps: {
         nextTurn('Couldn’t verify a unique app. Nothing opened.');
         return;
       }
-      let result;
-      if (exact.length === 1) {
-        update({ phase: 'thinking', id, activity: 'opening', targetLabel: exact[0].label });
-        result = activateRegisteredDesktopAssistantApp(exact[0], canLaunch);
-      } else if (classic.status === 'ready') {
-        update({ phase: 'thinking', id, activity: 'opening', targetLabel: classic.label });
-        result = await classic.launch();
-      } else result = classic;
-      if (!current()) return;
-      if (result.status === 'opened') nextTurn(`Opened ${result.label}.`);
-      else if (result.status === 'not-found') {
-        const closeNames = sortedDesktopAssistantAppLabels(registered.map(candidate => candidate.label), name);
-        const compact = (value: string) => appLabelKey(value).replace(/[^\p{L}\p{N}]/gu, '');
-        const suggestion = closeNames[0] ?? registered.find(candidate => compact(candidate.label) === compact(name))?.label;
-        nextTurn(suggestion ? `No exact match. Try “Open ${suggestion}”.` : 'No exact match. Say “find” and the app name.');
+      const packaged = exact[0];
+      const resolved: ResolvedApp | undefined = packaged
+        ? { label: packaged.label, launch: () => activateRegisteredDesktopAssistantApp(packaged, canLaunch) }
+        : classic.status === 'ready' ? classic : undefined;
+      if (resolved) {
+        if (review) showActionPreview(id, { app: resolved });
+        else {
+          sendToOwner({ kind: 'discard-speech', id });
+          await launchResolvedApp(id, resolved);
+        }
+      } else if (classic.status === 'not-found') {
+        if (review) nextTurn('I couldn’t verify that app on this PC. Which app did you mean?');
+        else askOwner(id, true);
+      } else {
+        nextTurn('Couldn’t check installed apps. Try again.');
       }
-      else nextTurn('Windows could not open that app.');
     } catch {
       if (current()) nextTurn('Could not check installed apps. Try again.');
     }
@@ -409,28 +439,27 @@ export function createDesktopAssistant(deps: {
       sessionClock.verifyActivity();
       timeWork();
       // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
-      const intent = normalizeDesktopAssistantIntent(msg.text);
-      const opening = normalizeDesktopAssistantOpenSpeech(intent);
-      const isOpen = /^open(?:\s|[.!?,]|$)/i.test(opening);
-      const diagnostic = parseDesktopAssistantDiagnostic(intent);
-      const query = parseDesktopAssistantAppQuery(intent);
-      const command = parseDesktopAssistantCommand(opening);
-      const name = !command && parseDesktopAssistantAppName(opening);
-      if (diagnostic || command || name || isOpen) sendToOwner({ kind: 'discard-speech', id });
-      if (diagnostic) showDiagnosticPreview(id, diagnostic);
-      else if (query) void findInstalledApps(id, query);
-      else if (command) void openCommand(id, command);
-      else if (name) void openInstalledApp(id, name);
-      else if (isOpen) {
-        nextTurn('Say “open” followed by one app name.');
-      } else {
-        askOwner(id);
+      const request = desktopAssistantRequest(msg.text);
+      if (request.kind === 'settings' || request.kind === 'diagnostic' || request.kind === 'open-target') {
+        sendToOwner({ kind: 'discard-speech', id });
+      }
+      switch (request.kind) {
+        case 'settings': void runDiagnostic(id, request.settings); break;
+        case 'diagnostic': showActionPreview(id, { diagnostic: request.diagnostic }); break;
+        case 'app-query': void findInstalledApps(id, request.query); break;
+        case 'open-target': void openCommand(id, request.command); break;
+        case 'open-app': void openInstalledApp(id, request.name); break;
+        case 'ask': askOwner(id); break;
       }
     } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {
       update({ phase: 'thinking', id, activity: 'searching', message: lastResult });
     } else if (msg.phase === 'propose-action' && state.phase === 'thinking' && working === 'answering'
       && isDesktopAssistantDiagnostic(msg.action)) {
-      showDiagnosticPreview(id, msg.action);
+      showActionPreview(id, { diagnostic: msg.action });
+    } else if (msg.phase === 'propose-app' && currentThinkingTurn(id) && working === 'answering') {
+      const name = typeof msg.name === 'string' && parseDesktopAssistantAppName('open ' + msg.name);
+      if (name) void openInstalledApp(id, name, true);
+      else nextTurn('Which installed app should I open?');
     } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'
       && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
       update({ phase: 'thinking', id, activity: 'answering', message: msg.text });
@@ -478,7 +507,7 @@ export function createDesktopAssistant(deps: {
     ipcMain.on('desktop-assistant:control', (event, id: unknown, action: unknown, token: unknown) => {
       if (!isOwnFrame(event, overlay) || !state || id !== state.id) return;
       if (action === 'cancel' || action === 'stop') close();
-      else if (action === 'approve' || action === 'reject') void actOnDiagnosticPreview(state.id, token, action === 'approve');
+      else if (action === 'approve' || action === 'reject') actOnPreview(state.id, token, action === 'approve');
     });
     ipcMain.handle('desktop-assistant:copy-response', async (event, id: unknown) => {
       if (!isOwnFrame(event, overlay) || !state || id !== state.id || !overlay?.isVisible()

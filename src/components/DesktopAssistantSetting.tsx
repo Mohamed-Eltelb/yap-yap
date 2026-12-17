@@ -20,7 +20,7 @@ export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: Desk
           Desktop Assistant shortcut
         </label>
         <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-          Ask a question, follow up, open an app, or run a Windows command. Try “check memory” or “open sound settings.” Commands show a review before they run. Pause to send or press Esc to stop. Mic audio and questions use your configured providers.
+          Ask a question, open an app or Windows Settings, or run a command. Suggested launches and commands show a review. Pause to send or press Esc to stop. Voice requests use your configured speech and AI providers.
         </p>
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)] mt-0.5">{message}</p>}
       </div>

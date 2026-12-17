@@ -12,15 +12,17 @@ export type AssistantPanelState =
   | { phase: 'starting' | 'listening'; id: string; message?: string }
   | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering' | 'running'; targetLabel?: string; message?: string }
   | { phase: 'error' | 'ended'; id: string; message: string }
-  | { phase: 'preview'; id: string; token: string; title: string; command: string };
+  | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean };
 
 export type AssistantOwnerEvent =
   | { kind: 'start' | 'cancel'; id: string; session: string }
-  | { kind: 'ask' | 'discard-speech'; id: string };
+  | { kind: 'ask'; id: string; appNotFound?: true }
+  | { kind: 'discard-speech'; id: string };
 export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
   | { phase: 'answered' | 'answer-preview'; id: string; text: string }
   | { phase: 'propose-action'; id: string; action: DesktopAssistantDiagnostic }
+  | { phase: 'propose-app'; id: string; name: string }
   | { phase: 'level'; id: string; level: number }
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }

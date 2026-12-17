@@ -839,7 +839,7 @@ export async function processTranscriptWithLlm(
     onAnswerPreview?: (text: string) => void;
     signal?: AbortSignal;
     /** The desktop voice panel supplies a small window of in-session questions and answers. */
-    desktopAssistant?: { previous: readonly { question: string; answer: string }[]; answerWords: number };
+    desktopAssistant?: { previous: readonly { question: string; answer: string }[]; answerWords: number; appNotFound?: true };
     /** Ask anything: text the user selected before asking, which the request is about. */
     selection?: SelectedText;
     /** Ask anything: a rewrite of the selection may replace it, because it sits in a field the user can edit. */
@@ -1048,7 +1048,12 @@ export async function processTranscriptWithLlm(
       'You are Yap Yap in Ask Anything mode. The user spoke a question or instruction, transcribed from speech, so allow for transcription errors. ' +
       (options.desktopAssistant ? 'Be a practical desktop assistant and lead with the direct answer. ' : 'Provide a concise, clear, ready-to-paste answer with no preamble. ') +
       (options.desktopAssistant
-        ? `Use up to ${options.desktopAssistant.answerWords} words. Give actionable steps for how-to questions and ask one useful clarification only if needed. Do not echo the question. If the input is JSON, answer its question field and use previous only as conversation context. Never claim you ran a local action. For an explicit request to perform exactly one supported action on this PC, in any language, return only its exact marker below. For a question about how something works, a hypothetical, an unrelated request, or multiple actions, answer in plain text instead. For unsupported actions, say what you can help with and offer a practical next step. Never make up action markers, paths, or arguments. Do not use web search to choose a local action. Supported actions:\n${desktopAssistantActionInstructions}\n`
+        ? `Use up to ${options.desktopAssistant.answerWords} words. Give actionable steps for how-to questions and ask one useful clarification only if needed. Do not echo the question. If the input is JSON, answer its question field and use previous only as conversation context. Never claim you ran a local action or know which apps are installed. ` +
+          'For an explicit request to perform one supported local action, use the closest matching action by meaning, in any language, and return only its exact marker. When asked to open a named Windows app, return only [[YAP_OPEN_APP:exact app display name]]. Use the conventional display name (“Microsoft Edge” for “Edge”). Choose a Settings marker for a request to open a Windows settings page (“take me to where I pair headphones” means Bluetooth settings). Do not guess an app when the user has not identified one. ' +
+          (options.desktopAssistant.appNotFound
+            ? 'A literal installed-app lookup for the current request found no exact match. Consider a Windows Settings page or a different, corrected app display name. If neither fits, ask a useful clarification or answer the actual question. Do not repeat the failed lookup using the same name. '
+            : '') +
+          'Use plain text for how-to questions, hypotheticals, unrelated requests, or multiple actions. If the user wants a setting changed, explain how without claiming to change it. Offer a practical next step for unsupported actions. Never output executable paths, URLs, or arguments as an action. Do not use web search to choose a local action. Supported actions:\n' + desktopAssistantActionInstructions + '\n'
         : '') +
       'Answer in the same language the user spoke in, unless they ask for another language. ' +
       'Write plain text with no Markdown: no asterisks, pound signs, or backticks. Use simple line breaks, and "-" bullets only when a list is clearer.' +

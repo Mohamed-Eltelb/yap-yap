@@ -83,8 +83,13 @@ describe('desktop assistant diagnostics', () => {
       ok: true, message: 'Active plan',
     });
     expect(deps.runCommand).toHaveBeenCalledExactlyOnceWith('power-plan', signal);
+    await runDesktopAssistantDiagnostic('windows-settings', () => false, deps, signal);
+    expect(deps.openSettings).not.toHaveBeenCalled();
+    await expect(runDesktopAssistantDiagnostic('windows-settings', () => true, deps, signal)).resolves.toEqual({
+      ok: true, message: 'Asked Windows to open Windows Settings.',
+    });
     await runDesktopAssistantDiagnostic('display-settings', () => true, deps, signal);
-    expect(deps.openSettings).toHaveBeenCalledExactlyOnceWith('ms-settings:display');
+    expect(deps.openSettings.mock.calls).toEqual([['ms-settings:'], ['ms-settings:display']]);
   });
 
   it.each([null, '\\\\server\\docs\\', 'C:\\private\\', 'C:', '..\\'])('refuses a missing or non-root filesystem target %j', async (root) => {

@@ -172,11 +172,13 @@ it.each([
   { answer: '[[YAP_ACTION:memory]]', searchedWeb: true, expected: 'answered' },
   { answer: '[[YAP_ACTION:memory]]\n[[YAP_ACTION:uptime]]', expected: 'answered' },
   { answer: '[[YAP_ACTION:run-shell]]', expected: 'answered' },
+  { answer: '[[YAP_OPEN_APP:Google Chrome]]', expected: 'propose-app' },
+  { answer: '[[YAP_OPEN_APP:C:\\Windows\\cmd.exe]]', expected: 'answered' },
 ])('only sends an exact allowlisted model reply for local review: %j', async ({ expected, ...reply }) => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.transcribe.mockResolvedValueOnce('How much RAM is left on this laptop?');
   mocks.answer.mockImplementationOnce((_q, _mode, _provider, options) => {
-    for (const text of ['[', '[[YAP_ACTION:', reply.answer]) options.onAnswerPreview(text);
+    for (const text of ['[', '[[YAP_', reply.answer]) options.onAnswerPreview(text);
     return Promise.resolve(reply);
   });
   render(<TestOwner />);
@@ -184,9 +186,11 @@ it.each([
   const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
   frame(true); frame(true); frame(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
-  await act(async () => emit({ kind: 'ask', id: 'ram' }));
+  await act(async () => emit({ kind: 'ask', id: 'ram', appNotFound: true }));
+  expect(mocks.answer.mock.calls[0][3].desktopAssistant.appNotFound).toBe(true);
   expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'answer-preview' }));
   expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
     id: 'ram', phase: expected, ...(expected === 'propose-action' ? { action: 'memory' } : {}),
+    ...(expected === 'propose-app' ? { name: 'Google Chrome' } : {}),
   }));
 });
