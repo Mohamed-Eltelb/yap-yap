@@ -42,7 +42,7 @@ import {
   isAskAnswerHud,
   type HudHitRect,
 } from './hudBounds';
-import { HudRefresher } from './hudRefresh';
+import { gpuProcessSettled, HudRefresher } from './hudRefresh';
 import { pasteIntoWindowsField, prepareWindowsPaste } from './windowsPaste';
 import { copyPlanFor, copySelection, isExcel, type CopiedSelection } from './selectionCopy';
 import { webUrl } from './webUrl';
@@ -393,8 +393,12 @@ function hudIsIdle(): boolean {
 
 const hudRefresher = new HudRefresher({
   isIdle: hudIsIdle,
-  refresh(reason) {
+  gpuSettled: () => gpuProcessSettled(app.getAppMetrics(), Date.now()),
+  onWaitForGpu: reason => hudLog().info(`HUD: replacement (${reason}) waiting for the GPU process to settle`),
+  refresh(reason, forced) {
     if (hudReplacement) return;
+    // Written before the window is created, so a hang inside it shows in the log.
+    hudLog().info(`HUD: creating replacement window (${reason}${forced ? ', GPU never settled' : ''})`);
     hudReplacement = newHudWindow();
     hudLog().info(`HUD window ${hudReplacement.id} loading to replace ${hudWindow?.id} (${reason})`);
   },
