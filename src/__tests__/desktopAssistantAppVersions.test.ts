@@ -39,6 +39,21 @@ it.each(['What version is this?', 'Check the version', 'What version of Windows 
   expect(parseDesktopAssistantAppQuery(said)?.kind).not.toBe('version');
 });
 
+it.each([
+  ['Is my Firefox up to date?', 'firefox'],
+  ['Is Discord on the latest version?', 'discord'],
+  ['Check if Typeless is up to date', 'typeless'],
+  ['Do I have the latest version of Wispr Flow?', 'wispr flow'],
+  ['Does Discord need an update?', 'discord'],
+  ['Is there an update for the Firefox browser?', 'firefox'],
+])('reads "%s" as an update question', (said, name) => {
+  expect(parseDesktopAssistantAppQuery(said)).toEqual({ kind: 'update', name });
+});
+
+it.each(['Is it up to date?', 'Is Windows up to date?', 'Is my PC up to date?'])('does not read "%s" as an app update question', said => {
+  expect(parseDesktopAssistantAppQuery(said)?.kind).not.toBe('update');
+});
+
 it.skipIf(process.platform !== 'win32')('reads installed programs from this PC', async () => {
   const found = await readInstalledPrograms(AbortSignal.timeout(25_000));
   expect(found.length).toBeGreaterThan(0);

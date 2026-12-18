@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   crop: vi.fn(),
   run: vi.fn(),
   registered: vi.fn(async () => [] as unknown[]),
+  programs: vi.fn(async () => [{ name: 'Mozilla Firefox (x64 en-US)', version: '162.0.1' }, { name: 'Discord', version: '1.0.9274' }]),
   classic: { prepareOpen: vi.fn(), eligibleLabels: vi.fn() },
 }));
 const screenBounds = { x: 0, y: 0, width: 1440, height: 900 };
@@ -85,6 +86,9 @@ vi.mock('../../electron/desktopAssistantWindowsInventory', async importOriginal 
 }));
 vi.mock('../../electron/desktopAssistantAppCatalog', async importOriginal => ({
   ...await importOriginal<typeof import('../../electron/desktopAssistantAppCatalog')>(), createDesktopAssistantAppCatalog: () => mocks.classic,
+}));
+vi.mock('../../electron/desktopAssistantAppVersions', async importOriginal => ({
+  ...await importOriginal<typeof import('../../electron/desktopAssistantAppVersions')>(), readInstalledPrograms: mocks.programs,
 }));
 vi.mock('../../electron/desktopAssistantScreenCrop', () => ({ captureScreenArea: mocks.crop }));
 vi.mock('../../electron/win32', () => ({ foregroundWindow: mocks.foreground }));
@@ -661,6 +665,25 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app
     const { panel, asks } = say(said);
     await vi.advanceTimersByTimeAsync(0);
     expect(reply(panel).at(-1)).toBe(answer);
+    expect(asks()).toEqual([]);
+  });
+
+  it('answers "is it up to date" from the installed version Windows reports, leaving only the latest release to the model', async () => {
+    const { owner, panel, id, asks } = say('Is my Firefox up to date?');
+    await vi.advanceTimersByTimeAsync(0);
+    const explain = owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string }).filter(event => event?.kind === 'explain-command');
+    expect(explain).toEqual([{ kind: 'explain-command', id, session: expect.any(String), request: 'Is my Firefox up to date?', more: false,
+      fallback: 'Mozilla Firefox 162.0.1 is installed. I couldn’t check the latest release.',
+      steps: [{ command: 'Yap Yap read Windows’ list of installed programs', output: 'Mozilla Firefox (x64 en-US): 162.0.1' }] }]);
+    expect(asks()).toEqual([]);
+    send('desktop-assistant:owner-update', owner, { phase: 'answered', id, text: 'Yes, Firefox 162.0.1 is the latest release.' });
+    expect(reply(panel).at(-1)).toBe('Yes, Firefox 162.0.1 is the latest release.');
+  });
+
+  it('says so when the app to check for updates is not installed', async () => {
+    const { panel, asks } = say('Is Tavlis up to date?');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reply(panel).at(-1)).toBe('I couldn’t find “tavlis” in Windows’ list of installed programs, so I can’t tell its version.');
     expect(asks()).toEqual([]);
   });
 });

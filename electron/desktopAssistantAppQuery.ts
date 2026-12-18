@@ -2,7 +2,9 @@ export type DesktopAssistantAppQuery =
   | { kind: 'list' | 'more' }
   | { kind: 'find'; name: string; explicit: boolean }
   | { kind: 'installed'; name: string }
-  | { kind: 'version'; name: string };
+  | { kind: 'version'; name: string }
+  /** "Is my Firefox up to date?": the installed version comes from Windows, the latest from a web search. */
+  | { kind: 'update'; name: string };
 
 /** Only local app inventory requests, not shell commands or web searches. */
 export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssistantAppQuery | null {
@@ -20,6 +22,17 @@ export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssist
   ].map(pattern => pattern.exec(request)?.[1]).find(Boolean);
   if (versionOf && /^[\p{L}\p{N}][\p{L}\p{N} '+&.()_-]{0,60}$/u.test(versionOf) && versionOf.split(' ').length <= 5
     && !/^(?:the|a|my|it|this|that|windows|this app|my pc|my computer)$/.test(versionOf)) return { kind: 'version', name: versionOf };
+  // "Is my Firefox up to date?": the model is never trusted to know or guess the installed version.
+  const x = '(?:my |the )?(.+?)(?: app| application| program| browser)?';
+  const updateOf = [
+    new RegExp(`^(?:(?:can you )?(?:please )?check (?:if|whether) )?(?:is|are) ${x} (?:up to date|up-to-date|updated|current|(?:on )?the (?:latest|newest)(?: version)?)${pc}$`),
+    new RegExp(`^(?:(?:can you )?(?:please )?check (?:if|whether) )${x} (?:is|are) (?:up to date|up-to-date|updated|current|(?:on )?the (?:latest|newest)(?: version)?)${pc}$`),
+    new RegExp(`^(?:do i have|am i (?:on|running|using)) the (?:latest|newest)(?: version)?(?: of)? ${x}${pc}$`),
+    new RegExp(`^(?:does|do) ${x} need (?:an |to )?updat(?:e|ing)${pc}$`),
+    new RegExp(`^is there (?:an update|a newer version|a new version) (?:for|of) ${x}${pc}$`),
+  ].map(pattern => pattern.exec(request)?.[1]).find(Boolean);
+  if (updateOf && /^[\p{L}\p{N}][\p{L}\p{N} '+&.()_-]{0,60}$/u.test(updateOf) && updateOf.split(' ').length <= 5
+    && !/^(?:it|this|that|everything|windows|pc|computer|laptop|system|drivers?|my pc|my computer|this app)$/.test(updateOf)) return { kind: 'update', name: updateOf };
   // "Is Typeless installed?", "Do I have Wispr Flow?": answered from the local app list, not a command.
   const asked = /^(?:(?:can you )?(?:please )?check (?:if|whether) (?:the )?(.+?) (?:app |application |program )?(?:is|are) |(?:is|are) (?:the )?(.+?) (?:app |application |program )?)(?:installed|on (?:my|this) (?:pc|computer|laptop))(?: on (?:my|this) (?:pc|computer|laptop))?$/.exec(request)?.slice(1, 3).find(Boolean)
     ?? /^(?:do i have|have i got|did i install)(?: the)? (.+?)(?: app| application| program)?(?: installed)?(?: on (?:my|this) (?:pc|computer|laptop))?$/.exec(request)?.[1];

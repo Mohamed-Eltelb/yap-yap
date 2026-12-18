@@ -607,6 +607,7 @@ export function createDesktopAssistant(deps: {
     }
     if (request.kind === 'installed') { await answerInstalled(id, request.name); return; }
     if (request.kind === 'version') { await answerVersion(id, request.name); return; }
+    if (request.kind === 'update') { await answerUpdate(id, request.name); return; }
     const query = request.kind === 'find' ? request.name : '';
     try {
       const [classic, registered] = await Promise.all([
@@ -664,6 +665,31 @@ export function createDesktopAssistant(deps: {
       else if (found.length > 1) {
         nextTurn(`Installed: ${found.slice(0, 4).map(program => `${program.name.includes(program.version) ? program.name : `${program.name} ${program.version}`}`).join('; ')}.`);
       } else nextTurn(`I couldn’t find “${name}” in Windows’ list of installed programs, so I can’t tell its version.`);
+    } catch {
+      if (current()) nextTurn('Couldn’t read the list of installed programs.');
+    }
+  }
+
+  /**
+   * "Is my Firefox up to date?": Yap Yap reads the installed version itself, then the model only looks up
+   * the latest release and compares. Left to itself, a model guessed or made up the installed version.
+   */
+  async function answerUpdate(id: string, name: string) {
+    const current = () => currentThinkingTurn(id);
+    try {
+      const programs = await readInstalledPrograms(AbortSignal.timeout(22_000));
+      if (!current()) return;
+      sendToOwner({ kind: 'discard-speech', id });
+      const found = matchInstalledPrograms(programs, name).slice(0, 4);
+      if (!found.length) { nextTurn(`I couldn’t find “${name}” in Windows’ list of installed programs, so I can’t tell its version.`); return; }
+      const installed = found.map(program => `${plainProgramName(program)} ${program.version}`);
+      const fallback = `${installed.join('; ')} ${found.length > 1 ? 'are' : 'is'} installed. I couldn’t check the latest release.`;
+      if (!turnRequest || !session) { nextTurn(fallback); return; }
+      working = 'answering';
+      update({ id, phase: 'thinking', activity: 'answering' });
+      timeWork();
+      sendToOwner({ kind: 'explain-command', id, session, request: turnRequest, fallback, more: false,
+        steps: [{ command: 'Yap Yap read Windows’ list of installed programs', output: found.map(program => `${program.name}: ${program.version}`).join('\n') }] });
     } catch {
       if (current()) nextTurn('Couldn’t read the list of installed programs.');
     }
