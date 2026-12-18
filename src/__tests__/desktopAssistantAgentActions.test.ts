@@ -632,4 +632,51 @@ describe('review fixes', () => {
     const o = obs([el({ id: 'e1', kind: 'Button', name: 'Café Résumé' })], win('Discord'));
     expect(describeAgentAction({ action: 'click', element: 'e1' }, o)).toBe('Clicking Café Résumé in Discord');
   });
+
+  it('treats every Latin letter outside a-z as a disguise, after folding (round 3)', () => {
+    const named = ['Deƚete', 'Seƞd', 'Ƥay', 'Ɩog in', 'UninstaƖl', 'Seŋd', 'Ƨend', 'Ðelete', 'ðelete', 'Þay'];
+    for (const name of named) {
+      expect(risk(click('e1', { risky: false }), button(name)), JSON.stringify(name)).toBe('risky');
+      expect(risk(keys('enter', { risky: false }), focusedButton(name)), `enter ${JSON.stringify(name)}`).toBe('risky');
+      expect(risk(keys('space', { risky: false }), focusedButton(name)), `space ${JSON.stringify(name)}`).toBe('risky');
+    }
+    for (const name of ['Straße', 'Œuvre', 'Ærø', 'Məlumat', 'Það', 'Þjónusta', 'Kŋa', 'Café', 'Résumé', 'Über uns', 'Đà Nẵng', 'Łódź', 'Smørrebrød', 'Ħal Far']) {
+      expect(risk(click('e1', { risky: false }), button(name, 'chrome')), name).toBe('safe');
+    }
+    // Secret fields: the same rule, on editable fields.
+    for (const n of ['Pasƨword', 'Ƥassword']) {
+      expect(isSecretAgentField(n), n).toBe(true);
+      expect(risk(type('x', 'e1'), obs([el({ id: 'e1', name: n, editable: true })], win('chrome'))), n).toBe('blocked');
+    }
+    expect(isSecretAgentField('Məlumat')).toBe(false);
+    expect(isSecretAgentField('Þjónusta')).toBe(false);
+  });
+
+  it('never lets a Latin code point stand in for a letter of "Delete" unless the result is another plain word (round 3)', () => {
+    const stroke: Record<string, string> = { đ: 'd', ł: 'l', ø: 'o', ħ: 'h', ŧ: 't', ı: 'i', ƀ: 'b', ƶ: 'z', ǥ: 'g', ð: 'd', þ: 'p', ŋ: 'n' };
+    const fold = (ch: string) =>
+      ch.normalize('NFKC').normalize('NFD').replace(/[\p{M}\u0640]/gu, '').replace(/[đłøħŧıƀƶǥðþŋ]/gi, (c) => stroke[c.toLowerCase()] ?? c);
+    const word = 'Delete';
+    const failures: string[] = [];
+    for (let cp = 0xa0; cp < 0x1f000; cp++) {
+      const ch = String.fromCodePoint(cp);
+      if (!/\p{Script=Latin}/u.test(ch)) continue;
+      const folded = fold(ch);
+      // What is left once folded, without marks or punctuation (Ŀ folds to "L·", Ǣ to "Æ").
+      const letters = folded.replace(/[^\p{L}]/gu, '');
+      const oddLetter = /(?=\p{L})(?![a-zA-ZßæœəÆŒƏ])\p{Script=Latin}/u.test(folded);
+      // Something other than plain letters stays visible (a dot, an apostrophe, a numeral sign): not a disguise.
+      const visiblyDifferent = !oddLetter && /[^a-zA-ZßæœəÆŒƏ]/.test(folded);
+      const plainWord = !oddLetter && /^[a-zA-ZßæœəÆŒƏ]+$/.test(letters);
+      const allowedLetter = /^[ßæœəÆŒƏ]$/.test(ch);
+      for (let i = 0; i < word.length; i++) {
+        // A plain different word is allowed to be safe; anything that still reads as the original letter is not.
+        if (allowedLetter || visiblyDifferent || (plainWord && letters.toLowerCase() !== word[i].toLowerCase())) continue;
+        const name = word.slice(0, i) + ch + word.slice(i + 1);
+        const verdict = risk(click('e1', { risky: false }), button(name, 'chrome'));
+        if (verdict === 'safe') failures.push(`U+${cp.toString(16)} at ${i}`);
+      }
+    }
+    expect(failures.slice(0, 20)).toEqual([]);
+  });
 });

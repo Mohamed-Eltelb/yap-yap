@@ -81,6 +81,7 @@ const CONTROLS = /\p{Cc}/gu;
 const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const STROKE_LETTERS: Record<string, string> = {
   đ: 'd', Đ: 'D', ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', ħ: 'h', Ħ: 'H', ŧ: 't', Ŧ: 'T', ı: 'i', ƀ: 'b', ƶ: 'z', Ƶ: 'Z', ǥ: 'g', Ǥ: 'G',
+  ð: 'd', Ð: 'D', þ: 'p', Þ: 'P', ŋ: 'n', Ŋ: 'N',
 };
 /**
  * The plain letters of a text, for judging only (labels keep the original): width and compatibility forms folded,
@@ -94,23 +95,24 @@ function judgedText(text: unknown): string {
     .replace(INVISIBLE, '')
     .normalize('NFD')
     .replace(/[\p{M}\u0640]/gu, '')
-    .replace(/[đĐłŁøØħĦŧŦıƀƶƵǥǤ]/g, (c) => STROKE_LETTERS[c])
+    .replace(/[đĐłŁøØħĦŧŦıƀƶƵǥǤðÐþÞŋŊ]/g, (c) => STROKE_LETTERS[c])
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 const OTHER_SCRIPT_LETTER = /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u;
 const LOOKALIKE_LETTER = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}]/u;
-// IPA and phonetic letters and small capitals (ɛ, ɱ, ᴛ, ᴅ) are Latin by script but only ever look like something else.
-const PHONETIC_LETTER = /[\u0250-\u02af\u1d00-\u1dbf\ua730\ua731\ua7af\ua7fa]/u;
+// After folding, a Latin letter that is not a-z can only be there to pass for one (barred, hooked, tailed, IPA,
+// phonetic, small capitals, and whatever Unicode adds next). ß, æ, œ and ə are real letters of real languages.
+const ODD_LATIN_LETTER = /(?=\p{L})(?![a-zA-ZßæœəÆŒƏ])\p{Script=Latin}/u;
 // Units that legitimately mix scripts: µm, kΩ, Δt.
 const UNIT_WORD = /^(?:[kmgtpn]?[Ωω]|[µμ][a-z]{1,2}|Δ[a-z]{1,2}|[a-z]{1,2}Δ)$/i;
 /**
- * A disguise: IPA or phonetic letters, or one word mixing Latin with another script. For a secret field only look-alike
+ * A disguise: a Latin letter outside a-z, or one word mixing Latin with another script. For a secret field only look-alike
  * scripts count (Latin next to Han or Arabic is just a name); for risky words any other script does.
  */
 function isDisguised(plain: string, lookalikesOnly: boolean): boolean {
-  if (PHONETIC_LETTER.test(plain)) return true;
+  if (ODD_LATIN_LETTER.test(plain)) return true;
   return plain.split(/[^\p{L}\p{M}]+/u).some(
     (w) => !UNIT_WORD.test(w) && /\p{Script=Latin}/u.test(w) && (lookalikesOnly ? LOOKALIKE_LETTER : OTHER_SCRIPT_LETTER).test(w),
   );
