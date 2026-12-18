@@ -339,7 +339,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         let searchedWeb = false;
         if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply(event.fallback);
         else void explainDesktopAssistantCommand(provider, event.request, event.steps, budget.words, AbortSignal.timeout(45_000),
-          event.more === true && latest.current.commands === true, () => { searchedWeb = true; bridge.ownerUpdate({ id: event.id, phase: 'searching' }); })
+          event.more === true && latest.current.commands === true, () => { searchedWeb = true; bridge.ownerUpdate({ id: event.id, phase: 'searching' }); }, previous)
           .then(text => {
             // The output was not enough: the model asks for one more command, shown for approval like the first.
             // A web page can steer the reply, so a command written after a web search always waits for the user, whatever the setting.

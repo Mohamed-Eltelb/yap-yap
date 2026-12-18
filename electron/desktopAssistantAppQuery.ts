@@ -24,13 +24,15 @@ export function parseDesktopAssistantAppQuery(transcript: string): DesktopAssist
     && !/^(?:the|a|my|it|this|that|windows|this app|my pc|my computer)$/.test(versionOf)) return { kind: 'version', name: versionOf };
   // "Is my Firefox up to date?": the model is never trusted to know or guess the installed version.
   const x = '(?:my |the )?(.+?)(?: app| application| program| browser)?';
+  // Spoken requests come wrapped in politeness ("Can you please check that … or not?").
+  const plain = request.replace(/^(?:(?:can|could|would) you |please |just )+/, '').replace(/(?: for me)?(?: or not)?(?: for me)?$/, '');
   const updateOf = [
-    new RegExp(`^(?:(?:can you )?(?:please )?check (?:if|whether) )?(?:is|are) ${x} (?:up to date|up-to-date|updated|current|(?:on )?the (?:latest|newest)(?: version)?)${pc}$`),
-    new RegExp(`^(?:(?:can you )?(?:please )?check (?:if|whether) )${x} (?:is|are) (?:up to date|up-to-date|updated|current|(?:on )?the (?:latest|newest)(?: version)?)${pc}$`),
+    new RegExp(`^(?:check (?:if|whether|that) )?(?:is|are) ${x} (?:up to date|up-to-date|updated|current|(?:on )?the (?:latest|newest)(?: version)?)${pc}$`),
+    new RegExp(`^(?:check|see|find out) (?:if|whether|that) ${x} (?:is|are) (?:up to date|up-to-date|updated|current|(?:on )?the (?:latest|newest)(?: version)?)${pc}$`),
     new RegExp(`^(?:do i have|am i (?:on|running|using)) the (?:latest|newest)(?: version)?(?: of)? ${x}${pc}$`),
     new RegExp(`^(?:does|do) ${x} need (?:an |to )?updat(?:e|ing)${pc}$`),
     new RegExp(`^is there (?:an update|a newer version|a new version) (?:for|of) ${x}${pc}$`),
-  ].map(pattern => pattern.exec(request)?.[1]).find(Boolean);
+  ].map(pattern => pattern.exec(plain)?.[1]).find(Boolean);
   if (updateOf && /^[\p{L}\p{N}][\p{L}\p{N} '+&.()_-]{0,60}$/u.test(updateOf) && updateOf.split(' ').length <= 5
     && !/^(?:it|this|that|everything|windows|pc|computer|laptop|system|drivers?|my pc|my computer|this app)$/.test(updateOf)) return { kind: 'update', name: updateOf };
   // "Is Typeless installed?", "Do I have Wispr Flow?": answered from the local app list, not a command.

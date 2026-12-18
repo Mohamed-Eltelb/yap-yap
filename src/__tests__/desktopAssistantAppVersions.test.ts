@@ -46,6 +46,8 @@ it.each([
   ['Do I have the latest version of Wispr Flow?', 'wispr flow'],
   ['Does Discord need an update?', 'discord'],
   ['Is there an update for the Firefox browser?', 'firefox'],
+  ['Can you please check that my Firefox is up to date or not?', 'firefox'],
+  ['Could you check whether Discord is on the latest version for me?', 'discord'],
 ])('reads "%s" as an update question', (said, name) => {
   expect(parseDesktopAssistantAppQuery(said)).toEqual({ kind: 'update', name });
 });
