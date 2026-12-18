@@ -294,7 +294,7 @@ it('answers the question from an approved command\u2019s output, and falls back 
   await act(async () => emit({ kind: 'remember', session: 's', question: 'Is my Firefox up to date?', answer: 'Firefox is installed.' }));
   const event = { kind: 'explain-command' as const, id: 'c', session: 's', request: 'Is Firefox installed?', steps: [{ command: 'Get-ItemProperty …', output: 'DisplayName : Mozilla Firefox' }], fallback: 'DisplayName : Mozilla Firefox', more: false };
   await act(async () => emit(event));
-  expect(mocks.explain).toHaveBeenCalledWith(expect.anything(), 'Is Firefox installed?', [{ command: 'Get-ItemProperty …', output: 'DisplayName : Mozilla Firefox' }], expect.any(Number), expect.any(AbortSignal), false, expect.any(Function),
+  expect(mocks.explain).toHaveBeenCalledWith(expect.anything(), 'Is Firefox installed?', [{ command: 'Get-ItemProperty …', output: 'DisplayName : Mozilla Firefox' }], expect.any(AbortSignal), false, expect.any(Function),
     [{ question: 'Is my Firefox up to date?', answer: 'Firefox is installed.' }]);
   expect(report).toHaveBeenLastCalledWith({ id: 'c', phase: 'answered', text: 'Yes, Firefox 162.0.1 is installed.' });
   await act(async () => emit(event));
@@ -308,7 +308,7 @@ it('turns a follow-up command from the model into a new approval, only when more
   await act(async () => emit({ kind: 'start', id: 'm', session: 's' }));
   const event = { kind: 'explain-command' as const, id: 'm', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true };
   await act(async () => emit(event));
-  expect(mocks.explain).toHaveBeenLastCalledWith(expect.anything(), 'Where is Typeless installed?', [{ command: 'Get-Item x', output: 'not found' }], expect.any(Number), expect.any(AbortSignal), true, expect.any(Function), []);
+  expect(mocks.explain).toHaveBeenLastCalledWith(expect.anything(), 'Where is Typeless installed?', [{ command: 'Get-Item x', output: 'not found' }], expect.any(AbortSignal), true, expect.any(Function), []);
   expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'ask' });
   await act(async () => emit({ ...event, more: false }));
   expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'answered', text: 'Not there; checking the per-user apps.' });
@@ -317,7 +317,7 @@ it('turns a follow-up command from the model into a new approval, only when more
 it.each(['safe', 'full'] as const)('always asks before a follow-up command written after a web search, even in %s mode', async approval => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.explain.mockImplementation(async (...args: unknown[]) => {
-    (args[6] as () => void)();
+    (args[5] as () => void)();
     return { text: 'The docs say to check this.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]', searchedWeb: true };
   });
   render(<TestOwner commandApproval={approval} />);

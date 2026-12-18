@@ -1,14 +1,11 @@
 import type { DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 
-const asksForDetail = /\b(?:in detail|more detail|more background|go deeper|elaborate|step[- ]by[- ]step|walk me through|long(?:er)? answer|comprehensive|thorough(?:ly)?|in depth)\b|(?:بالتفصيل|تفاصيل أكتر|تفاصيل أكثر|خطوة بخطوة|شرح مفصل)/iu;
-
 /**
- * Room for an answer to a question. Confirmations of actions (opening an app, a highlight) are Yap Yap's
- * own one-liners and never use this; a question gets a full answer, and the panel scrolls.
+ * A safety net, not a length rule: the prompt tells the model how long to answer. This only stops a reply
+ * that ignores it from flooding the panel. Yap Yap's own replies to actions are one line and never near it.
  */
-export function desktopAssistantAnswerBudget(transcript: string): { words: number; characters: number } {
-  return asksForDetail.test(transcript) ? { words: 300, characters: 2_400 } : { words: 150, characters: 1_200 };
-}
+// Above the prompt's 300 words, since models overshoot a little; text past it is cut with an ellipsis.
+export const DESKTOP_ASSISTANT_ANSWER_LIMIT = { words: 400, characters: 3_200 } as const;
 
 /** Do not show a model simply echoing the original speech before its answer. */
 export function withoutDesktopAssistantEcho(text: string, speech: string, final: boolean): string {
@@ -42,14 +39,11 @@ export function withoutDesktopAssistantMarkdown(text: string): string {
     .replace(/^([ \t]*)[*+][ \t]+/gm, '$1- ');
 }
 
-/** Bound text shown in the tiny HUD, including provider output that ignores its instructions. */
-export function boundDesktopAssistantAnswer(text: string, budget: ReturnType<typeof desktopAssistantAnswerBudget>, final: boolean): string {
+/** Bound text shown in the panel, including provider output that ignores its instructions. */
+export function boundDesktopAssistantAnswer(text: string, final: boolean): string {
+  const budget = DESKTOP_ASSISTANT_ANSWER_LIMIT;
   const clean = (final ? text : withoutDesktopAssistantMarkdown(text)).trim();
   if (!clean) return '';
-  // A list cut partway reads as broken, so a list gets the detailed answer's room.
-  if ((clean.match(/^[ \t]*(?:[-*+•]|\d{1,2}[.)])[ \t]+\S/gmu) ?? []).length >= 2) {
-    budget = { words: Math.max(budget.words, 300), characters: Math.max(budget.characters, 2_400) };
-  }
   const words = clean.match(/\S+/gu) ?? [];
   if (words.length <= budget.words && clean.length <= budget.characters) return clean;
   let withinChars = clean.slice(0, budget.characters - (final ? 1 : 0));

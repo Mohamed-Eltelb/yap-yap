@@ -40,8 +40,8 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
 type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { shell: string } | { ownedButton: DesktopAssistantOwnedButton } | { control: DesktopAssistantClickTarget };
 
-/** Longest answer text the panel accepts: a detailed answer (2,400 characters) with room to spare. */
-const DESKTOP_ASSISTANT_ANSWER_MAX = 2_500;
+/** Longest answer text the panel accepts: the owner's answer limit (3,200 characters) with room to spare. */
+const DESKTOP_ASSISTANT_ANSWER_MAX = 3_500;
 /** Main-process cap on started commands for one spoken question. */
 const DESKTOP_ASSISTANT_COMMAND_STEPS = 4;
 type CommandTurn = {

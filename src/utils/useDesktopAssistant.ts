@@ -8,7 +8,7 @@ import { startAudioRecording, type RecorderSession, type RecorderTaps } from './
 import { startLiveTranscription, type LiveTranscription } from '../services/live';
 import { transcribeRecording } from '../services/live/transcribe';
 import { MicrophoneBusyError } from './microphoneLease';
-import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
+import { boundDesktopAssistantAnswer, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
 
 export const ASSISTANT_QUIET_LEAD_IN_MS = 15_000;
 export const ASSISTANT_END_OF_SPEECH_MS = 950;
@@ -216,17 +216,16 @@ export function useDesktopAssistant(options: AssistantOptions) {
         return;
       }
       try {
-        const budget = desktopAssistantAnswerBudget(transcript);
         let lastPreview = '';
         const result = await processTranscriptWithLlm(transcript, 'ask', provider, {
           targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
-          desktopAssistant: { previous, answerWords: budget.words, appNotFound, commands: latest.current.commands },
+          desktopAssistant: { previous, appNotFound, commands: latest.current.commands },
           signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted) return;
             // Never stream a marker the reply ends with ("Let me check. [[YAP_RUN:…").
             const content = desktopAssistantOffer(text)?.text ?? (isDesktopAssistantActionOutput(text) ? '' : text.split('[[YAP_')[0].trimEnd());
-            const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(content, transcript, false), budget, false);
+            const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(content, transcript, false), false);
             if (!preview || preview === lastPreview) return;
             lastPreview = preview;
             bridge?.ownerUpdate({ id: current.id, phase: 'answer-preview', text: preview });
@@ -275,7 +274,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
           showFallback('Couldn’t identify a supported command. Try “check memory” or “open sound settings”.');
           return;
         }
-        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(offer?.text ?? output, transcript, true), budget, true);
+        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(offer?.text ?? output, transcript, true), true);
         if (text) show(text, offer?.action ?? fallback?.action);
         else showFallback('The AI did not return an answer. Try again.');
       } catch {
@@ -298,7 +297,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]);
         const answer = await askDesktopAssistantImage(event.question, event.pngDataUrl, consent.target, signal);
         // Image replies are inert text. Do not parse or forward anything as a desktop action.
-        const text = boundDesktopAssistantAnswer(answer.replace(/\[\[YAP_[^\r\n]*?\]\]/gi, ''), desktopAssistantAnswerBudget(event.question), true);
+        const text = boundDesktopAssistantAnswer(answer.replace(/\[\[YAP_[^\r\n]*?\]\]/gi, ''), true);
         show(text || 'The model did not return an answer about the screenshot.');
       } catch (error) {
         show(error instanceof ImageModelError ? error.message : 'Could not answer about the screenshot. Check the image model in Providers and try again.');
@@ -334,17 +333,16 @@ export function useDesktopAssistant(options: AssistantOptions) {
         void answerRegion(event);
       } else if (event.kind === 'explain-command' && event.session === session) {
         const provider = latest.current.answerProvider;
-        const budget = desktopAssistantAnswerBudget(event.request);
         const reply = (text: string) => bridge.ownerUpdate({ id: event.id, phase: 'answered', text });
         if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply(event.fallback);
-        else void explainDesktopAssistantCommand(provider, event.request, event.steps, budget.words, AbortSignal.timeout(45_000),
+        else void explainDesktopAssistantCommand(provider, event.request, event.steps, AbortSignal.timeout(45_000),
           event.more === true && latest.current.commands === true, () => bridge.ownerUpdate({ id: event.id, phase: 'searching' }), previous)
           .then(({ text, searchedWeb }) => {
             // The output was not enough: the model asks for one more command, shown for approval like the first.
             // A web page can steer the reply, so a command written after a web search always waits for the user, whatever the setting.
             const next = event.more && latest.current.commands ? desktopAssistantRunProposal(text) : undefined;
             if (next) { bridge.ownerUpdate({ id: event.id, phase: 'propose-command', command: next, approval: searchedWeb ? 'ask' : latest.current.commandApproval ?? 'ask' }); return; }
-            reply(boundDesktopAssistantAnswer(text.replace(/\[\[YAP_[\s\S]*?\]\]/g, '').trim(), budget, true) || event.fallback);
+            reply(boundDesktopAssistantAnswer(text.replace(/\[\[YAP_[\s\S]*?\]\]/g, '').trim(), true) || event.fallback);
           }, () => reply(event.fallback));
       } else if (event.kind === 'pick-control' && event.session === session) {
         const provider = latest.current.answerProvider;
