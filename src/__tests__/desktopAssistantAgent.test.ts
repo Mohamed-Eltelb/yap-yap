@@ -282,6 +282,13 @@ describe('runDesktopAssistantAgent', () => {
       expect(log).toEqual(['reset', 'ask', 'reset', 'moved?']);
     });
 
+    it('stops when the mouse moves while the progress line is shown', async () => {
+      let moved = false;
+      const t = setup([SAFE], { driver: { userMovedMouse: vi.fn(() => moved) }, hooks: { progress: vi.fn(() => void (moved = true)) } });
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'stopped', message: STOPPED });
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
     it('checks the stop signal and the mouse right before acting, after the last thing that could change them', async () => {
       // The progress line is the last hook before act: a stop arriving there must still win.
       let control: AbortController | undefined;
@@ -289,6 +296,73 @@ describe('runDesktopAssistantAgent', () => {
       control = t.control;
       await expect(t.run()).resolves.toMatchObject({ outcome: 'stopped', message: STOPPED });
       expect(t.driver.act).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the clock', () => {
+    // now() jumps past the 3 minutes while the model is deciding, before the timer has had a chance to fire.
+    const jumping = (script: (jump: () => void) => Decide[], o: Setup = {}) => {
+      let offset = 0;
+      const jump = () => void (offset = 200_000);
+      return setup(script(jump), { ...o, hooks: { now: () => Date.now() + offset, ...o.hooks } });
+    };
+    const late = (jump: () => void, reply: string): Decide => async () => (jump(), reply);
+
+    it('does not act on a safe step once the time is used up', async () => {
+      const t = jumping((jump) => [late(jump, SAFE)]);
+      const result = await t.run();
+      expect(result).toMatchObject({ outcome: 'failed', message: expect.stringMatching(/too long/i) });
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('does not open a card once the time is used up, so nothing is acted on after a yes either', async () => {
+      const t = jumping((jump) => [late(jump, RISKY)]);
+      expect((await t.run()).outcome).toBe('failed');
+      expect(t.hooks.approve).not.toHaveBeenCalled();
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('does not open a question once the time is used up', async () => {
+      const t = jumping((jump) => [late(jump, '{"action":"ask_user","question":"Which?"}')]);
+      expect((await t.run()).outcome).toBe('failed');
+      expect(t.hooks.ask).not.toHaveBeenCalled();
+    });
+
+    it('never reads a clock that runs backwards as extra time', async () => {
+      let now = 1_000_000;
+      const t = setup([SAFE, done('ok')], { hooks: { now: () => (now -= 50_000) } });
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+    });
+
+    it('lets a deadline win over a mouse move at the same moment', async () => {
+      const t = jumping((jump) => [late(jump, SAFE)], { driver: { userMovedMouse: vi.fn(() => true) } });
+      const result = await t.run();
+      expect(result.outcome).toBe('failed');
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('lets a stop win over a mouse move, without even asking the mouse', async () => {
+      let control: AbortController | undefined;
+      const t = setup([SAFE], { driver: { userMovedMouse: vi.fn(() => true) }, hooks: { progress: vi.fn(() => control?.abort()) } });
+      control = t.control;
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'stopped' });
+      expect(t.driver.userMovedMouse).not.toHaveBeenCalled();
+    });
+
+    it('keeps the first reason to end: a stop before the clock ran out is not turned into a timeout', async () => {
+      let control: AbortController | undefined;
+      let offset = 0;
+      const t = setup([SAFE], {
+        hooks: {
+          now: () => Date.now() + offset,
+          progress: vi.fn(() => {
+            control?.abort();
+            offset = 200_000;
+          }),
+        },
+      });
+      control = t.control;
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'stopped', message: STOPPED });
     });
   });
 
@@ -330,6 +404,19 @@ describe('runDesktopAssistantAgent', () => {
       const result = await t.run();
       expect(result.outcome).toBe('failed');
       expect(act).toHaveBeenCalledTimes(6); // two, a success, then three in a row
+    });
+
+    it('does not let a stale result reset the failure streak', async () => {
+      const failed: AgentActResult = { ok: false, kind: 'failed', reason: 'x' };
+      const act = vi
+        .fn<AgentDriver['act']>()
+        .mockResolvedValueOnce(failed)
+        .mockResolvedValueOnce(failed)
+        .mockResolvedValueOnce({ ok: false, kind: 'stale', reason: 's' })
+        .mockResolvedValue(failed);
+      const t = setup(Array<Decide>(8).fill(SAFE), { driver: { act } });
+      expect((await t.run()).outcome).toBe('failed');
+      expect(act).toHaveBeenCalledTimes(4);
     });
 
     it('does not claim nothing was done after text was partly typed, and tells the model', async () => {
@@ -450,6 +537,12 @@ describe('runDesktopAssistantAgent', () => {
       }
     });
 
+    it('keeps joiners inside real text', async () => {
+      const text = 'a\u200Db \u{1F468}\u200D\u{1F469}';
+      const result = await setup([JSON.stringify({ action: 'done', message: text })]).run();
+      expect(result.message).toBe(text);
+    });
+
     it('does not cut a character in half', async () => {
       const text = 'a'.repeat(298) + '😀'.repeat(100); // a cut at 299 UTF-16 units would leave half an emoji
       const result = await setup([JSON.stringify({ action: 'done', message: text })]).run();
@@ -458,14 +551,14 @@ describe('runDesktopAssistantAgent', () => {
     });
 
     it('falls back to plain text when the model says nothing readable', async () => {
-      const silent = '\u202E\n\u2066'; // only invisible direction controls and a line break
+      const silent = '\u202E\n\u2066\u200B\u200D'; // only invisible controls, a joiner and a line break
       const finished = await setup([JSON.stringify({ action: 'done', message: silent })]).run();
       expect(finished.outcome).toBe('done');
-      expect(finished.message.trim()).not.toBe('');
+      expect(finished.message).toBe('Done.');
 
       const t = setup([JSON.stringify({ action: 'ask_user', question: silent })], { hooks: { ask: vi.fn(async () => 'x') } });
       await t.run();
-      expect(t.hooks.ask.mock.calls[0][0].trim()).not.toBe('');
+      expect(t.hooks.ask.mock.calls[0][0]).toMatch(/more information/);
     });
   });
 

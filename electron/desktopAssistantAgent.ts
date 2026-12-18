@@ -69,6 +69,8 @@ function oneLine(text: unknown, max: number): string {
     .replace(/[\u202A-\u202E\u2066-\u2069]/g, '') // bidi controls can make a message read differently than it is
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
     .trim();
+  // Text made only of invisible characters says nothing. Joiners inside real text are kept.
+  if (!flat.replace(/[\p{Cf}\p{Z}\s\u2800\u3164]/gu, '')) return '';
   const chars = Array.from(flat);
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : flat;
 }
@@ -102,6 +104,7 @@ export async function runDesktopAssistantAgent(
   let budgetLeft = AGENT_MAX_MS;
   let budgetStartedAt = 0;
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+  const elapsed = () => Math.max(0, hooks.now() - budgetStartedAt);
   const startBudget = () => {
     budgetStartedAt = hooks.now();
     budgetTimer = setTimeout(() => finishWith('deadline'), Math.max(0, budgetLeft));
@@ -110,7 +113,16 @@ export async function runDesktopAssistantAgent(
     if (budgetTimer === undefined) return;
     clearTimeout(budgetTimer);
     budgetTimer = undefined;
-    budgetLeft -= hooks.now() - budgetStartedAt;
+    budgetLeft -= elapsed();
+  };
+  /**
+   * The timer alone cannot be trusted when the main process is busy or the clock jumps, so before anything is sent or
+   * asked the budget is also checked against the clock. `hooks.now()` must be monotonic (performance.now()).
+   */
+  const budgetUsedUp = (): boolean => {
+    if (budgetTimer === undefined || elapsed() < budgetLeft) return false;
+    finishWith('deadline');
+    return true;
   };
 
   const endedResult = (): AgentResult => (endedBy === 'deadline' ? result('failed', SAY.tooLong) : result('stopped', SAY.stopped));
@@ -162,6 +174,7 @@ export async function runDesktopAssistantAgent(
 
   /** The user's turn: their time does not count towards the 3 minutes. */
   const waitOnUser = async <T>(call: (callSignal: AbortSignal) => Promise<T>): Promise<Raced<T>> => {
+    if (budgetUsedUp()) return { kind: 'aborted' };
     pauseBudget();
     const outcome = await race(call);
     if (!end.signal.aborted) startBudget();
@@ -260,6 +273,8 @@ export async function runDesktopAssistantAgent(
       hooks.progress(label);
       // Nothing may sit between these checks and the call: a stop that arrived while the card, the model or the
       // window was being waited on must win.
+      // The first reason to end the task is kept, so a stop that came before the clock ran out still reads as a stop.
+      budgetUsedUp();
       if (end.signal.aborted) return endedResult();
       if (driver.userMovedMouse()) return result('stopped', SAY.stopped);
       const acted = await race((s) => driver.act(action, current, s));
