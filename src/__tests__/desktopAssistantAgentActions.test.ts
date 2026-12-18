@@ -178,7 +178,7 @@ describe('agentActionRisk', () => {
   });
 
   it('marks risky clicks whatever the model says', () => {
-    const names = ['Send', 'Leave call', 'Hang up', 'Disconnect', 'Discard', 'Close without saving', 'Call Ahmed', "Don't save", 'Sign out', 'Calls', 'Shared'];
+    const names = ['Send', 'Leave call', 'Hang up', 'Disconnect', 'Discard', 'Close without saving', 'Call Ahmed', "Don't save", 'Sign out'];
     for (const name of names) {
       expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name })], win('Discord'))), name).toBe('risky');
     }
@@ -450,5 +450,145 @@ describe('AGENT_KEYS', () => {
     expect(AGENT_KEYS).not.toContain('win');
     expect(AGENT_KEYS).not.toContain('f13');
     expect(AGENT_KEYS).toHaveLength(3 + 5 + 4 + 4 + 1 + 12 + 26 + 10);
+  });
+});
+
+describe('review fixes', () => {
+  const click = (element: string, extra: Partial<AgentAction> = {}) => ({ action: 'click', element, ...extra }) as AgentAction;
+  const keys = (combo: string, extra: Partial<AgentAction> = {}) => ({ action: 'keys', combo, ...extra }) as AgentAction;
+  const type = (text: string, element?: string) => ({ action: 'type', text, ...(element ? { element } : {}) }) as AgentAction;
+  const button = (name: string, process = 'Discord', extra: Partial<AgentElement> = {}) => obs([el({ id: 'e1', kind: 'Button', name, ...extra })], win(process));
+  const focusedButton = (name: string) => button(name, 'Discord', { focused: true });
+
+  it('sees through look-alike and invisible characters (C1)', () => {
+    const tricks = ['S\u200bend', 'Se\u00adnd', 'Ｓｅｎｄ', 'S\u0435nd', 'Sεnd', 'Sign\u00a0in', 'Sign  in', 'Close without\u00a0saving', 'Sen\u202ed', 'Sign\u2060 in', 'Lea\u200bve call'];
+    for (const name of tricks) {
+      expect(risk(click('e1', { risky: false }), button(name)), JSON.stringify(name)).toBe('risky');
+      expect(risk(keys('enter', { risky: false }), focusedButton(name)), `enter ${JSON.stringify(name)}`).toBe('risky');
+      expect(risk(keys('space', { risky: false }), focusedButton(name)), `space ${JSON.stringify(name)}`).toBe('risky');
+    }
+    for (const name of ['\u200b', '\u00ad', '\u2060', '\u202e', '\u200b\u00ad\u2060']) {
+      expect(risk(click('e1', { risky: false }), button(name)), JSON.stringify(name)).toBe('risky');
+    }
+    expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name: 'OK', context: 'Dele\u200bte message' })], win('Discord')))).toBe('risky');
+    expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name: 'OK' })], win('explorer', 'De\u00adlete this file?', true)))).toBe('risky');
+    for (const name of ['Close tab', 'Café', 'Next page', 'Naïve']) expect(risk(click('e1', { risky: false }), button(name, 'chrome')), name).toBe('safe');
+  });
+
+  it('keeps web form fields and message boxes behind a card (I1)', () => {
+    const enter = keys('enter', { risky: false });
+    const field = (name: string, process: string, extra: Partial<AgentElement> = {}) => obs([el({ id: 'e1', name, editable: true, focused: true, ...extra })], win(process));
+    for (const [name, p] of [['Email address', 'chrome'], ['Shipping address', 'chrome'], ['Address', 'chrome'], ['Search or message', 'slack'],
+      ['Find a person to message', 'slack'], ['Search email', 'chrome'], ['Search commands to run', 'Code']] as const) {
+      expect(risk(enter, field(name, p)), name).toBe('risky');
+    }
+    for (const name of ['Address and search bar', 'Search or enter web address', 'Search with Google or enter address', 'Address bar', 'URL']) {
+      expect(risk(enter, field(name, 'chrome')), name).toBe('safe');
+    }
+    expect(risk(enter, field('', 'firefox', { automationId: 'urlbar-input' }))).toBe('safe');
+    expect(risk(enter, field('Address bar', 'Discord'))).toBe('risky');
+  });
+
+  it('recognises more secret and payment fields, and nothing innocent (I2)', () => {
+    for (const n of ['Cardnumber', 'CARDNUMBER', 'cc-number', 'ccnum', 'Expiry date', 'MM/YY', 'Name on card', 'Pass\u200bword', 'Ｐassword', 'Pаssword', 'Card holder']) {
+      expect(isSecretAgentField(n), n).toBe(true);
+    }
+    for (const id of ['userpassword', 'user_password', 'user-password', 'cc_number', 'CreditCardNumber', 'card-expiry']) {
+      expect(isSecretAgentField('Field', id), id).toBe(true);
+    }
+    for (const n of ['Pinned messages', 'Search', 'Message', 'Passenger name', 'Spinning', 'Shopping cart', 'Shipping address', 'Account name']) {
+      expect(isSecretAgentField(n), n).toBe(false);
+    }
+    // A payment-looking dialog does not make every field in it secret; the ordinary rules apply.
+    const notes = obs([el({ id: 'e1', name: 'Notes', context: 'Payment', editable: true })], win('chrome'));
+    expect(risk(type('hello', 'e1'), notes)).not.toBe('blocked');
+  });
+
+  it('does not type or press keys when the app is unknown, and reads paths (I3)', () => {
+    const f = [el({ id: 'e1', name: 'Body', editable: true, focused: true })];
+    for (const p of ['', '   ', undefined as unknown as string]) {
+      expect(risk(type('hi', 'e1'), obs(f, win(p))), String(p)).toBe('risky');
+      expect(risk(keys('a'), obs(f, win(p))), String(p)).toBe('risky');
+      expect(risk(keys('tab'), obs(f, win(p))), String(p)).toBe('risky');
+    }
+    for (const p of ['C:\\Windows\\System32\\cmd.exe', 'C:\\Program Files\\PuTTY\\putty.exe', '/usr/bin/bash']) {
+      expect(risk(type('ls', 'e1'), obs(f, win(p))), p).toBe('blocked');
+    }
+    expect(risk(type('hi', 'e1'), obs(f, win('C:\\Apps\\Discord\\Discord.exe')))).toBe('safe');
+  });
+
+  it('blocks more terminals, remote tools and launchers (I4)', () => {
+    const f = [el({ id: 'e1', name: 'Body', editable: true, focused: true })];
+    for (const p of ['conemu', 'conemu64', 'conemuc', 'conemuc64', 'cmder', 'mobaxterm', 'termius', 'securecrt', 'xshell', 'kitty', 'tabby', 'warp',
+      'hyper', 'rio', 'ghostty', 'msrdcw', 'vmware-view', 'vmware-vmx', 'wfica32', 'cdviewer', 'tvnviewer', 'WindowsTerminal', 'mstsc']) {
+      expect(risk(type('ls', 'e1'), obs(f, win(p))), p).toBe('blocked');
+      expect(risk(keys('enter'), obs(f, win(p))), p).toBe('blocked');
+    }
+    for (const p of ['searchui', 'shellexperiencehost', 'flow.launcher', 'powertoys.powerlauncher', 'powertoys.cmdpal.ui', 'raycast', 'everything', 'listary', 'keypirinha']) {
+      expect(risk(keys('enter', { risky: false }), obs([el({ id: 'e1', name: 'Search', editable: true, focused: true })], win(p))), p).toBe('risky');
+    }
+  });
+
+  it('knows more irreversible words, with their -ing forms, but not navigation (I5)', () => {
+    const asks = ['Move to trash', 'Move to bin', 'Trash', 'Empty recycle bin', 'Empty trash', 'Clear history', 'Clear browsing data', 'Clear all', 'Reply', 'Reply all',
+      'Forward', 'Tweet', 'Check out', 'Checkout', 'Payment', 'Pay now', 'Subscribe', 'Unsubscribe', 'Donate', 'Sign-in', 'Sign up', 'Sign-up', 'Log-in', 'Log in',
+      'Join call', 'Join meeting', 'Join the meeting', 'Answer call', 'Sharing', 'Declining', 'Overwriting', 'Replacing', 'Posting', 'Leaving', 'Forward message'];
+    for (const name of asks) expect(risk(click('e1', { risky: false }), button(name)), name).toBe('risky');
+    for (const name of ['Posts', 'Calls', 'Shared with me', 'Blocked', 'Back', 'Recent', 'Calendar']) {
+      expect(risk(click('e1', { risky: false }), button(name, 'Discord')), name).toBe('safe');
+    }
+    expect(risk(click('e1', { risky: false }), button('Forward', 'chrome'))).toBe('safe');
+    expect(risk(click('e1', { risky: false }), button('Forward', 'msedge.exe'))).toBe('safe');
+    expect(risk(click('e1', { risky: false }), button('forward', 'chrome'))).toBe('safe');
+    expect(risk(click('e1', { risky: false }), button('Forward', 'Discord'))).toBe('risky');
+    expect(risk(click('e1', { risky: false }), button('Forward message', 'chrome'))).toBe('risky');
+
+    for (const kind of ['Button', 'SplitButton', 'MenuItem', 'Hyperlink', 'Custom', 'Pane', '']) {
+      expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind, name: 'إرسال' })], win('Discord'))), kind).toBe('risky');
+    }
+    for (const kind of ['ListItem', 'TreeItem', 'TabItem']) {
+      expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind, name: 'أحمد' })], win('Discord'))), kind).toBe('safe');
+    }
+  });
+
+  it('keeps labels on one clean line (I6)', () => {
+    const o = obs([el({ id: 'e1', kind: 'Button', name: 'Leave\u202e\n call\u200f\u0007' }), el({ id: 'e2', name: 'Body', editable: true, focused: true, multiline: true })], win('Dis\ncord\u2028x'));
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, o, 'approval')).toBe('Click Leave call in Dis cord x');
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: 'a\u202eb\u200fc' }, o)).toBe('Typing "abc" into Body in Dis cord x');
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: '👨‍👩‍👧 ‌مرحبا' }, o)).toContain('👨‍👩‍👧');
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: 'x\u0000y' }, o)).toContain('"x y"');
+    const label = describeAgentAction({ action: 'done', message: 'one\ntwo\u2029three' }, o);
+    expect(label).toBe('one two three');
+  });
+
+  it('says why a card is needed, and how long a long text is', () => {
+    const ok = el({ id: 'e1', kind: 'Button', name: 'OK' });
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, obs([{ ...ok, context: 'Delete message' }], win('Discord')), 'approval')).toBe('Click OK in Delete message (Discord)');
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, obs([ok], win('explorer', 'Delete this file?', true)), 'approval')).toBe('Click OK in Delete this file? (Explorer)');
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, obs([{ ...ok, name: 'Leave call' }], win('Discord')), 'approval')).toBe('Click Leave call in Discord');
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, obs([{ ...ok, context: 'Delete message' }], win('Discord')))).toBe('Clicking OK in Discord');
+    const f = obs([el({ id: 'e2', name: 'Body', editable: true, focused: true })], win('Discord'));
+    const long = describeAgentAction({ action: 'type', element: 'e2', text: 'a'.repeat(120) }, f, 'approval');
+    expect(long).toBe(`Type "${'a'.repeat(60)}…" (120 characters in all) into Body in Discord`);
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: 'short' }, f, 'approval')).toBe('Type "short" into Body in Discord');
+  });
+
+  it('hides card numbers whatever separates the digits', () => {
+    for (const sep of ['.', '/', '  ', '\n', '\u2011', '\u200b', '\u00a0', ' - ']) {
+      const v = ['4111', '1111', '1111', '1111'].join(sep);
+      expect(redactAgentValue(`n ${v} z`), JSON.stringify(sep)).toBe('n [hidden number] z');
+    }
+    expect(redactAgentValue('1.2.3.4')).toBe('1.2.3.4');
+    expect(redactAgentValue('3.14159265358979')).toBe('3.14159265358979');
+  });
+
+  it('never throws on a strange combo, and labels ctrl+shift+v as a paste', () => {
+    for (const c of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'ctrl+__proto__']) {
+      expect(risk(keys(c), obs([])), c).toBe('risky');
+      expect(parseAgentAction(JSON.stringify({ action: 'keys', combo: c }), obs([]))).toHaveProperty('error');
+    }
+    expect(risk({ action: 'keys', combo: 5 } as unknown as AgentAction, obs([]))).toBe('risky');
+    const n = obs([notepadDoc]);
+    expect(describeAgentAction({ action: 'keys', combo: 'ctrl+shift+v' }, n, 'approval')).toBe('Paste your clipboard into Text editor in Notepad');
   });
 });

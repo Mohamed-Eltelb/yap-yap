@@ -72,7 +72,27 @@ function cut(text: string, max: number): string {
   return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head;
 }
 
-const processKey = (process: unknown) => (typeof process === 'string' ? process : '').trim().toLowerCase().replace(/\.exe$/, '');
+/** The file name of a process, without folders or `.exe`; a full path must not hide a terminal. */
+const baseName = (process: unknown) => (typeof process === 'string' ? process : '').trim().split(/[\\/]/).pop()!.trim().replace(/\.exe$/i, '');
+const processKey = (process: unknown) => baseName(process).toLowerCase();
+
+// Text is judged after it is made plain: look-alike, invisible and odd-width characters must not hide a word.
+const CONTROLS = /\p{Cc}/gu;
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+function judgedText(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  return text.normalize('NFKC').replace(CONTROLS, ' ').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+}
+/** One word mixing Latin with Cyrillic or Greek letters is a disguise, not a word. */
+const mixesScripts = (text: string) =>
+  text.split(/[^\p{L}\p{M}]+/u).some((w) => /\p{Script=Latin}/u.test(w) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(w));
+/** Letters, but none of them Latin: the words cannot be read by the rules here. */
+const hasOnlyForeignLetters = (text: string) => /\p{L}/u.test(text) && !/\p{Script=Latin}/u.test(text);
+
+// Text shown to the user: one clean line. Joiners stay, because emoji and Arabic/Persian need them.
+const HIDDEN_FORMATTING = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const lineText = (text: unknown) =>
+  (typeof text === 'string' ? text : '').replace(CONTROLS, ' ').replace(HIDDEN_FORMATTING, '').replace(/\s+/g, ' ').trim();
 
 // --- Key combinations -------------------------------------------------------------------------------------------
 
@@ -92,7 +112,7 @@ function normalizeCombo(raw: unknown): { combo: string; mods: string[]; key: str
   let key: string | undefined;
   for (const part of raw.split('+')) {
     const token = part.toLowerCase().replace(/\s+/g, '');
-    const name = KEY_ALIASES[token] ?? token;
+    const name = Object.prototype.hasOwnProperty.call(KEY_ALIASES, token) ? KEY_ALIASES[token] : token;
     if (!name) return { error: `The key combination ${shown} has an empty key` };
     if (!KEY_SET.has(name)) return { error: `The key "${cut(name, 20)}" in ${shown} is not allowed` };
     if (MODIFIERS.includes(name)) {
@@ -110,17 +130,30 @@ function normalizeCombo(raw: unknown): { combo: string; mods: string[]; key: str
 
 // --- Secret fields and card numbers ------------------------------------------------------------------------------
 
-const SECRET_WORDS = /\b(?:pass(?:words?|codes?|phrases?)|passwd|pwd|pin|otp|cvv2?|cvc2?|cvn|csc|security code|card (?:number|no|num)|credit card|debit card|iban|(?:one time|verification|authentication|auth|2fa|sms) code)\b/;
+// Short words must stand alone ("Pinned messages" is not a PIN, "Shipping" is not either).
+const SECRET_WORDS = /\b(?:pin|otp|cvv2?|cvc2?|cvn|csc|pwd|iban|mm yy|card (?:no|num)|(?:one time|verification|authentication|auth|2fa|sms) code)\b/;
+// Long words are also found inside joined ids such as `userpassword` or `cc-number`.
+const SECRET_JOINED = /password|passwd|passcode|passphrase|cardnumber|cardnum|creditcard|debitcard|cardholder|nameoncard|securitycode|ccnumber|ccnum|ccexp|cardexp|expirydate|expirationdate|expirydt|mmyy|onetimecode|verificationcode|authenticationcode|authcode/;
 
-/** Words only: "Pinned messages" is not a PIN. An automation id such as `txtPassword` is split into words first. */
+/** Words and joined ids are both read, after the text is made plain. An automation id such as `txtPassword` is split first. */
 export function isSecretAgentField(name: string, automationId?: string): boolean {
-  const words = (text: unknown) =>
-    (typeof text === 'string' ? text : '')
+  return secretByName(name, automationId, true);
+}
+
+/** A name that mixes scripts ("Pаssword" with a Cyrillic а) counts as secret only where text can be typed. */
+function secretByName(name: unknown, automationId: unknown, disguiseCounts: boolean): boolean {
+  const secret = (text: unknown) => {
+    const plain = judgedText(text);
+    if (disguiseCounts && mixesScripts(plain)) return true;
+    const words = plain
       .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ');
-  return SECRET_WORDS.test(words(name)) || SECRET_WORDS.test(words(automationId));
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+    return SECRET_WORDS.test(words) || SECRET_JOINED.test(words.replace(/ /g, ''));
+  };
+  return secret(name) || secret(automationId);
 }
 
 /** Western, Arabic-Indic, Extended Arabic-Indic and fullwidth digits. */
@@ -148,7 +181,9 @@ function luhnValid(digits: number[]): boolean {
   return sum % 10 === 0;
 }
 
-/** Replaces any Luhn-valid 13–19 digit number (spaces and dashes allowed between digits) with `[hidden number]`. */
+const isSeparator = (ch: string | undefined) => ch !== undefined && /[\s\-./\u2010-\u2015\u200b\u00ad\u2060]/.test(ch);
+
+/** Replaces any Luhn-valid 13–19 digit number (spaces, dashes, dots, slashes and line breaks allowed between digits) with `[hidden number]`. */
 export function redactAgentValue(value: string): string {
   if (typeof value !== 'string') return '';
   // Runs of digits that may be separated by one space or dash. A number may sit inside a longer run
@@ -179,8 +214,14 @@ export function redactAgentValue(value: string): string {
     const digit = digitValue(value[i]);
     if (digit >= 0) {
       run.push({ at: i, digit, group });
-    } else if (run.length && /[ \-\u00a0]/.test(value[i]) && digitValue(value[i + 1] ?? '') >= 0 && digitValue(value[i - 1] ?? '') >= 0) {
-      group++;
+    } else if (run.length && isSeparator(value[i])) {
+      // A short gap of separators between two digits keeps the run going.
+      let next = i;
+      while (isSeparator(value[next])) next++;
+      if (next - i <= 3 && digitValue(value[next] ?? '') >= 0) {
+        group++;
+        i = next - 1;
+      } else flush();
     } else flush();
   }
   flush();
@@ -338,37 +379,74 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
 
 // --- Risk ---------------------------------------------------------------------------------------------------------------
 
-const BLOCKED_PROCESSES = new Set([...TERMINAL_PROCESSES, 'putty', 'wsl', 'bash', 'plink', 'powershell_ise', ...REMOTE_PROCESSES]);
+// Shells and remote computers: a keystroke there can run a command. The lists in selectionCopy are the base; these
+// are the ones seen in the wild beyond them.
+const BLOCKED_PROCESSES = new Set([
+  ...TERMINAL_PROCESSES, ...REMOTE_PROCESSES, 'putty', 'wsl', 'bash', 'plink', 'powershell_ise',
+  'conemu', 'conemu64', 'conemuc', 'conemuc64', 'cmder', 'mobaxterm', 'termius', 'securecrt', 'xshell', 'kitty', 'tabby',
+  'warp', 'hyper', 'rio', 'ghostty', 'msrdcw', 'vmware-view', 'vmware-vmx', 'wfica32', 'cdviewer', 'tvnviewer',
+]);
 const BROWSERS = new Set(['chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'comet', 'arc']);
 const VERIFIED_EDITORS = new Set(['notepad', 'notepad++', 'wordpad', 'winword']);
-const SEARCH_BLOCKED_PROCESSES = new Set(['explorer', 'searchhost', 'startmenuexperiencehost', 'searchapp']);
+// Search boxes that start things: Enter there launches a program or runs a command.
+const LAUNCHERS = new Set([
+  'explorer', 'searchhost', 'startmenuexperiencehost', 'searchapp', 'searchui', 'shellexperiencehost', 'flow.launcher',
+  'powertoys.powerlauncher', 'powertoys.cmdpal.ui', 'raycast', 'everything', 'listary', 'keypirinha',
+]);
 
-// The agent adds to the shared list of risky words: calls, posts and discards are as final as a Send.
-const AGENT_RISKY = /\b(?:leav(?:e|es|ing)|hang[\s-]*up|disconnect|end[\s-]*call|call|discard|without saving|don['’]?t save|post|publish|share|accept|decline|reject|overwrite|replace|block|paste|sign[\s-]*out|log[\s-]*out)(?:s|es|d|ed|ing)?\b/i;
-const riskyText = (text: unknown) => typeof text === 'string' && (isRiskyDesktopAssistantControl(text) || AGENT_RISKY.test(text));
+// The agent adds to the shared list of risky words (`isRiskyDesktopAssistantControl`): calls, posts, deletions and
+// payments are as final as a Send. Forms are listed out, so "Posts" or "Shared with me" stay plain navigation.
+const AGENT_RISKY = new RegExp(
+  '\\b(?:' + [
+    'leav(?:e|ing)', 'hang(?:ing)?[\\s-]*up', 'disconnect(?:ing)?', 'end(?:ing)?[\\s-]*call', 'call(?:ing)?', 'discard(?:ing)?',
+    'without saving', 'don[\'’]?t save', 'post(?:ing)?', 'publish(?:ing)?', 'shar(?:e|ing)', 'accept(?:ing)?', 'declin(?:e|ing)',
+    'reject(?:ing)?', 'overwrit(?:e|ing)', 'replac(?:e|ing)', 'block(?:ing)?', 'past(?:e|ing)', 'sign(?:ing)?[\\s-]*(?:in|up|out)',
+    'log(?:ging)?[\\s-]*(?:in|out)', 'move to (?:the )?(?:trash|bin|recycle bin)', 'trash', 'empty\\b.{0,20}\\b(?:bin|trash)',
+    'clear\\b.{0,30}\\b(?:history|data|all)', 'reply', 'forward', 'tweet', 'check[\\s-]*out', 'payment', 'pay', 'subscribe',
+    'unsubscribe', 'donate', 'join\\b(?:\\s+\\w+){0,2}\\s+(?:call|meeting)', 'answer\\b(?:\\s+\\w+){0,2}\\s+call',
+  ].join('|') + ')\\b', 'i');
+/** Whether plain text (already through judgedText) asks for a card. */
+const wordsRisky = (plain: string) => isRiskyDesktopAssistantControl(plain) || AGENT_RISKY.test(plain) || mixesScripts(plain);
+
+// Kinds whose Arabic, Chinese or other non-Latin names are judged by the same words: choosing a chat or a tab is not an act.
+const PLAIN_KINDS = new Set(['listitem', 'treeitem', 'tabitem']);
 
 const SAFE_PLAIN_KEYS = new Set(['tab', 'esc', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown']);
 const SAFE_COMBOS = new Set(['shift+tab', 'ctrl+a', 'ctrl+f', 'ctrl+tab', 'ctrl+shift+tab']);
 const BROWSER_COMBOS = new Set(['ctrl+w', 'ctrl+t', 'ctrl+l', 'alt+left', 'alt+right']);
 const SECRET_FRIENDLY_COMBOS = new Set(['tab', 'shift+tab', 'esc']);
 
-const isSecret = (e: AgentElement) => e.secret === true || isSecretAgentField(e.name, e.automationId);
+const isSecret = (e: AgentElement) => e.secret === true || secretByName(e.name, e.automationId, e.editable === true);
 
-/** A click on this element, judged from its words and its surroundings. */
-function clickRisk(element: AgentElement, observation: AgentObservation): 'risky' | 'safe' {
-  if (!(typeof element.name === 'string' ? element.name : '').trim()) return 'risky';
-  if (riskyText(element.name) || riskyText(element.context)) return 'risky';
-  if (observation.window.dialog && riskyText(observation.window.title)) return 'risky';
+/** Why a click on this element needs a card: the text that made it so, or '' when the element itself is the reason. */
+function clickConcern(element: AgentElement, observation: AgentObservation, process: string): 'risky' | { why: string } | 'safe' {
+  const name = judgedText(element.name);
+  if (!name) return 'risky';
+  const plainKind = PLAIN_KINDS.has(judgedText(element.kind).toLowerCase());
+  const exemptForward = BROWSERS.has(process) && name.toLowerCase() === 'forward';
+  if ((wordsRisky(name) && !exemptForward) || (!plainKind && hasOnlyForeignLetters(name))) return 'risky';
+  const around = [element.context, observation.window.dialog ? observation.window.title : undefined];
+  for (const text of around) {
+    const plain = judgedText(text);
+    if (plain && (wordsRisky(plain) || (!plainKind && hasOnlyForeignLetters(plain)))) return { why: plain };
+  }
   return 'safe';
 }
+const clickRisk = (element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' =>
+  clickConcern(element, observation, process) === 'safe' ? 'safe' : 'risky';
 
-/** Enter is safe in a search box (outside the system search) and in a browser's address bar, nowhere else. */
+// The one place Enter is harmless: the browser's own address bar, and search boxes that only search.
+const ADDRESS_BAR = /^(?:address and search bar|address bar|url|search or enter (?:web )?address|search with .{1,40} or enter address)$/;
+const NOT_A_SEARCH = /\b(?:message|chat|e-?mail|mail|comment|reply|post|command|run|shipping|billing|address|prompt|compose|note|task|ask)\b/;
+
 function enterInFieldRisk(element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' {
   if (observation.window.dialog || element.multiline) return 'risky';
-  if (riskyText(element.name) || riskyText(element.context)) return 'risky';
-  const name = typeof element.name === 'string' ? element.name : '';
-  if (/\b(?:search|find)\b/i.test(name) && !SEARCH_BLOCKED_PROCESSES.has(process)) return 'safe';
-  if (/\b(?:address|url)\b/i.test(name) && BROWSERS.has(process)) return 'safe';
+  const name = judgedText(element.name);
+  const context = judgedText(element.context);
+  if (wordsRisky(name) || (context && wordsRisky(context))) return 'risky';
+  const lower = name.toLowerCase();
+  if (BROWSERS.has(process) && (ADDRESS_BAR.test(lower) || judgedText(element.automationId).toLowerCase() === 'urlbar-input')) return 'safe';
+  if (/\b(?:search|find)\b/.test(lower) && !NOT_A_SEARCH.test(lower) && !LAUNCHERS.has(process)) return 'safe';
   return 'risky';
 }
 
@@ -386,7 +464,7 @@ function keysRisk(combo: string, observation: AgentObservation, process: string)
   if (normal.combo === 'shift+enter') return 'risky';
   if ((key === 'enter' || key === 'space') && plain) {
     if (!target) return 'risky';
-    if (!target.editable) return clickRisk(target, observation);
+    if (!target.editable) return clickRisk(target, observation, process);
     return key === 'enter' ? enterInFieldRisk(target, observation, process) : 'safe';
   }
   if ((plain && SAFE_PLAIN_KEYS.has(key)) || SAFE_COMBOS.has(normal.combo)) return 'safe';
@@ -415,6 +493,15 @@ const typeTargets = (action: { element?: string }, observation: AgentObservation
   action.element !== undefined ? observation.elements.filter((e) => e.id === action.element) : observation.elements.filter((e) => e.focused);
 
 export function agentActionRisk(action: AgentAction, observation: AgentObservation): 'risky' | 'blocked' | 'safe' {
+  try {
+    return judgeRisk(action, observation);
+  } catch {
+    // Anything this file cannot make sense of counts as risky.
+    return 'risky';
+  }
+}
+
+function judgeRisk(action: AgentAction, observation: AgentObservation): 'risky' | 'blocked' | 'safe' {
   const process = processKey(observation.window.process);
 
   if (action.action === 'type' || action.action === 'keys') {
@@ -427,6 +514,8 @@ export function agentActionRisk(action: AgentAction, observation: AgentObservati
       const normal = normalizeCombo(action.combo);
       if ('error' in normal || !SECRET_FRIENDLY_COMBOS.has(normal.combo)) return 'blocked';
     }
+    // Without a known app there is no telling whether it is a shell.
+    if (!process) return 'risky';
   }
 
   if (action.risky === true) return 'risky';
@@ -436,7 +525,7 @@ export function agentActionRisk(action: AgentAction, observation: AgentObservati
       return 'risky';
     case 'click': {
       const matches = observation.elements.filter((e) => e.id === action.element);
-      return matches.length === 1 ? clickRisk(matches[0], observation) : 'risky';
+      return matches.length === 1 ? clickRisk(matches[0], observation, process) : 'risky';
     }
     case 'type':
       return typeRisk(action, observation, process);
@@ -485,10 +574,13 @@ export function modelObservation(observation: AgentObservation) {
 
 // --- Words for the user -------------------------------------------------------------------------------------------------
 
+/** Text for a label: card numbers hidden, one clean line, cut. */
+const label = (text: unknown, max: number) => cut(lineText(redactAgentValue(typeof text === 'string' ? text : '')), max);
+
 const KEY_LABELS: Record<string, string> = { pageup: 'Page Up', pagedown: 'Page Down', esc: 'Esc' };
 function comboLabel(combo: string): string {
   const normal = normalizeCombo(combo);
-  if ('error' in normal) return cut(String(combo), 40);
+  if ('error' in normal) return label(combo, 40);
   return [...normal.mods, normal.key]
     .map((k) => KEY_LABELS[k] ?? (/^f\d+$/.test(k) || k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1)))
     .join('+');
@@ -496,34 +588,45 @@ function comboLabel(combo: string): string {
 
 /** What is typed, in one line, at most 60 characters of it, line breaks and tabs shown as symbols. */
 function textLabel(text: string): string {
-  const shown = redactAgentValue(text).replace(/\r\n|[\r\n\u2028\u2029\u0085\u000b\u000c]/g, '↵').replace(/\t/g, '⇥');
+  const shown = lineText(redactAgentValue(text).replace(/\r\n|[\r\n\u2028\u2029\u0085\u000b\u000c]/g, '↵').replace(/\t/g, '⇥'));
   const head = cut(shown, LABEL_TEXT_CHARS);
   return head.length < shown.length ? `${head}…` : head;
 }
 
+const isPaste = (combo: string) => {
+  const normal = normalizeCombo(combo);
+  return !('error' in normal) && (normal.combo === 'ctrl+v' || normal.combo === 'ctrl+shift+v');
+};
+
 /**
  * One line for the progress strip ('progress': "Clicking Leave call in Discord") or the approval card ('approval':
- * "Click Leave call in Discord"). Nothing typed into a protected field is ever repeated.
+ * "Click Leave call in Discord"). Nothing typed into a protected field is ever repeated. On the card, a click that
+ * is risky because of its surroundings says so: "Click OK in Delete message (Discord)".
  */
 export function describeAgentAction(action: AgentAction, observation: AgentObservation, form: 'progress' | 'approval' = 'progress'): string {
   const v = (progress: string, approval: string) => (form === 'approval' ? approval : progress);
-  const rawApp = (observation.window.process || observation.window.title || '').trim().replace(/\.exe$/i, '');
-  const app = clean(rawApp ? rawApp[0].toUpperCase() + rawApp.slice(1) : '', NAME_CHARS);
+  const rawApp = baseName(observation.window.process) || (observation.window.title ?? '').trim();
+  const app = label(rawApp ? rawApp[0].toUpperCase() + rawApp.slice(1) : '', NAME_CHARS);
   const where = app ? ` in ${app}` : '';
-  const elementName = (e: AgentElement) => clean(e.name, LABEL_TEXT_CHARS).trim() || `an unnamed ${clean(e.kind, 30) || 'element'}`;
+  const elementName = (e: AgentElement) => label(e.name, LABEL_TEXT_CHARS) || `an unnamed ${label(e.kind, 30) || 'element'}`;
   const byId = (id: string | undefined) => (id === undefined ? undefined : observation.elements.filter((e) => e.id === id));
   const focused = observation.elements.filter((e) => e.focused);
 
   switch (action.action) {
     case 'open_app':
-      return `${v('Opening', 'Open')} ${clean(action.name, NAME_CHARS)}`;
+      return `${v('Opening', 'Open')} ${label(action.name, NAME_CHARS)}`;
     case 'switch_to': {
       const w = observation.windows.find((x) => x.id === action.window);
-      return `${v('Switching to', 'Switch to')} ${w ? clean(w.app, NAME_CHARS) : 'another window'}`;
+      return `${v('Switching to', 'Switch to')} ${w ? label(w.app, NAME_CHARS) : 'another window'}`;
     }
     case 'click': {
       const matches = byId(action.element) ?? [];
-      return `${v('Clicking', 'Click')} ${matches.length === 1 ? elementName(matches[0]) : 'an unknown element'}${where}`;
+      if (matches.length !== 1) return `${v('Clicking', 'Click')} an unknown element${where}`;
+      const concern = form === 'approval' ? clickConcern(matches[0], observation, processKey(observation.window.process)) : 'safe';
+      if (typeof concern === 'object') {
+        return `${v('Clicking', 'Click')} ${elementName(matches[0])} in ${label(concern.why, NAME_CHARS)}${app ? ` (${app})` : ''}`;
+      }
+      return `${v('Clicking', 'Click')} ${elementName(matches[0])}${where}`;
     }
     case 'click_at':
       return `${v('Clicking', 'Click')} the screen at (${Math.round(action.x)}, ${Math.round(action.y)})${where}`;
@@ -531,13 +634,13 @@ export function describeAgentAction(action: AgentAction, observation: AgentObser
       const targets = byId(action.element) ?? focused;
       const target = targets.length === 1 ? targets[0] : undefined;
       if (targets.some(isSecret)) return `${v('Typing', 'Type')} into a protected field${where}`;
-      return `${v('Typing', 'Type')} "${textLabel(action.text)}" into ${target ? elementName(target) : 'the focused field'}${where}`;
+      const total = form === 'approval' && typeof action.text === 'string' && action.text.length > LABEL_TEXT_CHARS ? ` (${action.text.length} characters in all)` : '';
+      return `${v('Typing', 'Type')} "${textLabel(action.text)}"${total} into ${target ? elementName(target) : 'the focused field'}${where}`;
     }
     case 'keys': {
-      const normal = normalizeCombo(action.combo);
       const target = focused.length === 1 ? focused[0] : undefined;
       if (focused.some(isSecret)) return `${v('Pressing', 'Press')} a key in a protected field${where}`;
-      if (!('error' in normal) && normal.combo === 'ctrl+v') {
+      if (isPaste(action.combo)) {
         return `${v('Pasting', 'Paste')} your clipboard into ${target ? elementName(target) : 'the focused field'}${where}`;
       }
       return `${v('Pressing', 'Press')} ${comboLabel(action.combo)}${where}`;
@@ -552,8 +655,8 @@ export function describeAgentAction(action: AgentAction, observation: AgentObser
       return `${v('Waiting', 'Wait')} ${n} ${n === 1 ? 'second' : 'seconds'}`;
     }
     case 'done':
-      return clean(action.message, 200);
+      return label(action.message, 200);
     default:
-      return clean(action.question, 200);
+      return label(action.question, 200);
   }
 }
