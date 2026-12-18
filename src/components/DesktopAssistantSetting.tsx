@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { DESKTOP_ASSISTANT_SHORTCUTS, isDesktopAssistantShortcut, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
 
+/** The Desktop Assistant's row in the Shortcuts section. */
 export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: DesktopAssistantShortcut; onChange: (item: DesktopAssistantShortcut) => void }) {
   const api = window.yapyap?.desktopAssistant;
   const [message, setMessage] = useState('');
@@ -8,33 +9,28 @@ export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: Desk
     if (!api) return;
     let current = true;
     void api.configure(shortcut).then(ok => {
-      if (current) setMessage(ok ? '' : 'That shortcut is unavailable. Pick another or use Start.');
+      if (current) setMessage(ok ? '' : 'That shortcut is unavailable. Pick another, or use Ask assistant in the sidebar.');
     }).catch(() => { if (current) setMessage('Could not register the shortcut.'); });
     return () => { current = false; };
   }, [api, shortcut]);
   if (!api) return null;
   return (
-    <div className="py-2.5 flex flex-wrap items-start justify-between gap-3">
+    <div className="yy-shortcut-row">
       <div>
         <label htmlFor="desktop-assistant-shortcut" className="text-[13.5px] font-medium text-[var(--text-primary)]">
-          Desktop Assistant shortcut
+          Desktop Assistant
         </label>
         <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-          Ask a question, open an app or Windows Settings, or run a command. Suggested launches and commands show a review. Pause to send or press Esc to stop. Voice requests use your configured speech and AI providers.
+          Ask a question, open an app or Windows Settings, or run a command. Suggested launches and commands show a review. Pause to send or press Esc to stop.
         </p>
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)] mt-0.5">{message}</p>}
       </div>
-      <div className="flex flex-wrap gap-2">
+      <div className="yy-shortcut-controls">
         <select id="desktop-assistant-shortcut" value={shortcut}
-          className="rounded-md px-2 py-1 bg-[var(--bg-panel)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+          className="w-full rounded-md px-2 py-1.5 bg-[var(--bg-panel)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
           onChange={event => { if (isDesktopAssistantShortcut(event.target.value)) onChange(event.target.value); }}>
-          {DESKTOP_ASSISTANT_SHORTCUTS.map(item => <option key={item} value={item}>{item === 'off' ? 'Off' : item.replace('Control', 'Ctrl')}</option>)}
+          {DESKTOP_ASSISTANT_SHORTCUTS.map(item => <option key={item} value={item}>{item === 'off' ? 'Off' : item.replace('Control', 'Ctrl').split('+').join(' + ')}</option>)}
         </select>
-        <button type="button" className="rounded-md px-2 py-1 border border-[var(--border-subtle)] text-[var(--text-primary)]"
-          onClick={() => void api.start().then(ok => { if (!ok) setMessage('Yap Yap is not ready. Try again in a moment.'); })
-            .catch(() => setMessage('Could not start Desktop Assistant.'))}>
-          Start
-        </button>
       </div>
     </div>
   );

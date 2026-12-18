@@ -374,7 +374,7 @@ export function HistoryView({
         {/* Chronological Grouped List */}
         {groups.length === 0 ? (
           <div className="yy-card p-10 text-center text-[13.5px] text-[var(--text-secondary)]">
-            No history entries yet. Press your Dictate shortcut or click Quick dictate in the sidebar to record your first transcript.
+            No history entries yet. Press your Dictate shortcut to record your first transcript.
           </div>
         ) : (
           <div className="space-y-6">

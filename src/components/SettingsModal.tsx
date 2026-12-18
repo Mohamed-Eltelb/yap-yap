@@ -512,6 +512,10 @@ export function SettingsModal({
                       const holdCombo = pauseHoldCombo(settings.shortcuts);
                       return holdCombo && <PauseShortcutRow combo={holdCombo} />;
                     })()}
+                    <DesktopAssistantSetting
+                      shortcut={isDesktopAssistantShortcut(settings.desktopAssistantShortcut) ? settings.desktopAssistantShortcut : 'off'}
+                      onChange={desktopAssistantShortcut => onUpdateSettings({ desktopAssistantShortcut })}
+                    />
                   </div>
                 </div>
 
@@ -747,11 +751,6 @@ export function SettingsModal({
                         onChange={(val) => onUpdateSettings({ launchAtLogin: val })}
                       />
                     </div>
-
-                    <DesktopAssistantSetting
-                      shortcut={isDesktopAssistantShortcut(settings.desktopAssistantShortcut) ? settings.desktopAssistantShortcut : 'off'}
-                      onChange={desktopAssistantShortcut => onUpdateSettings({ desktopAssistantShortcut })}
-                    />
 
                     {window.yapyap?.desktopAssistant && (
                       <div className="py-2.5">
