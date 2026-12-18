@@ -24,9 +24,24 @@ export function withoutDesktopAssistantEcho(text: string, speech: string, final:
   return reply;
 }
 
+/**
+ * The panel shows plain text, but models still write Markdown now and then, mostly after a web search,
+ * even when told not to. Only unambiguous Markdown is removed: single * and _ are left alone, because
+ * they also appear in paths, wildcards and names (*.log, my_file).
+ */
+export function withoutDesktopAssistantMarkdown(text: string): string {
+  return text
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)')
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
+    .replace(/^([ \t]*)[*+][ \t]+/gm, '$1- ');
+}
+
 /** Bound text shown in the tiny HUD, including provider output that ignores its instructions. */
 export function boundDesktopAssistantAnswer(text: string, budget: ReturnType<typeof desktopAssistantAnswerBudget>, final: boolean): string {
-  const clean = text.trim();
+  const clean = withoutDesktopAssistantMarkdown(text).trim();
   if (!clean) return '';
   const words = clean.match(/\S+/gu) ?? [];
   if (words.length <= budget.words && clean.length <= budget.characters) return clean;

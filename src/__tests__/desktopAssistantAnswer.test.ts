@@ -33,3 +33,28 @@ describe('short voice assistant answers', () => {
     expect(desktopAssistantAnswerBudget('اشرح بالتفصيل')).toEqual({ words: 200, characters: 1500 });
   });
 });
+
+describe('Markdown in assistant answers', () => {
+  const budget = { words: 200, characters: 1_500 };
+  it('shows a list the model wrote in Markdown as plain text', () => {
+    expect(boundDesktopAssistantAnswer([
+      '## Channels',
+      'Firefox offers several release channels besides the **Rapid** release:',
+      '',
+      '- **ESR (Extended Support Release)** – longer security updates.',
+      '* **Beta** – next version in testing.',
+      'See [Mozilla](https://www.mozilla.org/firefox/channel/) or run `Get-Date`.',
+    ].join('\n'), budget, true)).toBe([
+      'Channels',
+      'Firefox offers several release channels besides the Rapid release:',
+      '',
+      '- ESR (Extended Support Release) – longer security updates.',
+      '- Beta – next version in testing.',
+      'See Mozilla (https://www.mozilla.org/firefox/channel/) or run Get-Date.',
+    ].join('\n'));
+  });
+
+  it('leaves single asterisks and underscores in paths and wildcards alone', () => {
+    expect(boundDesktopAssistantAnswer('Delete *.log files in C:\\my_logs\\old_files.', budget, true)).toBe('Delete *.log files in C:\\my_logs\\old_files.');
+  });
+});
