@@ -124,6 +124,9 @@ div.yy-assistant-answer > * + * { margin-top: 6px; }
   padding-inline-start: 18px;
   white-space: normal;
 }
+/* The app's base styles remove list markers; these lists need them. */
+ul.yy-assistant-answer-list { list-style: disc outside; }
+ol.yy-assistant-answer-list { list-style: decimal outside; }
 .yy-assistant-answer-list li + li { margin-top: 3px; }
 .yy-assistant-answer-list li::marker { color: var(--yy-assistant-muted); }
 .yy-assistant-answer,

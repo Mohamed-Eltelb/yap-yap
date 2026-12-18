@@ -58,3 +58,10 @@ describe('Markdown in assistant answers', () => {
     expect(boundDesktopAssistantAnswer('Delete *.log files in C:\\my_logs\\old_files.', budget, true)).toBe('Delete *.log files in C:\\my_logs\\old_files.');
   });
 });
+
+it('gives a list answer room to finish instead of cutting an item partway', () => {
+  const item = (name: string) => `- ${name} – ${'a preview build with its own schedule and purpose '.repeat(2).trim()}.`;
+  const list = ['Firefox comes in several release channels:', item('Standard'), item('ESR'), item('Beta'), item('Nightly')].join('\n');
+  expect(list.split(/\s+/).length).toBeGreaterThan(65);
+  expect(boundDesktopAssistantAnswer(list, desktopAssistantAnswerBudget('What channels are there?'), true)).toBe(list);
+});

@@ -43,6 +43,10 @@ export function withoutDesktopAssistantMarkdown(text: string): string {
 export function boundDesktopAssistantAnswer(text: string, budget: ReturnType<typeof desktopAssistantAnswerBudget>, final: boolean): string {
   const clean = withoutDesktopAssistantMarkdown(text).trim();
   if (!clean) return '';
+  // A list cut partway reads as broken, and the panel scrolls, so a list gets the detailed answer's room.
+  if ((clean.match(/^[ \t]*(?:[-•]|\d{1,2}[.)])[ \t]+\S/gmu) ?? []).length >= 2) {
+    budget = { words: Math.max(budget.words, 200), characters: Math.max(budget.characters, 1_500) };
+  }
   const words = clean.match(/\S+/gu) ?? [];
   if (words.length <= budget.words && clean.length <= budget.characters) return clean;
   let withinChars = clean.slice(0, budget.characters - (final ? 1 : 0));
