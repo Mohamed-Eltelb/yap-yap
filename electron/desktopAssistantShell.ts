@@ -27,7 +27,11 @@ export type DesktopAssistantShellDeps = {
   spawnProcess?: (exe: string, args: string[], options: Parameters<typeof spawn>[2]) => ChildProcess;
   killTree?: (pid: number) => void;
   timeoutMs?: number;
-  /** An "Approve for me" run: re-checked as one it may run on its own, with modules from the system PowerShell directory only. */
+  /**
+   * An "Approve for me" run: re-checked as one it may run on its own, loading modules only from folders
+   * that need administrator rights to change (PowerShell's own and Program Files, where Windows keeps
+   * PackageManagement's Get-Package), never from the user's Documents.
+   */
   vettedOnly?: true;
 };
 
@@ -48,10 +52,13 @@ export function runDesktopAssistantCommand(command: string, signal: AbortSignal,
   }
   // Windows PowerShell may add default search paths during startup. Reset its
   // module path inside automatic scripts too, before a command can autoload.
-  const moduleScope = deps.vettedOnly ? "$env:PSModulePath = $PSHOME + '\\Modules'; " : '';
+  // The script asks Windows for Program Files instead of reading the environment.
+  const moduleScope = deps.vettedOnly
+    ? "$env:PSModulePath = $PSHOME + '\\Modules;' + [Environment]::GetFolderPath('ProgramFiles') + '\\WindowsPowerShell\\Modules'; " : '';
   const vettedEnv = deps.vettedOnly ? {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH')),
-    PSModulePath: path.win32.join(path.win32.dirname(exe), 'Modules'),
+    PSModulePath: [path.win32.join(path.win32.dirname(exe), 'Modules'),
+      path.win32.join(process.env.ProgramFiles || 'C:\\Program Files', 'WindowsPowerShell', 'Modules')].join(';'),
   } : undefined;
   // Errors become text instead of ending the script, and native output is read as UTF-8.
   const script = moduleScope + '$ProgressPreference = "SilentlyContinue"; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +

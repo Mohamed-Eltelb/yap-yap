@@ -14,6 +14,7 @@ function spawnFixture() {
 
 it('keeps an Approve-for-me check in system PowerShell with no profile or user module paths', async () => {
   vi.stubEnv('PSModulePath', 'C:\\Fixture\\UserModules');
+  vi.stubEnv('ProgramFiles', 'C:\\Program Files');
   const { child, dependencies, spawnProcess } = spawnFixture();
   const result = runDesktopAssistantCommand('Get-Date', new AbortController().signal, { ...dependencies, vettedOnly: true });
   expect(spawnProcess).toHaveBeenCalledTimes(1);
@@ -22,10 +23,12 @@ it('keeps an Approve-for-me check in system PowerShell with no profile or user m
   expect(options.shell).toBe(false);
   expect(args).toEqual(expect.arrayContaining(['-NoProfile', '-NonInteractive']));
   expect(Object.entries(options.env ?? {}).filter(([name]) => name.toUpperCase() === 'PSMODULEPATH')).toEqual([
-    ['PSModulePath', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules'],
+    ['PSModulePath', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules'],
   ]);
   const script = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
   expect(script).toMatch(/^\$env:PSModulePath = \$PSHOME /);
+  expect(script).toContain("[Environment]::GetFolderPath('ProgramFiles') + '\\WindowsPowerShell\\Modules'");
+  expect(script).not.toContain('Documents');
   expect(script).toContain('Get-Date');
   child.emit('close', 0);
   await expect(result).resolves.toMatchObject({ exitCode: 0 });
