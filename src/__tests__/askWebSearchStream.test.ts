@@ -182,3 +182,25 @@ describe('Ask anything streams its answer to show a search as it happens', () =>
     await expect(processTranscriptWithLlm('Hi?', 'ask', provider('anthropic'), options)).rejects.toThrow('Overloaded');
   });
 });
+
+describe('Ask anything answers without search when a search breaks partway', () => {
+  it('Groq: an error event in the stream retries the question without search', async () => {
+    // What Groq's gpt-oss sent when it tried to run a PowerShell command through its browser tool.
+    const broken = [
+      ...sse([{ choices: [{ delta: { executed_tools: [{ name: 'browser.run', arguments: '{"cmd":["pwsh"]}' }] } }] }]),
+      'event: error\ndata: {"error":{"message":"Internal Server Error","type":"internal_server_error","status_code":500}}\n\n',
+    ];
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(streamed(broken))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: 'Firefox 162.0.1 is the latest.' } }] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const out = await processTranscriptWithLlm('Is my Firefox up to date?', 'ask', provider('groq', { llmModel: 'openai/gpt-oss-120b' }), options);
+
+    expect(out.answer).toBe('Firefox 162.0.1 is the latest.');
+    expect(out.searchedWeb).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string).tools).toBeUndefined();
+  });
+});

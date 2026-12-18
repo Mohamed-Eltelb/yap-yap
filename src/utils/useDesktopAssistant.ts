@@ -238,6 +238,13 @@ export function useDesktopAssistant(options: AssistantOptions) {
         if (turn !== current || current.abort.signal.aborted) return;
         const output = result.answer || result.finalText;
         const offer = desktopAssistantOffer(output);
+        // A command written after a web search is still shown, but always waits for the user's approval:
+        // a web page could have steered it. Other markers stay ignored after a search.
+        const searchedCommand = result.searchedWeb && latest.current.commands ? desktopAssistantRunProposal(output) : undefined;
+        if (searchedCommand) {
+          bridge?.ownerUpdate({ id: current.id, phase: 'propose-command', command: searchedCommand, approval: 'ask' });
+          return;
+        }
         if (!result.searchedWeb) {
           if (output.trim() === desktopAssistantDrawMarker) {
             bridge?.ownerUpdate({ id: current.id, phase: 'mark-screen' });

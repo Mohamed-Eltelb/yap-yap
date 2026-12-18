@@ -252,14 +252,15 @@ it.each([
 
 it.each([
   { answer: '[[YAP_RUN:ipconfig]]', expected: 'propose-command' },
-  { answer: '[[YAP_RUN:ipconfig]]', searchedWeb: true, expected: 'answered' },
+  // Written after a web search: still shown, but always for approval, even under Full access.
+  { answer: '[[YAP_RUN:ipconfig]]', searchedWeb: true, expected: 'propose-command', approval: 'ask' },
   { answer: '[[YAP_RUN:ipconfig]]', commands: false, expected: 'answered' },
   { answer: '[[YAP_RUN:ipconfig]] and [[YAP_RUN:whoami]]', expected: 'answered' },
-])('proposes a command for review only from a plain, unsearched reply with commands on: %j', async ({ expected, commands, ...reply }) => {
+])('proposes a command for review only from a single marker with commands on: %j', async ({ expected, commands, approval, ...reply }) => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.transcribe.mockResolvedValueOnce('What is my IP address?');
   mocks.answer.mockResolvedValueOnce(reply);
-  render(<TestOwner commands={commands} />);
+  render(<TestOwner commands={commands} commandApproval="full" />);
   await act(async () => emit({ kind: 'start', id: 'ip', session: 's' }));
   const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
   frame(true); frame(true); frame(true);
@@ -267,7 +268,7 @@ it.each([
   await act(async () => emit({ kind: 'ask', id: 'ip' }));
   expect(mocks.answer.mock.calls[0][3].desktopAssistant.commands).toBe(commands ?? true);
   expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
-    id: 'ip', phase: expected, ...(expected === 'propose-command' ? { command: 'ipconfig' } : {}),
+    id: 'ip', phase: expected, ...(expected === 'propose-command' ? { command: 'ipconfig', approval: approval ?? 'full' } : {}),
   }));
 });
 

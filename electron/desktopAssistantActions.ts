@@ -69,8 +69,16 @@ export function desktopAssistantRunProposal(text: string): string | undefined {
   const trimmed = text.trim();
   const start = trimmed.lastIndexOf(runMarker);
   if (start < 0 || !trimmed.endsWith(']]') || trimmed.slice(0, start).includes('[[YAP_')) return undefined;
-  const command = trimmed.slice(start + runMarker.length, -2).trim();
+  const command = withoutCmdPipeEscapes(trimmed.slice(start + runMarker.length, -2).trim());
   return command && !command.includes('[[YAP_') ? command : undefined;
+}
+
+/**
+ * Models used to Command Prompt write a pipe as ^|, even when asked not to. In PowerShell the ^ becomes a
+ * stray argument and the command fails, so it is removed outside quotes. The card shows the result.
+ */
+function withoutCmdPipeEscapes(command: string): string {
+  return command.split(/('(?:[^']|'')*'|"[^"]*")/).map((part, index) => index % 2 ? part : part.replace(/\^\|/g, '|')).join('');
 }
 export const desktopAssistantActionInstructions = [
   ...(Object.keys(diagnostics) as (keyof typeof diagnostics)[]), ...settingsIds,

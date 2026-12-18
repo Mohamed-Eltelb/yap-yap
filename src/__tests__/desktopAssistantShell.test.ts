@@ -19,6 +19,9 @@ function harness() {
 
 it('reads only a run marker that ends the reply, and only commands a person can read on the card', () => {
   expect(desktopAssistantRunProposal('[[YAP_RUN:Get-PSDrive C]]')).toBe('Get-PSDrive C');
+  // Command Prompt pipe escapes break PowerShell; they are removed, but never inside quotes.
+  expect(desktopAssistantRunProposal("[[YAP_RUN:Get-Process ^| Where-Object { $_.Name -eq 'a^|b' } ^| Select-Object Name]]"))
+    .toBe("Get-Process | Where-Object { $_.Name -eq 'a^|b' } | Select-Object Name");
   expect(desktopAssistantRunProposal('Sure: [[YAP_RUN:whoami]] then more')).toBeUndefined();
   expect(desktopAssistantRunProposal('[[YAP_RUN:]]')).toBeUndefined();
   expect(desktopAssistantCommand('ipconfig /all')).toBe('ipconfig /all');
