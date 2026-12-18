@@ -22,7 +22,7 @@ it('offers Ask assistant in place of Quick dictate when the assistant is availab
   (window as { yapyap?: unknown }).yapyap = { desktopAssistant: { start } };
   sidebar();
   expect(screen.queryByText('Quick dictate')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Ask assistant' }));
+  fireEvent.click(screen.getByRole('button', { name: /Ask assistant/ }));
   expect(start).toHaveBeenCalledOnce();
 });
 

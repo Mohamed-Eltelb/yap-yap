@@ -10,7 +10,6 @@ import {
   Monitor,
   Moon,
   Settings,
-  Sparkles,
   TextQuote,
   Sun,
   WandSparkles,
@@ -21,6 +20,8 @@ import { ActiveNav, AppearanceMode, CleanupLevel, DictationMode, ProviderConfig,
 import { SetupCard } from './SetupCard';
 import { UpdateCard } from './UpdateCard';
 import { YapLogo } from './YapLogo';
+import { Orb } from './ui/thinking-orbs';
+import { formatDesktopAssistantShortcut } from './DesktopAssistantSetting';
 
 const appearanceModes = {
   light: { label: 'Light', Icon: Sun, next: 'dark' },
@@ -48,9 +49,8 @@ interface Props {
   onOpenImport?: () => void;
   onDismissImport?: () => void;
   onDismissQuickCard: () => void;
-  /** Windows only: the Ask assistant card replaces Quick dictate. */
-  dismissedAssistantCard?: boolean;
-  onDismissAssistantCard?: () => void;
+  /** Shown under Ask assistant, which replaces Quick dictate where the assistant runs (Windows). */
+  assistantShortcut?: string;
   isRecording: boolean;
 }
 
@@ -73,12 +73,12 @@ export function Sidebar({
   onOpenImport,
   onDismissImport,
   onDismissQuickCard,
-  dismissedAssistantCard = false,
-  onDismissAssistantCard,
+  assistantShortcut,
   isRecording,
 }: Props) {
   const assistant = window.yapyap?.desktopAssistant;
   const [assistantError, setAssistantError] = useState(false);
+  const shortcutLabel = assistantShortcut && assistantShortcut !== 'off' ? formatDesktopAssistantShortcut(assistantShortcut) : undefined;
   const { label, Icon: AppearanceIcon, next } = appearanceModes[appearance];
   const appearanceLabel = `${label} theme. Switch to ${appearanceModes[next].label.toLowerCase()} theme`;
   const navItems: { id: ActiveNav; label: string; icon: React.ReactNode }[] = [
@@ -154,37 +154,29 @@ export function Sidebar({
         )}
 
         {assistant ? (
-          !dismissedAssistantCard && (
-            <div className="relative group">
-              <button
-                type="button"
-                onClick={() => {
-                  setAssistantError(false);
-                  void assistant.start().then(ok => setAssistantError(!ok)).catch(() => setAssistantError(true));
-                }}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-full bg-[var(--bg-card-solid)] shadow-xs text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-              >
-                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Ask assistant</span>
-              </button>
-              {assistantError && (
-                <p role="status" className="mt-1 text-center text-[11.5px] text-[var(--text-secondary)]">
-                  Not ready yet. Try again in a moment.
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDismissAssistantCard?.();
-                }}
-                aria-label="Dismiss Ask assistant card"
-                className="absolute -top-1.5 -right-1 w-4 h-4 rounded-full bg-zinc-400/80 hover:bg-zinc-600 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
-              >
-                <X className="w-2 h-2" strokeWidth={3} aria-hidden="true" />
-              </button>
-            </div>
-          )
+          <div>
+            <button
+              type="button"
+              className="yy-ask-assistant"
+              onClick={() => {
+                setAssistantError(false);
+                void assistant.start().then(ok => setAssistantError(!ok)).catch(() => setAssistantError(true));
+              }}
+            >
+              <span className="yy-ask-assistant-orb">
+                <Orb size={26} />
+              </span>
+              <span className="yy-ask-assistant-text">
+                <strong>Ask assistant</strong>
+                <small>{shortcutLabel ?? 'Answers, apps and commands'}</small>
+              </span>
+            </button>
+            {assistantError && (
+              <p role="status" className="mt-1 text-center text-[11.5px] text-[var(--text-secondary)]">
+                Not ready yet. Try again in a moment.
+              </p>
+            )}
+          </div>
         ) : !dismissedQuickCard && (
           <div className="relative group">
             <button

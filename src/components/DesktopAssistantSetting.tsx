@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { DESKTOP_ASSISTANT_SHORTCUTS, isDesktopAssistantShortcut, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
 
-/** The Desktop Assistant's row in the Shortcuts section. */
+const keysOf = (shortcut: string) => shortcut.replace('Control', 'Ctrl').split('+');
+
+/** "Control+Shift+F10" as "Ctrl + Shift + F10". */
+export const formatDesktopAssistantShortcut = (shortcut: string) => keysOf(shortcut).join(' + ');
+
+/**
+ * The Desktop Assistant's row in the Shortcuts section. It looks like the other shortcut rows,
+ * but picks from the shortcuts the assistant can register instead of recording keys.
+ */
 export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: DesktopAssistantShortcut; onChange: (item: DesktopAssistantShortcut) => void }) {
   const api = window.yapyap?.desktopAssistant;
   const [message, setMessage] = useState('');
@@ -21,16 +30,23 @@ export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: Desk
           Desktop Assistant
         </label>
         <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-          Ask a question, open an app or Windows Settings, or run a command. Suggested launches and commands show a review. Pause to send or press Esc to stop.
+          Press to ask, open apps, or run commands.
         </p>
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)] mt-0.5">{message}</p>}
       </div>
       <div className="yy-shortcut-controls">
-        <select id="desktop-assistant-shortcut" value={shortcut}
-          className="w-full rounded-md px-2 py-1.5 bg-[var(--bg-panel)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-          onChange={event => { if (isDesktopAssistantShortcut(event.target.value)) onChange(event.target.value); }}>
-          {DESKTOP_ASSISTANT_SHORTCUTS.map(item => <option key={item} value={item}>{item === 'off' ? 'Off' : item.replace('Control', 'Ctrl').split('+').join(' + ')}</option>)}
-        </select>
+        <div className="yy-shortcut-field yy-shortcut-pick">
+          <span className="yy-shortcut-edit" aria-hidden="true">
+            {shortcut === 'off'
+              ? <span className="yy-shortcut-hold">Off</span>
+              : keysOf(shortcut).map(key => <span key={key} className="yy-keycap">{key}</span>)}
+          </span>
+          <ChevronDown size={15} aria-hidden="true" className="yy-shortcut-pick-chevron" />
+          <select id="desktop-assistant-shortcut" value={shortcut}
+            onChange={event => { if (isDesktopAssistantShortcut(event.target.value)) onChange(event.target.value); }}>
+            {DESKTOP_ASSISTANT_SHORTCUTS.map(item => <option key={item} value={item}>{item === 'off' ? 'Off' : formatDesktopAssistantShortcut(item)}</option>)}
+          </select>
+        </div>
       </div>
     </div>
   );

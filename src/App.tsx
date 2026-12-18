@@ -2262,8 +2262,7 @@ export function App() {
         onUpdateProvider={updateProvider}
         dismissedQuickCard={appState.settings.dismissedQuickCard}
         onDismissQuickCard={() => updateSettings({ dismissedQuickCard: true })}
-        dismissedAssistantCard={appState.settings.dismissedAssistantCard === true}
-        onDismissAssistantCard={() => updateSettings({ dismissedAssistantCard: true })}
+        assistantShortcut={appState.settings.desktopAssistantShortcut}
         importApps={appState.settings.dismissedImportCard ? [] : otherApps.map(({ name, icon }) => ({ name, icon }))}
         onOpenImport={openImport}
         onDismissImport={() => updateSettings({ dismissedImportCard: true })}

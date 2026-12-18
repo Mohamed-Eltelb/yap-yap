@@ -739,6 +739,91 @@ textarea,
   white-space: normal;
 }
 
+/* The Desktop Assistant picks from fixed shortcuts: a native select sits over the keycaps. */
+.yy-shortcut-pick {
+  position: relative;
+}
+
+.yy-shortcut-pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.yy-shortcut-pick:focus-within {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 1px;
+}
+
+.yy-shortcut-pick .yy-shortcut-hold {
+  padding-left: 6px;
+}
+
+.yy-shortcut-pick-chevron {
+  flex-shrink: 0;
+  margin-right: 10px;
+  color: var(--text-secondary);
+}
+
+/* Sidebar: the assistant's own entry point, set apart from the plain cards around it. */
+.yy-ask-assistant {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px 8px 8px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background:
+    linear-gradient(var(--bg-card-solid), var(--bg-card-solid)) padding-box,
+    linear-gradient(135deg, color-mix(in srgb, var(--accent-blue) 70%, transparent), color-mix(in srgb, #a259ff 55%, transparent), color-mix(in srgb, var(--accent-blue) 25%, transparent)) border-box;
+  box-shadow: 0 2px 10px -4px color-mix(in srgb, var(--accent-blue) 45%, transparent);
+  text-align: left;
+  cursor: pointer;
+  transition: box-shadow 160ms ease, transform 160ms ease;
+}
+
+.yy-ask-assistant:hover {
+  box-shadow: 0 4px 16px -4px color-mix(in srgb, var(--accent-blue) 60%, transparent);
+}
+
+.yy-ask-assistant:active {
+  transform: scale(0.985);
+}
+
+.yy-ask-assistant-orb {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: var(--accent-blue);
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent-blue) 18%, transparent), color-mix(in srgb, #a259ff 10%, transparent) 70%);
+}
+
+.yy-ask-assistant-text {
+  display: grid;
+  min-width: 0;
+}
+
+.yy-ask-assistant-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.yy-ask-assistant-text small {
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .yy-shortcut-prompt {
   padding-left: 10px;
   color: var(--accent-blue);

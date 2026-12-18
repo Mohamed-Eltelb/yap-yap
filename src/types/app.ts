@@ -216,8 +216,6 @@ export interface SettingsState {
   /** Answers questions about a screen area. Unset uses the AI provider when its model reads images. */
   imageProvider?: ProviderId | 'none';
   dismissedQuickCard: boolean;
-  /** The sidebar's Ask assistant card (Windows) was dismissed. */
-  dismissedAssistantCard?: boolean;
   /** The sidebar offer to import from Wispr Flow or Typeless was dismissed or used. */
   dismissedImportCard: boolean;
   /** Last app version whose release notes were seen (or installed fresh). */
