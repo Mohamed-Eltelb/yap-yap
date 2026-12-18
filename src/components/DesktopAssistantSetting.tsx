@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
-import { DESKTOP_ASSISTANT_SHORTCUTS, isDesktopAssistantShortcut, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
+import { DESKTOP_ASSISTANT_SHORTCUTS, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
+import { SelectMenu } from './SelectMenu';
 
 const keysOf = (shortcut: string) => shortcut.replace('Control', 'Ctrl').split('+');
 
 /** "Control+Shift+F10" as "Ctrl + Shift + F10". */
 export const formatDesktopAssistantShortcut = (shortcut: string) => keysOf(shortcut).join(' + ');
+
+const shortcutOptions = DESKTOP_ASSISTANT_SHORTCUTS.map(item => item === 'off'
+  ? { value: item, label: 'Off', display: <span className="yy-shortcut-off">Off</span> }
+  : {
+    value: item,
+    label: formatDesktopAssistantShortcut(item),
+    display: <span className="yy-shortcut-keys">{keysOf(item).map(key => <span key={key} className="yy-keycap">{key}</span>)}</span>,
+  });
 
 /**
  * The Desktop Assistant's row in the Shortcuts section. It looks like the other shortcut rows,
@@ -26,27 +34,23 @@ export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: Desk
   return (
     <div className="yy-shortcut-row">
       <div>
-        <label htmlFor="desktop-assistant-shortcut" className="text-[13.5px] font-medium text-[var(--text-primary)]">
+        <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
           Desktop Assistant
-        </label>
+        </div>
         <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
           Press to ask, open apps, or run commands.
         </p>
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)] mt-0.5">{message}</p>}
       </div>
       <div className="yy-shortcut-controls">
-        <div className="yy-shortcut-field yy-shortcut-pick">
-          <span className="yy-shortcut-edit" aria-hidden="true">
-            {shortcut === 'off'
-              ? <span className="yy-shortcut-hold">Off</span>
-              : keysOf(shortcut).map(key => <span key={key} className="yy-keycap">{key}</span>)}
-          </span>
-          <ChevronDown size={15} aria-hidden="true" className="yy-shortcut-pick-chevron" />
-          <select id="desktop-assistant-shortcut" value={shortcut}
-            onChange={event => { if (isDesktopAssistantShortcut(event.target.value)) onChange(event.target.value); }}>
-            {DESKTOP_ASSISTANT_SHORTCUTS.map(item => <option key={item} value={item}>{item === 'off' ? 'Off' : formatDesktopAssistantShortcut(item)}</option>)}
-          </select>
-        </div>
+        <SelectMenu<DesktopAssistantShortcut>
+          id="desktop-assistant-shortcut"
+          label="Desktop Assistant shortcut"
+          className="yy-shortcut-select"
+          value={shortcut}
+          options={shortcutOptions}
+          onChange={onChange}
+        />
       </div>
     </div>
   );

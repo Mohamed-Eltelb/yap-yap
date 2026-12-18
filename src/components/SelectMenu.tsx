@@ -4,7 +4,8 @@ import { Check, ChevronDown } from 'lucide-react';
 interface Props<Value extends string> {
   label: string;
   value: Value;
-  options: readonly { value: Value; label: string; icon?: ReactNode }[];
+  /** `display` draws an option in place of its label (still used for type-ahead), like keycaps for a shortcut. */
+  options: readonly { value: Value; label: string; icon?: ReactNode; display?: ReactNode }[];
   onChange: (value: Value) => void;
   className?: string;
   id?: string;
@@ -143,7 +144,7 @@ export function SelectMenu<Value extends string>({
       >
         <span className="yy-select-value">
           {options[selected]?.icon}
-          <span>{options[selected]?.label ?? placeholder}</span>
+          {options[selected]?.display ?? <span>{options[selected]?.label ?? placeholder}</span>}
         </span>
         <ChevronDown size={16} aria-hidden="true" />
       </button>
@@ -162,7 +163,7 @@ export function SelectMenu<Value extends string>({
           >
             <span className="yy-select-value">
               {option.icon}
-              <span>{option.label}</span>
+              {option.display ?? <span>{option.label}</span>}
             </span>
             {showCheckmark && index === selected && <Check size={15} className="yy-option-check" aria-hidden="true" />}
           </div>

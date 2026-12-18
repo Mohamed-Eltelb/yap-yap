@@ -739,32 +739,37 @@ textarea,
   white-space: normal;
 }
 
-/* The Desktop Assistant picks from fixed shortcuts: a native select sits over the keycaps. */
-.yy-shortcut-pick {
-  position: relative;
-}
-
-.yy-shortcut-pick select {
-  position: absolute;
-  inset: 0;
+/* The Desktop Assistant picks from fixed shortcuts, so its field is a menu showing keycaps. */
+.yy-shortcut-select {
   width: 100%;
-  opacity: 0;
-  cursor: pointer;
 }
 
-.yy-shortcut-pick:focus-within {
-  outline: 2px solid var(--accent-blue);
-  outline-offset: 1px;
+.yy-shortcut-select .yy-select-trigger {
+  padding: 5px 10px 5px 5px;
 }
 
-.yy-shortcut-pick .yy-shortcut-hold {
-  padding-left: 6px;
+.yy-shortcut-select .yy-option {
+  padding: 5px;
 }
 
-.yy-shortcut-pick-chevron {
-  flex-shrink: 0;
-  margin-right: 10px;
+.yy-shortcut-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.yy-shortcut-keys .yy-keycap {
+  min-height: 24px;
+  padding: 3px 8px;
+  border-color: var(--border-subtle);
+  border-radius: 7px;
+  box-shadow: none;
+}
+
+.yy-shortcut-off {
+  padding: 3px 6px;
   color: var(--text-secondary);
+  font-size: 12px;
 }
 
 /*
