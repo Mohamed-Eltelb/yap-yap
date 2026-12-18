@@ -40,8 +40,16 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
 type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { shell: string } | { ownedButton: DesktopAssistantOwnedButton } | { control: DesktopAssistantClickTarget };
 
-/** Commands the model may run, each approved, to answer one question. */
+/** Main-process cap on started commands for one spoken question. */
 const DESKTOP_ASSISTANT_COMMAND_STEPS = 4;
+type CommandTurn = {
+  id: string;
+  session: string;
+  request: string;
+  attempts: Set<string>;
+  steps: { command: string; output: string }[];
+  lastResult?: string;
+};
 
 export function createDesktopAssistant(deps: {
   owner(): BrowserWindow | null;
@@ -63,11 +71,10 @@ export function createDesktopAssistant(deps: {
   let timer: NodeJS.Timeout | undefined;
   let commandAbort: AbortController | undefined;
   let lastExternalWindow: string | undefined;
-  /** What the user asked this turn, so a control can be picked by description. */
-  // Commands run for the current question, so a follow-up sees what was already tried.
-  let commandSteps: { command: string; output: string }[] = [];
+  let commandTurn: CommandTurn | undefined;
   /** The user's approval setting for this turn. Opening an installed app only launches it, so it needs no card unless it is "ask". */
   let turnApproval: DesktopAssistantCommandApproval = 'ask';
+  /** What the user asked this turn, so a control can be picked by description. */
   let turnRequest: string | undefined;
   let controlPick: { id: string; names: Set<string>; done(name?: string): void } | undefined;
   let rearming = false;
@@ -148,6 +155,8 @@ export function createDesktopAssistant(deps: {
     if (state && session) sendToOwner({ kind: 'cancel', id: state.id, session });
     session = undefined;
     appPages = undefined;
+    commandTurn = undefined;
+    turnRequest = undefined;
     approval.clear();
     commandAbort?.abort();
     commandAbort = undefined;
@@ -221,6 +230,8 @@ export function createDesktopAssistant(deps: {
     started = false;
     working = undefined;
     rearming = defer;
+    commandTurn = undefined;
+    turnRequest = undefined;
     approval.clear();
     if (message !== undefined) lastResult = message;
     const id = randomUUID();
@@ -730,27 +741,54 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  async function runApprovedCommand(id: string, command: string) {
+  function currentCommandTurn(id: string) {
+    return commandTurn?.id === id && commandTurn.session === session && started && overlay?.isVisible()
+      ? commandTurn : undefined;
+  }
+
+  function commandAttemptKey(command: string) {
+    // PowerShell ignores case and spacing outside quotes, so "GET-date" repeats "Get-Date"; text inside
+    // quotes is a path or value and stays exact. Only used to spot repeats, never to run or approve.
+    return command.trim().split(/('(?:[^']|'')*'|"[^"]*")/).map((part, index) => index % 2 ? part
+      : part.replace(/\s+/g, ' ').replace(/ *\| */g, ' | ').replace(/ *, */g, ',').toLowerCase()).join('');
+  }
+
+  function canAttemptCommand(turn: CommandTurn, command: string) {
+    const limited = turn.attempts.size >= DESKTOP_ASSISTANT_COMMAND_STEPS;
+    if (!limited && !turn.attempts.has(commandAttemptKey(command))) return true;
+    const reason = limited ? 'Reached the four-command limit for this request.' : 'I already tried that command for this request.';
+    nextTurn([reason, turn.lastResult].filter(Boolean).join('\n\n').slice(0, 1500));
+    return false;
+  }
+
+  /** `vetted`: an "Approve for me" run, which the shell re-checks as read-only and runs with system modules only. */
+  async function runApprovedCommand(id: string, command: string, vetted = false) {
+    const turn = currentCommandTurn(id);
+    if (!turn || !canAttemptCommand(turn, command)) return;
+    // Spend the attempt before dispatch. Failed, timed-out and aborted executions aren't free retries.
+    turn.attempts.add(commandAttemptKey(command));
     working = 'command';
     const abort = new AbortController();
     commandAbort = abort;
     update({ id, phase: 'thinking', activity: 'running', targetLabel: command.replace(/\s+/g, ' ').slice(0, 48) + (command.length > 48 ? '…' : '') });
-    const current = () => working === 'command' && currentThinkingTurn(id);
+    const current = () => working === 'command' && currentThinkingTurn(id) && currentCommandTurn(id) === turn && !abort.signal.aborted;
     try {
-      const result = await runDesktopAssistantCommand(command, abort.signal);
+      const result = vetted
+        ? await runDesktopAssistantCommand(command, abort.signal, { vettedOnly: true })
+        : await runDesktopAssistantCommand(command, abort.signal);
       if (!current()) return;
       const fallback = describeDesktopAssistantCommandResult(result);
-      if (!turnRequest || !session) { nextTurn(fallback); return; }
+      turn.lastResult = fallback;
       // The output answers the question the user asked ("Is Firefox installed?"), not the raw listing.
       working = 'answering';
       update({ id, phase: 'thinking', activity: 'answering' });
       const output = (result.timedOut ? '[stopped after 40 seconds]\n' : '') + (result.exitCode ? `[exit code ${result.exitCode}]\n` : '')
         + result.output.slice(0, 8_000) + (result.truncated || result.output.length > 8_000 ? '\n[output cut off]' : '');
       // Earlier outputs are shortened: the model needs to know what was tried, not every line it printed.
-      commandSteps = [...commandSteps.map(step => ({ command: step.command, output: step.output.slice(0, 2_000) })), { command, output }];
+      turn.steps = [...turn.steps.map(step => ({ command: step.command, output: step.output.slice(0, 2_000) })), { command, output }];
       timeWork();
-      // A few commands per question, each approved, so the model can look somewhere else when the first misses.
-      sendToOwner({ kind: 'explain-command', id, session, request: turnRequest, steps: commandSteps, fallback, more: commandSteps.length < DESKTOP_ASSISTANT_COMMAND_STEPS });
+      sendToOwner({ kind: 'explain-command', id, session: turn.session, request: turn.request, steps: turn.steps, fallback,
+        more: turn.attempts.size < DESKTOP_ASSISTANT_COMMAND_STEPS });
     } catch {
       if (current()) nextTurn('Windows couldn’t run that command.');
     } finally {
@@ -881,13 +919,13 @@ export function createDesktopAssistant(deps: {
     } else if (msg.phase === 'too-long' && state.phase === 'thinking' && !working) {
       sessionClock.verifyActivity();
       nextTurn('Try a shorter request.');
-    } else if (msg.phase === 'transcribed' && state.phase === 'thinking' && !working
+    } else if (msg.phase === 'transcribed' && state.phase === 'thinking' && !working && session && !currentCommandTurn(id)
       && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
       sessionClock.verifyActivity();
       timeWork();
       turnRequest = msg.text.trim();
       turnApproval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
-      commandSteps = [];
+      commandTurn = { id, session, request: turnRequest, attempts: new Set(), steps: [] };
       if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
         acceptOffer(id, offered.token);
         return;
@@ -942,7 +980,9 @@ export function createDesktopAssistant(deps: {
     } else if (msg.phase === 'propose-command' && currentThinkingTurn(id) && working === 'answering') {
       const command = desktopAssistantCommand(msg.command);
       const approval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
-      if (command && runsWithoutApproval(command, approval)) void runApprovedCommand(id, command);
+      const turn = currentCommandTurn(id);
+      if (!turn || (command && !canAttemptCommand(turn, command))) return;
+      if (command && runsWithoutApproval(command, approval)) void runApprovedCommand(id, command, approval === 'safe');
       else if (command) showActionPreview(id, { shell: command });
       else nextTurn('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {

@@ -80,7 +80,7 @@ interface Props {
 const COMMAND_CHOICES = [
   { id: 'off', label: 'Off', description: 'Never run commands. Opening apps still asks first.' },
   { id: 'ask', label: 'Ask for approval', description: 'Shows each command or app first; it runs only when you approve it.' },
-  { id: 'safe', label: 'Approve for me', description: 'Opens apps and runs commands that only read information on its own. Anything else asks first.' },
+  { id: 'safe', label: 'Approve for me', description: 'Opens apps and runs commands that only read information on its own, except reading a file’s contents. Anything else asks first.' },
   { id: 'full', label: 'Full access', description: 'Opens apps and runs every command without asking, including ones that change or delete things.' },
 ] as const;
 

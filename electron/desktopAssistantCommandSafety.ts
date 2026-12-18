@@ -72,7 +72,15 @@ export function isDesktopAssistantCommandApproval(value: unknown): value is Desk
   return value === 'ask' || value === 'safe' || value === 'full';
 }
 
-/** Whether a command the model proposed may run without the user pressing Run. */
+// Reading a file's contents only reads, but on its own it could hand private text to the AI provider.
+const readsFileContents = /(?:^|[\s|;({])(?:get-content|gc|cat|type)(?=$|[\s|;)}])/i;
+
+/**
+ * Whether a command the model proposed may run without the user pressing Run. "Approve for me" runs
+ * read-only commands that do not read a file's contents; "Full access" runs everything, as its
+ * setting says. Anything that may change the PC still shows its warning in "Ask".
+ */
 export function runsWithoutApproval(command: string, approval: DesktopAssistantCommandApproval): boolean {
-  return approval === 'full' || (approval === 'safe' && isReadOnlyDesktopAssistantCommand(command));
+  if (approval === 'full') return true;
+  return approval === 'safe' && isReadOnlyDesktopAssistantCommand(command) && !readsFileContents.test(command);
 }

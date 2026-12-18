@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
+import { runsWithoutApproval } from './desktopAssistantCommandSafety';
 
 /** Longest command the approval card shows and the assistant will run. */
 export const DESKTOP_ASSISTANT_COMMAND_MAX = 2_000;
@@ -26,6 +27,8 @@ export type DesktopAssistantShellDeps = {
   spawnProcess?: (exe: string, args: string[], options: Parameters<typeof spawn>[2]) => ChildProcess;
   killTree?: (pid: number) => void;
   timeoutMs?: number;
+  /** An "Approve for me" run: re-checked as one it may run on its own, with modules from the system PowerShell directory only. */
+  vettedOnly?: true;
 };
 
 function killProcessTree(pid: number) {
@@ -40,9 +43,18 @@ function killProcessTree(pid: number) {
 export function runDesktopAssistantCommand(command: string, signal: AbortSignal, deps: DesktopAssistantShellDeps = {}): Promise<DesktopAssistantCommandResult> {
   const exe = (deps.powerShell ?? desktopAssistantPowerShell)();
   const checked = desktopAssistantCommand(command);
-  if (!exe || !checked) return Promise.reject(new Error('Unavailable'));
+  if (!exe || !checked || (deps.vettedOnly && !runsWithoutApproval(checked, 'safe'))) {
+    return Promise.reject(new Error('Unavailable'));
+  }
+  // Windows PowerShell may add default search paths during startup. Reset its
+  // module path inside automatic scripts too, before a command can autoload.
+  const moduleScope = deps.vettedOnly ? "$env:PSModulePath = $PSHOME + '\\Modules'; " : '';
+  const vettedEnv = deps.vettedOnly ? {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH')),
+    PSModulePath: path.win32.join(path.win32.dirname(exe), 'Modules'),
+  } : undefined;
   // Errors become text instead of ending the script, and native output is read as UTF-8.
-  const script = '$ProgressPreference = "SilentlyContinue"; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
+  const script = moduleScope + '$ProgressPreference = "SilentlyContinue"; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
     '& {\n' + checked + '\n} 2>&1 | Out-String -Width 160; exit $LASTEXITCODE';
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   const start = deps.spawnProcess ?? spawn;
@@ -51,6 +63,7 @@ export function runDesktopAssistantCommand(command: string, signal: AbortSignal,
     if (signal.aborted) { reject(new Error('Cancelled')); return; }
     const child = start(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
       cwd: os.homedir() || path.dirname(exe), shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      ...(vettedEnv ? { env: vettedEnv } : {}),
     });
     let output = '';
     let truncated = false;

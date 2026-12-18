@@ -63,3 +63,18 @@ it('runs everything with Full access, nothing on its own with Ask', () => {
   expect(runsWithoutApproval('ipconfig', 'safe')).toBe(true);
   expect(runsWithoutApproval('ipconfig', 'ask')).toBe(false);
 });
+
+it('keeps file contents out of Approve for me, without calling them a change', () => {
+  for (const command of ['Get-Content C:/Users/me/notes.txt', 'gc notes.txt', 'cat notes.txt', 'type notes.txt', 'Get-ChildItem | Get-Content']) {
+    expect(isReadOnlyDesktopAssistantCommand(command)).toBe(true);
+    expect(runsWithoutApproval(command, 'safe')).toBe(false);
+    expect(runsWithoutApproval(command, 'full')).toBe(true);
+  }
+  // "Content" inside another word or a path is not a file read.
+  expect(runsWithoutApproval('Get-ChildItem C:/Content', 'safe')).toBe(true);
+});
+
+it('makes Approve for me and Full access different', () => {
+  expect(runsWithoutApproval('Stop-Process -Name notepad', 'safe')).toBe(false);
+  expect(runsWithoutApproval('Stop-Process -Name notepad', 'full')).toBe(true);
+});
