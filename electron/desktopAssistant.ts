@@ -231,6 +231,8 @@ export function createDesktopAssistant(deps: {
     working = undefined;
     rearming = defer;
     commandTurn = undefined;
+    // Every outcome joins the follow-up history, not only answers the model wrote.
+    if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, 1_500) });
     turnRequest = undefined;
     approval.clear();
     if (message !== undefined) lastResult = message;

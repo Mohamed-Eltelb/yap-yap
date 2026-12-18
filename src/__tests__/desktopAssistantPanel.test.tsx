@@ -137,9 +137,9 @@ it('warns on the card when a command can change the PC, and only then', () => {
   const state = { phase: 'preview' as const, id: 's', token: 't', title: 'Run this PowerShell command', command: 'Remove-Item C:/temp/x', run: true as const };
   const view = render(<DesktopAssistantPanelView state={{ ...state, changes: true }} control={vi.fn()} />);
   expect(screen.getByRole('button', { name: 'Run' }).getAttribute('aria-describedby')).toContain('-changes');
-  expect(screen.getByRole('group', { name: 'Command approval' }).textContent).toContain('This command can change your PC.');
+  expect(screen.getByRole('group', { name: 'Command approval' }).textContent).toContain('This command may change your PC or send data off it.');
   view.rerender(<DesktopAssistantPanelView state={{ ...state, command: 'ipconfig' }} control={vi.fn()} />);
-  expect(screen.getByRole('group', { name: 'Command approval' }).textContent).not.toContain('can change your PC');
+  expect(screen.getByRole('group', { name: 'Command approval' }).textContent).not.toContain('may change your PC');
 });
 
 it('renders command preview values with React text escaping and passes a replacement approval token', () => {

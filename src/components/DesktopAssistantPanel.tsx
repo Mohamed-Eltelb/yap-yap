@@ -169,7 +169,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
             {state.changes && (
               <p id={commandId + '-changes'} className="yy-assistant-command-warning">
                 <CircleAlert size={14} aria-hidden="true" />
-                This command can change your PC. Run it only if that is what you asked for.
+                This command may change your PC or send data off it. Run it only if that is what you asked for.
               </p>
             )}
             <div className="yy-assistant-approval-actions">

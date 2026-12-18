@@ -33,7 +33,9 @@ export type AssistantOwnerEvent =
   /** Answer the user's question from the output of a command they approved. `fallback` is shown if that fails. */
   | { kind: 'explain-command'; id: string; session: string; request: string; steps: { command: string; output: string }[]; fallback: string; more: boolean }
   | { kind: 'pick-control'; id: string; session: string; request: string; window: string; names: string[]; kinds: string[] }
-  | { kind: 'discard-speech'; id: string };
+  | { kind: 'discard-speech'; id: string }
+  /** How a turn ended (an answer, a highlight, a command's result), so a follow-up ("highlight it again") has the context. */
+  | { kind: 'remember'; session: string; question: string; answer: string };
 export type AssistantMicLevel = { id: string; level: number };
 export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }

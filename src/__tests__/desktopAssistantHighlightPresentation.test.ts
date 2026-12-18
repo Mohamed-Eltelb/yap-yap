@@ -715,6 +715,10 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: highlighting a
     send('assistant-markup:highlight-presented', highlight);
     await vi.advanceTimersByTimeAsync(0);
     expect(reply(panel).at(-1)).toBe('I highlighted “Disconnect” for a few seconds. There are 2 with that name; this is one of them.');
+    // The outcome joins the follow-up history, so "highlight it again" knows what "it" is.
+    expect(owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string }).filter(event => event?.kind === 'remember'))
+      .toEqual([{ kind: 'remember', session: expect.any(String), question: 'Highlight the button that ends the Discord call',
+        answer: 'I highlighted “Disconnect” for a few seconds. There are 2 with that name; this is one of them.' }]);
   });
 
   it('ignores a pick that is not one of the window’s controls', async () => {
