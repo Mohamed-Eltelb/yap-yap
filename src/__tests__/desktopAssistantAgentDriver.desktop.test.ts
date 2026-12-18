@@ -193,6 +193,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
       openApp: async () => false, ownWindow: (other) => other !== hwnd, captureWindow: async () => shot, patchDifference: () => 0,
       supportsImages: () => true, pauseEscape: () => {}, cursor: cursorPosition,
     });
+    if (foregroundWindow() !== hwnd) throw new Error('The test window is not in front, so nothing was sent');
     expect(await pointed.act({ action: 'click_at', ...point }, { ...observation, screenshot: shot }, signal)).toEqual({ ok: true });
     await sleep(100);
     expect(await log()).toBe('send;next;');

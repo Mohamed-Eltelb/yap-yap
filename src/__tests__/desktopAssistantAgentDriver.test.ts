@@ -233,6 +233,9 @@ it('types text exactly', async () => {
   // A line break is Shift+Enter; the script never presses Enter alone while typing.
   const typing = AGENT_SCRIPT.slice(AGENT_SCRIPT.indexOf('function Invoke-Type'), AGENT_SCRIPT.indexOf('function Invoke-Scroll'));
   expect(typing.match(/Combo\([^)]*\)/g)).toEqual(['Combo(@(0x10, 0x0D)', 'Combo(@(0x09)']);
+  // It says that it typed before it does, so being stopped in between cannot hide it.
+  expect(typing.indexOf("WriteLine('TYPED')")).toBeGreaterThan(0);
+  expect(typing.indexOf("WriteLine('TYPED')")).toBeLessThan(typing.search(/::(?:Text|Combo)\(/));
   // The longest text still fits in an environment variable; more than that is refused before anything starts.
   await driver.act({ action: 'type', text: 'م'.repeat(4000) }, seen([search]), signal);
   expect(runScript.mock.lastCall![1].YAPYAP_AGENT_TEXT.length).toBeLessThan(32_767);

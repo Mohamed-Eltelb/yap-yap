@@ -556,11 +556,12 @@ function Invoke-Type {
     }
     Assert-Pointer
     Assert-Ready
+    # Said before sending: if this process is stopped in between, the driver must not claim that nothing was typed.
+    if (!$typed) { $typed = $true; [Console]::Out.WriteLine('TYPED'); [Console]::Out.Flush() }
     # Enter alone could send the message.
     if ($piece.Value -match ('^(?:' + $breaks + ')')) { $sent = [YapYapAgent]::Combo(@(0x10, 0x0D)); $pause = 60 }
     elseif ($piece.Value -ceq ([string][char]9)) { $sent = [YapYapAgent]::Combo(@(0x09)); $pause = 60 }
     else { $sent = [YapYapAgent]::Text($piece.Value); $pause = 10 }
-    if (!$typed) { $typed = $true; [Console]::Out.WriteLine('TYPED'); [Console]::Out.Flush() }
     if (!$sent) { Stop-With 'LOST' }
     Start-Sleep -Milliseconds $pause
   }
