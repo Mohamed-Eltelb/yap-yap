@@ -4,7 +4,7 @@ import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, powerMonitor, s
 import { desktopAssistantTargetLabel, executeApprovedDesktopAssistantCommand, type DesktopAssistantCommand } from './desktopAssistantCommand';
 import { activateRegisteredDesktopAssistantApp } from './desktopAssistantPackagedApp';
 import { readRegisteredDesktopAssistantApps } from './desktopAssistantWindowsInventory';
-import { isDesktopAssistantCommandApproval, isReadOnlyDesktopAssistantCommand, runsWithoutApproval, type DesktopAssistantCommandApproval } from './desktopAssistantCommandSafety';
+import { isDesktopAssistantCommandApproval, isReadOnlyDesktopAssistantCommand, reachesAnotherComputer, runsWithoutApproval, type DesktopAssistantCommandApproval } from './desktopAssistantCommandSafety';
 import { matchInstalledPrograms, plainProgramName, readInstalledPrograms } from './desktopAssistantAppVersions';
 import { appLabelKey, spokenAppMatches, rankDesktopAssistantApp, sortedDesktopAssistantAppLabels, type DesktopAssistantAppQuery } from './desktopAssistantAppQuery';
 import { desktopAssistantApproval, DESKTOP_ASSISTANT_APPROVAL_MS, DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS } from './desktopAssistantApproval';
@@ -709,7 +709,8 @@ export function createDesktopAssistant(deps: {
     } else if ('shell' in action) {
       // The prompt asks for read-only commands, but only code can be trusted to say when one is not.
       update({ id, phase: 'preview', token, title: 'Run this PowerShell command', command: action.shell, run: true,
-        ...(isReadOnlyDesktopAssistantCommand(action.shell) ? {} : { changes: true as const }) });
+        // The card warns that the command may change the PC or send data off it.
+        ...(isReadOnlyDesktopAssistantCommand(action.shell) && !reachesAnotherComputer(action.shell) ? {} : { changes: true as const }) });
     } else if ('control' in action) {
       clickPreview = true;
       overlay?.setFocusable(false);

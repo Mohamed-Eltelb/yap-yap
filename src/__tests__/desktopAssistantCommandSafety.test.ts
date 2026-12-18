@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { isReadOnlyDesktopAssistantCommand, runsWithoutApproval } from '../../electron/desktopAssistantCommandSafety';
+import { isReadOnlyDesktopAssistantCommand, reachesAnotherComputer, runsWithoutApproval } from '../../electron/desktopAssistantCommandSafety';
 
 it.each([
   'ipconfig',
@@ -82,7 +82,7 @@ it('keeps other file reads out of Approve for me', () => {
   expect(runsWithoutApproval('ipconfig | Select-String IPv4', 'safe')).toBe(true);
 });
 
-it('asks before anything that reaches another machine in Approve for me, without calling it a change', () => {
+it('asks before anything that reaches another machine in Approve for me', () => {
   for (const command of ['ping example.com', 'nslookup data.example.com', 'Resolve-DnsName data.example.com', 'Test-Connection example.com',
     'Test-NetConnection example.com -Port 443', 'winget search firefox', "Get-ChildItem '\\\\server\\share'", 'Get-ChildItem //server/share',
     'Get-Service -ComputerName server']) {
@@ -90,6 +90,8 @@ it('asks before anything that reaches another machine in Approve for me, without
     expect(runsWithoutApproval(command, 'full')).toBe(true);
   }
   expect(isReadOnlyDesktopAssistantCommand('ping example.com')).toBe(true);
+  expect(reachesAnotherComputer('ping example.com')).toBe(true);
+  expect(reachesAnotherComputer('ipconfig /all')).toBe(false);
   expect(runsWithoutApproval('winget list', 'safe')).toBe(true);
   expect(runsWithoutApproval('Get-ChildItem $env:LOCALAPPDATA', 'safe')).toBe(true);
 });

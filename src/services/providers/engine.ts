@@ -2021,7 +2021,7 @@ export async function explainDesktopAssistantCommand(
   more = false, onWebSearch?: () => void,
   /** Earlier questions and answers this session, so a follow-up ("check it for me") keeps its meaning. */
   previous: readonly { question: string; answer: string }[] = [],
-): Promise<string> {
+): Promise<{ text: string; searchedWeb: boolean }> {
   const base = 'You are Yap Yap, a desktop assistant. The user asked a question, and Yap Yap looked it up on their PC (a PowerShell command, or Windows’ own records). ' +
     `Answer the user's question directly, in at most ${words} words, in the language they asked in, as plain text without Markdown. ` +
     'Lead with the answer ("Yes, Firefox 162.0.1 is installed."), then only details that matter. Never ask the user to look something up, run something or give you a path: find it out yourself. ' +
@@ -2035,7 +2035,9 @@ export async function explainDesktopAssistantCommand(
     // Without a search, a model asked for the latest version tends to invent one.
     : 'You cannot search the web this time. Never guess facts from outside this PC, such as the latest released version: say you could not check them.');
   const user = JSON.stringify(previous.length ? { previous, question: request, steps } : { question: request, steps });
-  return (await callLlmWithWebSearch(provider, system(true), user, () => system(false), onWebSearch, signal)).text;
+  // searchedWeb comes from the reply itself: onWebSearch only fires for streamed replies, and Gemini's are not.
+  const out = await callLlmWithWebSearch(provider, system(true), user, () => system(false), onWebSearch, signal);
+  return { text: out.text, searchedWeb: out.searchedWeb === true };
 }
 
 /**

@@ -378,6 +378,10 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     expect(propose('Remove-Item C:/temp/old.log').preview).toMatchObject({ run: true, changes: true });
   });
 
+  it('warns on a read-only command that contacts another computer', () => {
+    expect(propose('nslookup data.example.com').preview).toMatchObject({ run: true, changes: true });
+  });
+
   it('shows the whole command, runs nothing until Run, and runs it once', async () => {
     const { owner, panel, preview } = propose('ipconfig | Select-String IPv4');
     expect(preview).toMatchObject({ phase: 'preview', title: 'Run this PowerShell command', command: 'ipconfig | Select-String IPv4', run: true });

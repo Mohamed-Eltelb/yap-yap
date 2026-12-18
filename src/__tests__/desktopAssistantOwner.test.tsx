@@ -287,7 +287,7 @@ it('asks the model which visible control the user described, only for the curren
 
 it('answers the question from an approved command\u2019s output, and falls back to the output if that fails', async () => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
-  mocks.explain.mockResolvedValueOnce('Yes, Firefox 162.0.1 is installed. [[YAP_RUN:del x]]').mockRejectedValueOnce(new Error('offline'));
+  mocks.explain.mockResolvedValueOnce({ text: 'Yes, Firefox 162.0.1 is installed. [[YAP_RUN:del x]]', searchedWeb: false }).mockRejectedValueOnce(new Error('offline'));
   render(<TestOwner />);
   await act(async () => emit({ kind: 'start', id: 'c', session: 's' }));
   // The conversation so far goes along, so "check it for me" keeps its meaning.
@@ -303,7 +303,7 @@ it('answers the question from an approved command\u2019s output, and falls back 
 
 it('turns a follow-up command from the model into a new approval, only when more are allowed', async () => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
-  mocks.explain.mockResolvedValue('Not there; checking the per-user apps.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]');
+  mocks.explain.mockResolvedValue({ text: 'Not there; checking the per-user apps.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]', searchedWeb: false });
   render(<TestOwner />);
   await act(async () => emit({ kind: 'start', id: 'm', session: 's' }));
   const event = { kind: 'explain-command' as const, id: 'm', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true };
@@ -318,7 +318,7 @@ it.each(['safe', 'full'] as const)('always asks before a follow-up command writt
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.explain.mockImplementation(async (...args: unknown[]) => {
     (args[6] as () => void)();
-    return 'The docs say to check this.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]';
+    return { text: 'The docs say to check this.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]', searchedWeb: true };
   });
   render(<TestOwner commandApproval={approval} />);
   await act(async () => emit({ kind: 'start', id: 'w', session: 's' }));
@@ -327,9 +327,19 @@ it.each(['safe', 'full'] as const)('always asks before a follow-up command writt
   expect(report).toHaveBeenLastCalledWith({ id: 'w', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'ask' });
 });
 
+it('asks when the reply reports a web search that was never streamed, as Gemini does', async () => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.explain.mockResolvedValue({ text: 'The docs say to check this.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]', searchedWeb: true });
+  render(<TestOwner commandApproval="full" />);
+  await act(async () => emit({ kind: 'start', id: 'g', session: 's' }));
+  await act(async () => emit({ kind: 'explain-command', id: 'g', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true }));
+  expect(report).not.toHaveBeenCalledWith({ id: 'g', phase: 'searching' });
+  expect(report).toHaveBeenLastCalledWith({ id: 'g', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'ask' });
+});
+
 it('keeps the chosen mode for a follow-up command written without a web search', async () => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
-  mocks.explain.mockResolvedValue('Checking the per-user apps.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]');
+  mocks.explain.mockResolvedValue({ text: 'Checking the per-user apps.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]', searchedWeb: false });
   render(<TestOwner commandApproval="full" />);
   await act(async () => emit({ kind: 'start', id: 'f', session: 's' }));
   await act(async () => emit({ kind: 'explain-command', id: 'f', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true }));

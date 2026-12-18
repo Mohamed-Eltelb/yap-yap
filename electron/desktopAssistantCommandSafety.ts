@@ -89,6 +89,11 @@ const reachesNetwork = [
   /\s-(?:computername|cn|cimsession|session|pssession)\b/i,
 ];
 
+/** Whether a command can contact another computer, which is how data could leave this PC. */
+export function reachesAnotherComputer(command: string): boolean {
+  return reachesNetwork.some(rule => rule.test(command));
+}
+
 /**
  * Whether a command the model proposed may run without the user pressing Run. "Approve for me" runs
  * read-only commands that stay on this PC and do not read a file's contents; "Full access" runs
