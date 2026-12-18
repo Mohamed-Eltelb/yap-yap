@@ -117,16 +117,27 @@ html.desktop-assistant-mode #splash { display: none; }
   user-select: text;
 }
 .yy-assistant-answer { margin: 0; color: var(--yy-assistant-ink); }
-div.yy-assistant-answer > p { margin: 0; }
-div.yy-assistant-answer > * + * { margin-top: 6px; }
-.yy-assistant-answer-list {
-  margin: 0;
-  padding-inline-start: 18px;
-  white-space: normal;
+/* Rendered Markdown: the scroll area keeps text's own line breaks, so its layout is reset here. */
+.yy-assistant-detail .yy-answer-markdown { white-space: normal; }
+.yy-assistant-detail .yy-answer-markdown > * { margin: 0; }
+.yy-assistant-detail .yy-answer-markdown > * + * { margin-top: 6px; }
+.yy-assistant-detail .yy-answer-markdown :is(ul, ol) { padding-inline-start: 18px; }
+.yy-assistant-detail .yy-answer-markdown li + li { margin-top: 3px; }
+.yy-assistant-detail .yy-answer-markdown li::marker { color: var(--yy-assistant-muted); }
+.yy-assistant-detail .yy-answer-markdown :is(h1, h2, h3, h4, h5, h6) { font-size: inherit; }
+.yy-assistant-detail .yy-answer-markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--yy-assistant-inset);
+  font-size: 12.5px;
 }
-/* The app's base styles remove list markers; these lists need them. */
-ul.yy-assistant-answer-list { list-style: disc outside; }
-ol.yy-assistant-answer-list { list-style: decimal outside; }
+.yy-assistant-detail .yy-answer-markdown pre {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--yy-assistant-inset);
+  white-space: pre-wrap;
+}
+.yy-assistant-detail .yy-answer-markdown pre code { padding: 0; background: none; }
 .yy-assistant-answer-list li + li { margin-top: 3px; }
 .yy-assistant-answer-list li::marker { color: var(--yy-assistant-muted); }
 .yy-assistant-answer,

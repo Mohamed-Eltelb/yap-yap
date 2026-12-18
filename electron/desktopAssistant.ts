@@ -40,6 +40,8 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
 type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { shell: string } | { ownedButton: DesktopAssistantOwnedButton } | { control: DesktopAssistantClickTarget };
 
+/** Longest answer text the panel accepts: a detailed answer (2,400 characters) with room to spare. */
+const DESKTOP_ASSISTANT_ANSWER_MAX = 2_500;
 /** Main-process cap on started commands for one spoken question. */
 const DESKTOP_ASSISTANT_COMMAND_STEPS = 4;
 type CommandTurn = {
@@ -232,7 +234,7 @@ export function createDesktopAssistant(deps: {
     rearming = defer;
     commandTurn = undefined;
     // Every outcome joins the follow-up history, not only answers the model wrote.
-    if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, 1_500) });
+    if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX) });
     turnRequest = undefined;
     approval.clear();
     if (message !== undefined) lastResult = message;
@@ -761,7 +763,7 @@ export function createDesktopAssistant(deps: {
       }, abort.signal);
       if (current()) {
         const message = advice && result.ok ? advice : [result.message, advice].filter(Boolean).join('\n\n');
-        nextTurn(message.slice(0, 1_500));
+        nextTurn(message.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX));
       }
     } catch {
       if (current()) nextTurn('Windows couldn’t run that command.');
@@ -786,7 +788,7 @@ export function createDesktopAssistant(deps: {
     const limited = turn.attempts.size >= DESKTOP_ASSISTANT_COMMAND_STEPS;
     if (!limited && !turn.attempts.has(commandAttemptKey(command))) return true;
     const reason = limited ? 'Reached the four-command limit for this request.' : 'I already tried that command for this request.';
-    nextTurn([reason, turn.lastResult].filter(Boolean).join('\n\n').slice(0, 1500));
+    nextTurn([reason, turn.lastResult].filter(Boolean).join('\n\n').slice(0, DESKTOP_ASSISTANT_ANSWER_MAX));
     return false;
   }
 
@@ -927,7 +929,7 @@ export function createDesktopAssistant(deps: {
       return;
     }
     if (msg.phase === 'region-answered' && regionAnswerId === id && state.phase === 'thinking'
-      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
+      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= DESKTOP_ASSISTANT_ANSWER_MAX) {
       nextTurn(msg.text);
       return;
     }
@@ -1017,13 +1019,13 @@ export function createDesktopAssistant(deps: {
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
       startDrawing();
     } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'
-      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
+      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= DESKTOP_ASSISTANT_ANSWER_MAX) {
       update({ phase: 'thinking', id, activity: 'answering', message: msg.text });
     } else if (msg.phase === 'answered' && state.phase === 'thinking' && working === 'answering'
-      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
+      && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= DESKTOP_ASSISTANT_ANSWER_MAX) {
       nextTurn(msg.text);
     } else if (msg.phase === 'offer' && state.phase === 'thinking' && working === 'answering'
-      && isDesktopAssistantSettings(msg.action) && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= 1_500) {
+      && isDesktopAssistantSettings(msg.action) && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= DESKTOP_ASSISTANT_ANSWER_MAX) {
       nextTurn(msg.text, false, msg.action);
     }
   }

@@ -2,8 +2,12 @@ import type { DesktopAssistantSettings } from '../../electron/desktopAssistantAc
 
 const asksForDetail = /\b(?:in detail|more detail|more background|go deeper|elaborate|step[- ]by[- ]step|walk me through|long(?:er)? answer|comprehensive|thorough(?:ly)?|in depth)\b|(?:بالتفصيل|تفاصيل أكتر|تفاصيل أكثر|خطوة بخطوة|شرح مفصل)/iu;
 
+/**
+ * Room for an answer to a question. Confirmations of actions (opening an app, a highlight) are Yap Yap's
+ * own one-liners and never use this; a question gets a full answer, and the panel scrolls.
+ */
 export function desktopAssistantAnswerBudget(transcript: string): { words: number; characters: number } {
-  return asksForDetail.test(transcript) ? { words: 200, characters: 1_500 } : { words: 65, characters: 560 };
+  return asksForDetail.test(transcript) ? { words: 300, characters: 2_400 } : { words: 150, characters: 1_200 };
 }
 
 /** Do not show a model simply echoing the original speech before its answer. */
@@ -25,9 +29,8 @@ export function withoutDesktopAssistantEcho(text: string, speech: string, final:
 }
 
 /**
- * The panel shows plain text, but models still write Markdown now and then, mostly after a web search,
- * even when told not to. Only unambiguous Markdown is removed: single * and _ are left alone, because
- * they also appear in paths, wildcards and names (*.log, my_file).
+ * A finished answer is rendered as Markdown, but the text streamed in before it is not, so its
+ * unambiguous Markdown is removed. Single * and _ stay: paths and wildcards use them (*.log, my_file).
  */
 export function withoutDesktopAssistantMarkdown(text: string): string {
   return text
@@ -41,11 +44,11 @@ export function withoutDesktopAssistantMarkdown(text: string): string {
 
 /** Bound text shown in the tiny HUD, including provider output that ignores its instructions. */
 export function boundDesktopAssistantAnswer(text: string, budget: ReturnType<typeof desktopAssistantAnswerBudget>, final: boolean): string {
-  const clean = withoutDesktopAssistantMarkdown(text).trim();
+  const clean = (final ? text : withoutDesktopAssistantMarkdown(text)).trim();
   if (!clean) return '';
-  // A list cut partway reads as broken, and the panel scrolls, so a list gets the detailed answer's room.
-  if ((clean.match(/^[ \t]*(?:[-•]|\d{1,2}[.)])[ \t]+\S/gmu) ?? []).length >= 2) {
-    budget = { words: Math.max(budget.words, 200), characters: Math.max(budget.characters, 1_500) };
+  // A list cut partway reads as broken, so a list gets the detailed answer's room.
+  if ((clean.match(/^[ \t]*(?:[-*+•]|\d{1,2}[.)])[ \t]+\S/gmu) ?? []).length >= 2) {
+    budget = { words: Math.max(budget.words, 300), characters: Math.max(budget.characters, 2_400) };
   }
   const words = clean.match(/\S+/gu) ?? [];
   if (words.length <= budget.words && clean.length <= budget.characters) return clean;

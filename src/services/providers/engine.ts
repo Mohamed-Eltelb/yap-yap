@@ -1513,7 +1513,7 @@ async function requestWithWebSearch(
   let lineBuffer = '';
   const watchChunk = (chunk: string) => {
     watch(chunk);
-    if (!onAnswerPreview || signal?.aborted || preview.length >= 1_500) return;
+    if (!onAnswerPreview || signal?.aborted || preview.length >= 2_500) return;
     lineBuffer += chunk;
     const lines = lineBuffer.split('\n');
     lineBuffer = lines.pop() ?? '';
@@ -1535,7 +1535,7 @@ async function requestWithWebSearch(
       } catch { /* Incomplete, non-data and [DONE] events have no preview text. */ }
     }
     if (fresh) {
-      preview = (preview + fresh).slice(0, 1_500);
+      preview = (preview + fresh).slice(0, 2_500);
       onAnswerPreview(preview);
     }
   };
@@ -2125,7 +2125,7 @@ export async function askDesktopAssistantImage(
       : provider.id === 'gemini' ? json.candidates?.[0]?.content?.parts?.filter(part => !part.thought).map(part => part.text ?? '').join('')
       : json.content?.filter(part => part.type === 'text').map(part => part.text ?? '').join(''))?.trim();
     if (!answer || /\[\[YAP_/i.test(answer)) throw new Error();
-    return answer.slice(0, 1_500);
+    return answer.slice(0, 2_500);
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof ImageModelError) throw error;

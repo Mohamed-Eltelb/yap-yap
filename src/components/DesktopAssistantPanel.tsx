@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Copy, PenLine, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
+import { AnswerMarkdown } from './AnswerMarkdown';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
 
@@ -57,42 +58,6 @@ function LiveAnswer({ text }: { text: string }) {
       <span className="yy-assistant-answer-tail" key={frame.sequence}>{frame.text.slice(frame.from)}</span>
       <span className="yy-assistant-answer-caret" aria-hidden="true" />
     </p>
-  );
-}
-
-const listItem = /^[ \t]*(?:([-•])|(\d{1,2})[.)])[ \t]+(.*)$/u;
-
-/**
- * A finished answer is plain text. Lines written as "- item" or "1. item" become a real list, so a
- * wrapped item lines up under its own text instead of sliding back under the dash.
- */
-function AnswerText({ text }: { text: string }) {
-  type Block = { kind: 'text'; lines: string[] } | { kind: 'list'; ordered: boolean; start: number; items: string[] };
-  const blocks: Block[] = [];
-  for (const line of text.split('\n')) {
-    const item = listItem.exec(line);
-    const last = blocks.at(-1);
-    if (item) {
-      const ordered = !item[1];
-      if (last?.kind === 'list' && last.ordered === ordered) last.items.push(item[3]);
-      else blocks.push({ kind: 'list', ordered, start: ordered ? Number(item[2]) : 1, items: [item[3]] });
-    } else if (last?.kind === 'text') last.lines.push(line);
-    else blocks.push({ kind: 'text', lines: [line] });
-  }
-  return (
-    <div className="yy-assistant-answer" dir="auto">
-      {blocks.map((block, index) => {
-        if (block.kind === 'list') {
-          const items = block.items.map((item, at) => <li key={at}>{item}</li>);
-          return block.ordered
-            ? <ol key={index} className="yy-assistant-answer-list" start={block.start}>{items}</ol>
-            : <ul key={index} className="yy-assistant-answer-list">{items}</ul>;
-        }
-        // Blank lines around a list are spacing the list already has.
-        const body = block.lines.join('\n').replace(/^\n+|\n+$/g, '');
-        return body ? <p key={index}>{body}</p> : null;
-      })}
-    </div>
   );
 }
 
@@ -242,7 +207,8 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
               >
                 {streaming
                   ? <LiveAnswer key={state.id} text={answer} />
-                  : <AnswerText text={answer} />}
+                  // Finished answers render like Ask Anything's: models write lists, bold and code now and then.
+                  : <AnswerMarkdown text={answer} className="yy-assistant-answer" />}
               </div>
               {canCopy && (
                 <button

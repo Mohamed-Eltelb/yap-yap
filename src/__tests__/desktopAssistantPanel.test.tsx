@@ -271,11 +271,20 @@ it('shows a marked area with the model it will go to, and lets the user remove i
   expect(control).toHaveBeenCalledExactlyOnceWith('drop-attachment');
 });
 
-it('shows "-" and "1." lines of an answer as real lists, keeping the text around them', () => {
+it('shows Markdown lists in an answer as real lists, keeping the text around them', () => {
   const message = 'Firefox has other channels:\n\n- ESR – longer security updates.\n- Beta – the next version.\n\nTo switch:\n1. Download it.\n2. Install it.';
   render(<DesktopAssistantPanelView state={{ phase: 'listening', message, id: 't' }} control={vi.fn()} />);
   const response = screen.getByLabelText('Assistant response');
   expect([...response.querySelectorAll('p')].map(p => p.textContent)).toEqual(['Firefox has other channels:', 'To switch:']);
   expect([...response.querySelectorAll('ul > li')].map(li => li.textContent)).toEqual(['ESR – longer security updates.', 'Beta – the next version.']);
   expect([...response.querySelectorAll('ol > li')].map(li => li.textContent)).toEqual(['Download it.', 'Install it.']);
+});
+
+it('renders bold, code and code blocks in a finished answer instead of showing Markdown symbols', () => {
+  const message = 'Run **ipconfig** or `Get-NetIPAddress`:\n\n```\nGet-NetIPAddress -AddressFamily IPv4\n```';
+  render(<DesktopAssistantPanelView state={{ phase: 'listening', message, id: 't' }} control={vi.fn()} />);
+  const response = screen.getByLabelText('Assistant response');
+  expect(response.textContent).not.toMatch(/\*\*|`/);
+  expect(response.querySelector('strong')?.textContent).toBe('ipconfig');
+  expect(response.querySelector('pre code')?.textContent).toBe('Get-NetIPAddress -AddressFamily IPv4\n');
 });

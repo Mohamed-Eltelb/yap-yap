@@ -4,20 +4,20 @@ import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, withoutDeskt
 describe('short voice assistant answers', () => {
   it('keeps normal brief answers intact', () => {
     const budget = desktopAssistantAnswerBudget('What won the awards?');
-    expect(budget).toEqual({ words: 65, characters: 560 });
+    expect(budget).toEqual({ words: 150, characters: 1_200 });
     expect(boundDesktopAssistantAnswer('It won the best game award.', budget, true))
       .toBe('It won the best game award.');
   });
 
   it('caps both streamed and final answers, with ellipsis only in the final answer', () => {
     const budget = desktopAssistantAnswerBudget('What is AM4?');
-    const answer = Array.from({length: 80}, () => 'word').join(' ');
+    const answer = Array.from({length: 180}, () => 'word').join(' ');
     const preview = boundDesktopAssistantAnswer(answer, budget, false);
-    expect(preview.split(' ')).toHaveLength(65);
+    expect(preview.split(' ')).toHaveLength(150);
     expect(preview).not.toContain('…');
     expect(boundDesktopAssistantAnswer(answer, budget, true)).toBe(preview + '…');
-    expect(boundDesktopAssistantAnswer('字'.repeat(640), budget, true)).toHaveLength(560);
-    expect(boundDesktopAssistantAnswer('🌕'.repeat(640), budget, false)).toHaveLength(560);
+    expect(boundDesktopAssistantAnswer('字'.repeat(1_300), budget, true)).toHaveLength(1_200);
+    expect(boundDesktopAssistantAnswer('🌕'.repeat(1_300), budget, false)).toHaveLength(1_200);
   });
 
   it('suppresses the literal spoken question in a partial or final model echo', () => {
@@ -29,14 +29,14 @@ describe('short voice assistant answers', () => {
   });
 
   it('makes room for detail only when the user requests it', () => {
-    expect(desktopAssistantAnswerBudget('Explain it in detail.')).toEqual({ words: 200, characters: 1500 });
-    expect(desktopAssistantAnswerBudget('اشرح بالتفصيل')).toEqual({ words: 200, characters: 1500 });
+    expect(desktopAssistantAnswerBudget('Explain it in detail.')).toEqual({ words: 300, characters: 2_400 });
+    expect(desktopAssistantAnswerBudget('اشرح بالتفصيل')).toEqual({ words: 300, characters: 2_400 });
   });
 });
 
 describe('Markdown in assistant answers', () => {
   const budget = { words: 200, characters: 1_500 };
-  it('shows a list the model wrote in Markdown as plain text', () => {
+  it('shows streamed text the model wrote in Markdown as plain text', () => {
     expect(boundDesktopAssistantAnswer([
       '## Channels',
       'Firefox offers several release channels besides the **Rapid** release:',
@@ -44,7 +44,7 @@ describe('Markdown in assistant answers', () => {
       '- **ESR (Extended Support Release)** – longer security updates.',
       '* **Beta** – next version in testing.',
       'See [Mozilla](https://www.mozilla.org/firefox/channel/) or run `Get-Date`.',
-    ].join('\n'), budget, true)).toBe([
+    ].join('\n'), budget, false)).toBe([
       'Channels',
       'Firefox offers several release channels besides the Rapid release:',
       '',
@@ -55,13 +55,13 @@ describe('Markdown in assistant answers', () => {
   });
 
   it('leaves single asterisks and underscores in paths and wildcards alone', () => {
-    expect(boundDesktopAssistantAnswer('Delete *.log files in C:\\my_logs\\old_files.', budget, true)).toBe('Delete *.log files in C:\\my_logs\\old_files.');
+    expect(boundDesktopAssistantAnswer('Delete *.log files in C:\\my_logs\\old_files.', budget, false)).toBe('Delete *.log files in C:\\my_logs\\old_files.');
   });
 });
 
 it('gives a list answer room to finish instead of cutting an item partway', () => {
-  const item = (name: string) => `- ${name} – ${'a preview build with its own schedule and purpose '.repeat(2).trim()}.`;
+  const item = (name: string) => `- ${name} – ${'a preview build with its own schedule and purpose '.repeat(5).trim()}.`;
   const list = ['Firefox comes in several release channels:', item('Standard'), item('ESR'), item('Beta'), item('Nightly')].join('\n');
-  expect(list.split(/\s+/).length).toBeGreaterThan(65);
+  expect(list.split(/\s+/).length).toBeGreaterThan(150);
   expect(boundDesktopAssistantAnswer(list, desktopAssistantAnswerBudget('What channels are there?'), true)).toBe(list);
 });
