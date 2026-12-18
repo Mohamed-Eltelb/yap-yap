@@ -816,6 +816,8 @@ textarea,
   gap: 9px;
   width: 100%;
   padding: 8px 10px 8px 8px;
+  /* An edge of its own, so the card never melts into the sidebar, whatever the theme or state. */
+  border: 1px solid var(--border-subtle);
   border-radius: 14px;
   background: var(--bg-card-solid);
   box-shadow: var(--shadow-card);
@@ -826,7 +828,8 @@ textarea,
 }
 
 .yy-ask-assistant:hover {
-  background: color-mix(in srgb, var(--bg-hover) 60%, var(--bg-card-solid));
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
 }
 
 .yy-ask-assistant:active {
@@ -874,14 +877,19 @@ textarea,
 
 .yy-ask-assistant-keys kbd {
   padding: 1px 5px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   border-radius: 5px;
-  background: var(--bg-keycap);
-  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
   font-family: inherit;
   font-size: 10px;
   font-weight: 500;
   line-height: 1.4;
+}
+
+/* On hover the card darkens, so the keys turn to the card color to keep standing out. */
+.yy-ask-assistant:hover .yy-ask-assistant-keys kbd {
+  background: var(--bg-card-solid);
 }
 
 .yy-shortcut-prompt {
