@@ -114,4 +114,7 @@ it('reads task markers only when they stand alone', () => {
     expect(isDesktopAssistantActionOutput(text)).toBe(true);
   }
   expect(isDesktopAssistantActionOutput('Sure. [[YAP_TASK]]')).toBe(false);
+  // An ordinary reply that happens to start with brackets is an answer, and is shown.
+  expect(isDesktopAssistantActionOutput('[[1]] is a footnote')).toBe(false);
+  expect(desktopAssistantTaskMarker('[[1]] is a footnote')).toBeUndefined();
 });

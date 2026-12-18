@@ -572,7 +572,18 @@ function judgeRisk(action: AgentAction, observation: AgentObservation): 'risky' 
 /** Cards are hidden before cutting, so a cut cannot leave most of a number behind. */
 const clean = (text: unknown, max: number) => cut(redactAgentValue(typeof text === 'string' ? text : ''), max);
 
-export function modelObservation(observation: AgentObservation) {
+declare const modelObservationBrand: unique symbol;
+/**
+ * What leaves the main process. Only `modelObservation` makes one: the brand exists in types alone, so a raw
+ * `AgentObservation` (stamps, bounds, window handles, secret values) cannot be passed where this is wanted.
+ */
+export type ModelObservation = ModelObservationShape & { readonly [modelObservationBrand]: true };
+
+type ModelObservationShape = ReturnType<typeof buildModelObservation>;
+
+export const modelObservation = (observation: AgentObservation): ModelObservation => buildModelObservation(observation) as ModelObservation;
+
+function buildModelObservation(observation: AgentObservation) {
   return {
     window: {
       title: clean(observation.window.title, NAME_CHARS),
