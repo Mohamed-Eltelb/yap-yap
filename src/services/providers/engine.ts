@@ -842,7 +842,7 @@ export async function transcribeAudio(
  * How a desktop assistant answer is formatted. The panel renders it as Markdown; headings and tables
  * are too big for it.
  */
-const DESKTOP_ASSISTANT_ANSWER_FORMAT = 'Format with simple Markdown: "-" or numbered lists, **bold** for a key term, `code` for a command or path, and a code block for a longer command. Do not use headings or tables.';
+const DESKTOP_ASSISTANT_ANSWER_FORMAT = 'Format with simple Markdown: "-" or numbered lists, **bold** for a key term, `code` for a command or path, and a code block for a longer command. Do not use headings or tables. Markdown is for the answer text only: a [[YAP_ marker stays bare, with no backticks inside or around it.';
 
 /**
  * How long a desktop assistant answer should be, said once and the same way in every assistant prompt.

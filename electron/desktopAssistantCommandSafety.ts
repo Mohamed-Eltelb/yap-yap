@@ -85,10 +85,11 @@ const readsFileContents = [
 const reachesNetwork = [
   word('ping|nslookup|resolve-dnsname|test-connection|test-netconnection|tnc'),
   /\bwinget(?:\.exe)?\s+(?:search|show)\b/i,
-  // A \\server path starts a word or a quoted string. A doubled backslash after a drive or a registry
-  // hive (C:\\Users, HKLM:\\Software), as models often write paths, stays on this PC.
-  /(?:^|[\s'"(=,;|])\\\\[\w.$-]/,
-  /\/\/[\w.-]/,
+  // A \\server path starts a word, a quoted string or a -Param: value; \\?\UNC\server is one too.
+  // A doubled backslash after a drive or a registry hive (C:\\Users, HKLM:\\Software), as models often
+  // write paths, stays on this PC.
+  /(?:^|[\s'"(=,;|]|-\w+:)\\\\[\w.$?-]/,
+  /\/\/[\w.?-]/,
   /\s-(?:computername|cn|cimsession|session|pssession)\b/i,
 ];
 

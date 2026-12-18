@@ -110,4 +110,10 @@ it('treats only a path that starts with \\\\ as another computer, not a doubled 
   expect(reachesAnotherComputer('Get-Item "\\\\nas.local\\docs"')).toBe(true);
   expect(reachesAnotherComputer("Test-Path -Path '\\\\$env:COMPUTERNAME\\c$'")).toBe(true);
   expect(reachesAnotherComputer('Invoke-RestMethod https://api.ipify.org')).toBe(true);
+  // PowerShell's -Param:value form, and the long-path UNC prefix.
+  for (const command of ['Get-ChildItem -Path:\\\\server\\share', 'Get-ChildItem -LiteralPath:\\\\nas\\docs',
+    'Get-ChildItem \\\\?\\UNC\\server\\share', "Get-ChildItem '\\\\?\\UNC\\server\\share'", 'Get-ChildItem //?/UNC/server/share']) {
+    expect(reachesAnotherComputer(command)).toBe(true);
+    expect(runsWithoutApproval(command, 'safe')).toBe(false);
+  }
 });

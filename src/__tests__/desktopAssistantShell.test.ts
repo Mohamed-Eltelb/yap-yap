@@ -24,6 +24,11 @@ it('reads only a run marker that ends the reply, and only commands a person can 
     .toBe("Get-Process | Where-Object { $_.Name -eq 'a^|b' } | Select-Object Name");
   expect(desktopAssistantRunProposal('Sure: [[YAP_RUN:whoami]] then more')).toBeUndefined();
   expect(desktopAssistantRunProposal('[[YAP_RUN:]]')).toBeUndefined();
+  // The panel renders Markdown, so models sometimes quote the command or fence the marker.
+  expect(desktopAssistantRunProposal('Checking the network. [[YAP_RUN:`Get-NetIPAddress -AddressFamily IPv4`]]')).toBe('Get-NetIPAddress -AddressFamily IPv4');
+  expect(desktopAssistantRunProposal('Checking.\n```powershell\n[[YAP_RUN:Get-PSDrive C]]\n```')).toBe('Get-PSDrive C');
+  // A backtick that is part of the command stays.
+  expect(desktopAssistantRunProposal('[[YAP_RUN:Write-Output "a`tb"]]')).toBe('Write-Output "a`tb"');
   expect(desktopAssistantCommand('ipconfig /all')).toBe('ipconfig /all');
   expect(desktopAssistantCommand('Get-Date\r\nGet-Location')).toBe('Get-Date\nGet-Location');
   expect(desktopAssistantCommand('del\u202e txt.exe')).toBeUndefined();

@@ -66,10 +66,12 @@ const runMarker = '[[YAP_RUN:';
  * Models sometimes lead in with a sentence ("Let me check."); the one marker must end the reply.
  */
 export function desktopAssistantRunProposal(text: string): string | undefined {
-  const trimmed = text.trim();
+  // The panel renders Markdown, so a model may fence the marker or quote the command in backticks.
+  // A backtick is PowerShell's escape character, and a fence after ]] would drop the command.
+  const trimmed = text.trim().replace(/\n?```[a-z]*\s*(\[\[YAP_RUN:[\s\S]*\]\])\s*```$/i, '\n$1');
   const start = trimmed.lastIndexOf(runMarker);
   if (start < 0 || !trimmed.endsWith(']]') || trimmed.slice(0, start).includes('[[YAP_')) return undefined;
-  const command = withoutCmdPipeEscapes(trimmed.slice(start + runMarker.length, -2).trim());
+  const command = withoutCmdPipeEscapes(trimmed.slice(start + runMarker.length, -2).trim().replace(/^`([^`]+)`$/, '$1').trim());
   return command && !command.includes('[[YAP_') ? command : undefined;
 }
 
