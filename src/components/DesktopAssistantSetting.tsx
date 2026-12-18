@@ -7,12 +7,18 @@ const keysOf = (shortcut: string) => shortcut.replace('Control', 'Ctrl').split('
 /** "Control+Shift+F10" as "Ctrl + Shift + F10". */
 export const formatDesktopAssistantShortcut = (shortcut: string) => keysOf(shortcut).join(' + ');
 
+// The field shows keycaps like the other shortcut rows; the open menu lists the keys as quieter text.
 const shortcutOptions = DESKTOP_ASSISTANT_SHORTCUTS.map(item => item === 'off'
-  ? { value: item, label: 'Off', display: <span className="yy-shortcut-off">Off</span> }
+  ? { value: item, label: 'Off', display: <span className="yy-shortcut-off">Off</span>, menuDisplay: <span className="yy-shortcut-option">Off</span> }
   : {
     value: item,
     label: formatDesktopAssistantShortcut(item),
     display: <span className="yy-shortcut-keys">{keysOf(item).map(key => <span key={key} className="yy-keycap">{key}</span>)}</span>,
+    menuDisplay: (
+      <span className="yy-shortcut-option">
+        {keysOf(item).map((key, index) => <span key={key}>{index > 0 && <span className="yy-shortcut-plus">+</span>}{key}</span>)}
+      </span>
+    ),
   });
 
 /**
