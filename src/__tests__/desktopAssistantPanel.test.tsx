@@ -270,3 +270,12 @@ it('shows a marked area with the model it will go to, and lets the user remove i
   fireEvent.click(screen.getByRole('button', { name: 'Remove screen area' }));
   expect(control).toHaveBeenCalledExactlyOnceWith('drop-attachment');
 });
+
+it('shows "-" and "1." lines of an answer as real lists, keeping the text around them', () => {
+  const message = 'Firefox has other channels:\n\n- ESR – longer security updates.\n- Beta – the next version.\n\nTo switch:\n1. Download it.\n2. Install it.';
+  render(<DesktopAssistantPanelView state={{ phase: 'listening', message, id: 't' }} control={vi.fn()} />);
+  const response = screen.getByLabelText('Assistant response');
+  expect([...response.querySelectorAll('p')].map(p => p.textContent)).toEqual(['Firefox has other channels:', 'To switch:']);
+  expect([...response.querySelectorAll('ul > li')].map(li => li.textContent)).toEqual(['ESR – longer security updates.', 'Beta – the next version.']);
+  expect([...response.querySelectorAll('ol > li')].map(li => li.textContent)).toEqual(['Download it.', 'Install it.']);
+});

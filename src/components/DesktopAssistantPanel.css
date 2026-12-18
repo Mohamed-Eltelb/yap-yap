@@ -117,6 +117,15 @@ html.desktop-assistant-mode #splash { display: none; }
   user-select: text;
 }
 .yy-assistant-answer { margin: 0; color: var(--yy-assistant-ink); }
+div.yy-assistant-answer > p { margin: 0; }
+div.yy-assistant-answer > * + * { margin-top: 6px; }
+.yy-assistant-answer-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  white-space: normal;
+}
+.yy-assistant-answer-list li + li { margin-top: 3px; }
+.yy-assistant-answer-list li::marker { color: var(--yy-assistant-muted); }
 .yy-assistant-answer,
 .yy-assistant-answer-tail { user-select: text; }
 .yy-assistant-answer-tail { animation: yy-assistant-ink-in 140ms ease-out; }
