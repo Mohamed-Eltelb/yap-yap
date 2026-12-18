@@ -74,6 +74,26 @@ it('keeps file contents out of Approve for me, without calling them a change', (
   expect(runsWithoutApproval('Get-ChildItem C:/Content', 'safe')).toBe(true);
 });
 
+it('keeps other file reads out of Approve for me', () => {
+  for (const command of ['Select-String -Path C:/Users/me/notes.txt -Pattern bank', 'Get-ChildItem C:/Users/me | Select-String bank', 'Format-Hex C:/Users/me/key.bin']) {
+    expect(runsWithoutApproval(command, 'safe')).toBe(false);
+  }
+  // Filtering a program's own output is not a file read.
+  expect(runsWithoutApproval('ipconfig | Select-String IPv4', 'safe')).toBe(true);
+});
+
+it('asks before anything that reaches another machine in Approve for me, without calling it a change', () => {
+  for (const command of ['ping example.com', 'nslookup data.example.com', 'Resolve-DnsName data.example.com', 'Test-Connection example.com',
+    'Test-NetConnection example.com -Port 443', 'winget search firefox', "Get-ChildItem '\\\\server\\share'", 'Get-ChildItem //server/share',
+    'Get-Service -ComputerName server']) {
+    expect(runsWithoutApproval(command, 'safe')).toBe(false);
+    expect(runsWithoutApproval(command, 'full')).toBe(true);
+  }
+  expect(isReadOnlyDesktopAssistantCommand('ping example.com')).toBe(true);
+  expect(runsWithoutApproval('winget list', 'safe')).toBe(true);
+  expect(runsWithoutApproval('Get-ChildItem $env:LOCALAPPDATA', 'safe')).toBe(true);
+});
+
 it('makes Approve for me and Full access different', () => {
   expect(runsWithoutApproval('Stop-Process -Name notepad', 'safe')).toBe(false);
   expect(runsWithoutApproval('Stop-Process -Name notepad', 'full')).toBe(true);

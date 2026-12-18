@@ -12,9 +12,9 @@ vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcri
 
 let emit: (event: AssistantOwnerEvent) => void;
 const report = vi.fn();
-function TestOwner({ commands = true }: { commands?: boolean }) {
+function TestOwner({ commands = true, commandApproval }: { commands?: boolean; commandApproval?: 'ask' | 'safe' | 'full' }) {
   useDesktopAssistant({
-    active: true, commands, dictionaryWords: ['Typeless', 'Wispr Flow'],
+    active: true, commands, commandApproval, dictionaryWords: ['Typeless', 'Wispr Flow'],
     provider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
     answerProvider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
     microphoneId: 'default', strongNoiseReduction: false, spokenLanguages: [], languageVariants: [],
@@ -290,4 +290,26 @@ it('turns a follow-up command from the model into a new approval, only when more
   expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'ask' });
   await act(async () => emit({ ...event, more: false }));
   expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'answered', text: 'Not there; checking the per-user apps.' });
+});
+
+it.each(['safe', 'full'] as const)('always asks before a follow-up command written after a web search, even in %s mode', async approval => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.explain.mockImplementation(async (...args: unknown[]) => {
+    (args[6] as () => void)();
+    return 'The docs say to check this.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]';
+  });
+  render(<TestOwner commandApproval={approval} />);
+  await act(async () => emit({ kind: 'start', id: 'w', session: 's' }));
+  await act(async () => emit({ kind: 'explain-command', id: 'w', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true }));
+  expect(report).toHaveBeenCalledWith({ id: 'w', phase: 'searching' });
+  expect(report).toHaveBeenLastCalledWith({ id: 'w', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'ask' });
+});
+
+it('keeps the chosen mode for a follow-up command written without a web search', async () => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.explain.mockResolvedValue('Checking the per-user apps.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]');
+  render(<TestOwner commandApproval="full" />);
+  await act(async () => emit({ kind: 'start', id: 'f', session: 's' }));
+  await act(async () => emit({ kind: 'explain-command', id: 'f', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true }));
+  expect(report).toHaveBeenLastCalledWith({ id: 'f', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'full' });
 });

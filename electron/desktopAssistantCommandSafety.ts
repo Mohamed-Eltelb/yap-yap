@@ -72,15 +72,30 @@ export function isDesktopAssistantCommandApproval(value: unknown): value is Desk
   return value === 'ask' || value === 'safe' || value === 'full';
 }
 
+const word = (names: string) => new RegExp(`(?:^|[\\s|;({])(?:${names})(?:\\.exe)?(?=$|[\\s|;)}])`, 'i');
 // Reading a file's contents only reads, but on its own it could hand private text to the AI provider.
-const readsFileContents = /(?:^|[\s|;({])(?:get-content|gc|cat|type)(?=$|[\s|;)}])/i;
+// Select-String reads the files it is given by path or from a file listing; on other output it only filters.
+const readsFileContents = [
+  word('get-content|gc|cat|type|format-hex|fhx'),
+  /\b(?:select-string|sls)\b[^|;]*-(?:path|literalpath)\b/i,
+  /\b(?:get-childitem|gci|dir|ls|get-item|gi)\b[\s\S]*\|\s*(?:select-string|sls)\b/i,
+];
+// Reaching another machine: a host name can carry data out, and a \\server path sends the user's sign-in
+// to that server. Checked on the whole command, because quoted text is where such a path would hide.
+const reachesNetwork = [
+  word('ping|nslookup|resolve-dnsname|test-connection|test-netconnection|tnc'),
+  /\bwinget(?:\.exe)?\s+(?:search|show)\b/i,
+  /\\\\|\/\/[\w.-]/,
+  /\s-(?:computername|cn|cimsession|session|pssession)\b/i,
+];
 
 /**
  * Whether a command the model proposed may run without the user pressing Run. "Approve for me" runs
- * read-only commands that do not read a file's contents; "Full access" runs everything, as its
- * setting says. Anything that may change the PC still shows its warning in "Ask".
+ * read-only commands that stay on this PC and do not read a file's contents; "Full access" runs
+ * everything, as its setting says. Commands written after a web search always ask (see the owner).
  */
 export function runsWithoutApproval(command: string, approval: DesktopAssistantCommandApproval): boolean {
   if (approval === 'full') return true;
-  return approval === 'safe' && isReadOnlyDesktopAssistantCommand(command) && !readsFileContents.test(command);
+  return approval === 'safe' && isReadOnlyDesktopAssistantCommand(command)
+    && ![...readsFileContents, ...reachesNetwork].some(rule => rule.test(command));
 }
