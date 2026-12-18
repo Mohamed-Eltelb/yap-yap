@@ -848,7 +848,7 @@ const DESKTOP_ASSISTANT_ANSWER_FORMAT = 'Format with simple Markdown: "-" or num
  * How long a desktop assistant answer should be, said once and the same way in every assistant prompt.
  * Actions are confirmed by Yap Yap itself, so this is only about answering questions.
  */
-const DESKTOP_ASSISTANT_ANSWER_LENGTH = 'Make the answer as long as the question needs and no longer: one or two sentences for a fact or a yes-or-no question, short numbered steps for a how-to, and a short list for a question about several things. Write more only when the user asks for detail or an explanation, and never more than 300 words.';
+const DESKTOP_ASSISTANT_ANSWER_LENGTH = 'Make the answer as long as the question needs and no longer: one or two sentences for a fact or a yes-or-no question, short numbered steps for a how-to, and a list for a question about several things, each item a single short sentence. Write more only when the user asks for detail or an explanation, and never more than 300 words.';
 
 export async function processTranscriptWithLlm(
   transcript: string,

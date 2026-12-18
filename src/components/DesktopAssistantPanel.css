@@ -110,13 +110,18 @@ html.desktop-assistant-mode #splash { display: none; }
   overflow: auto;
   overscroll-behavior: contain;
   overflow-anchor: none;
-  scrollbar-width: thin;
-  scrollbar-color: #858585 transparent;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
 }
 .yy-assistant-answer { margin: 0; color: var(--yy-assistant-ink); }
+/* A slim thumb with no arrow buttons. scrollbar-width/scrollbar-color would replace these rules with
+   Windows' own scrollbar, arrows included. */
+.yy-assistant-detail::-webkit-scrollbar { width: 4px; }
+.yy-assistant-detail::-webkit-scrollbar-button { display: none; }
+.yy-assistant-detail::-webkit-scrollbar-track { background: transparent; }
+.yy-assistant-detail::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 999px; }
+.yy-assistant-detail::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.38); }
 /* Rendered Markdown: the scroll area keeps text's own line breaks, so its layout is reset here. */
 .yy-assistant-detail .yy-answer-markdown { white-space: normal; }
 .yy-assistant-detail .yy-answer-markdown > * { margin: 0; }
