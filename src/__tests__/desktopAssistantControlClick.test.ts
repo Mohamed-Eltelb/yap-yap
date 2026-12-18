@@ -1,5 +1,9 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
-import { createDesktopAssistantControlClick } from '../../electron/desktopAssistantControlClick';
+import { createDesktopAssistantControlClick, desktopAssistantClickScript } from '../../electron/desktopAssistantControlClick';
+import { GLIDE_SCRIPT } from '../../electron/desktopAssistantGlideScript';
+import { desktopAssistantPowerShell } from '../../electron/desktopAssistantWindowsInventory';
 
 const stamp = '94,60,135,100|42,7,-2|invoke';
 const found = `${stamp}\nReload\nRouter - Comet`;
@@ -49,10 +53,71 @@ it('refuses risky labels and controls whose real name is risky, and never acts o
 });
 
 it('reports a real mouse click as done, and anything else as not done', async () => {
-  for (const [result, expected] of [['clicked', true], ['invoked', true], ['', false], ['clicked twice', false]] as const) {
+  for (const [result, expected] of [['clicked', true], ['invoked', true], ['', false], ['clicked twice', false],
+    ['MOVED', false], ['CHANGED', false], ['WINDOW', false], ['covered', false]] as const) {
     const probe = vi.fn(async (_hwnd: string, _label: string, phase: string) => phase === 'invoke' ? result : found);
     const click = createDesktopAssistantControlClick({ foreground: () => '55', probe });
     const target = await click.inspect('55', 'Reload', () => true, signal);
     expect(await click.activate(target!, () => true, signal)).toBe(expected);
   }
 });
+
+it('uses the shared glide, and fits on a Windows command line', () => {
+  expect(desktopAssistantClickScript).toContain(GLIDE_SCRIPT);
+  // Nothing else may move or press the mouse.
+  expect(desktopAssistantClickScript.replace(GLIDE_SCRIPT, '')).not.toMatch(/::(?:MoveTo|Button)\(/);
+  expect(Buffer.from(desktopAssistantClickScript, 'utf16le').toString('base64').length).toBeLessThan(30_000);
+});
+
+// The real glide code over a pretend mouse: the class replaces the user32 calls, so nothing on this PC moves.
+const pretendMouse = String.raw`
+$ErrorActionPreference = 'Stop'
+class YapYapDesk {
+  static [int[]]$At = @(0, 0)
+  static [int]$Moves = 0
+  static [int]$NudgeAfterMove = -1
+  static [int]$Wall = 100000
+  static [string]$Pressed = ''
+  static [int[]] Position() { return [YapYapDesk]::At }
+  static [void] MoveTo([int]$x, [int]$y) {
+    [YapYapDesk]::Moves++
+    [YapYapDesk]::At = @([Math]::Min($x, [YapYapDesk]::Wall), $y)
+  }
+  static [void] Button([uint32]$flags) { [YapYapDesk]::Pressed += "$flags;" }
+}
+`;
+const scenarios = String.raw`
+function Start-Sleep { param([int]$Milliseconds)
+  # The user's hand moves while the script waits after the given step.
+  if ([YapYapDesk]::Moves -eq [YapYapDesk]::NudgeAfterMove) { [YapYapDesk]::At = @(([YapYapDesk]::At[0] + $script:nudge), [YapYapDesk]::At[1]); [YapYapDesk]::NudgeAfterMove = -1 }
+}
+function Show-Run([int]$after, [int]$by, [scriptblock]$check, [int]$wall = 100000) {
+  [YapYapDesk]::At = @(-900, 40); [YapYapDesk]::Moves = 0; [YapYapDesk]::Pressed = ''; [YapYapDesk]::Wall = $wall
+  [YapYapDesk]::NudgeAfterMove = $after; $script:nudge = $by
+  $said = Invoke-YapYapGlideClick 600 -300 $check
+  '{0}|{1}|{2}' -f $said, [YapYapDesk]::Moves, [YapYapDesk]::Pressed
+}
+Show-Run -1 0 { }
+Show-Run 8 4 { }
+Show-Run 8 3 { }
+Show-Run 20 4 { }
+Show-Run -1 0 { [YapYapDesk]::At = @(700, -300) }
+Show-Run -1 0 { return 'CHANGED' }
+Show-Run 20 9 { return 'covered' }
+Show-Run -1 0 { } 500
+`;
+
+it.skipIf(process.platform !== 'win32')('never clicks once the mouse was moved or the check refuses', async () => {
+  const encoded = Buffer.from(`${pretendMouse}${GLIDE_SCRIPT}${scenarios}`, 'utf16le').toString('base64');
+  const { stdout } = await promisify(execFile)(desktopAssistantPowerShell()!, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true });
+  expect(stdout.trim().split(/\r?\n/)).toEqual([
+    'clicked|20|2;4;',
+    'MOVED|8|', // moved during the glide
+    'clicked|20|2;4;', // three pixels are a trembling hand
+    'MOVED|20|', // moved while settling
+    'MOVED|20|', // moved while the control was being checked
+    'CHANGED|20|',
+    'MOVED|20|', // moved wins, so the caller does not fall back to UI Automation
+    'covered|20|', // the point is off every display
+  ]);
+}, 20_000);

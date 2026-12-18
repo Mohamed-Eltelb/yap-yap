@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
 import { desktopAssistantHighlightLabel } from './desktopAssistantActions';
 import { isRiskyDesktopAssistantControl } from './desktopAssistantRequest';
+import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
 import { foregroundWindow } from './win32';
 
 type Phase = 'inspect' | 'invoke';
@@ -20,33 +21,18 @@ const targetStamp = /^(-?\d+),(-?\d+),(-?\d+),(-?\d+)\|(-?\d+(?:,-?\d+){0,23})\|
 // phase re-finds the control and compares bounds, runtime id and pattern in the same process
 // that acts, after re-checking the foreground window. Then the real mouse glides to the control
 // and clicks it, only if that control is what lies under the cursor; otherwise UI Automation
-// (Invoke, Toggle or Select) activates it without the mouse.
-const script = Buffer.from(String.raw`
+// (Invoke, Toggle or Select) activates it without the mouse. If the user moves the mouse during the
+// glide, or the control changes, neither happens.
+export const desktopAssistantClickScript = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class YapYapClickForeground {
-  [DllImport("user32.dll")]
-  public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")]
-  public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")]
-  public static extern bool GetCursorPos(out POINT point);
-  [DllImport("user32.dll")]
-  public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
-  [DllImport("user32.dll")]
-  public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-  [StructLayout(LayoutKind.Sequential)]
-  public struct POINT { public int X; public int Y; }
-}
-'@
+${GLIDE_TYPE}
+${GLIDE_SCRIPT}
 # Physical pixels for both UI Automation bounds and the cursor.
-try { [void][YapYapClickForeground]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) } catch {}
+[YapYapDesk]::UsePhysicalPixels()
 $hwnd = [IntPtr]::new([long]$env:YAPYAP_CLICK_WINDOW)
-if ([YapYapClickForeground]::GetForegroundWindow() -ne $hwnd) { exit 0 }
+if ([YapYapDesk]::Front() -ne $hwnd) { exit 0 }
 $auto = [Windows.Automation.AutomationElement]
 $root = $auto::FromHandle($hwnd)
 $kinds = @('Button', 'Hyperlink', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem', 'ListItem', 'SplitButton', 'TreeItem')
@@ -77,7 +63,7 @@ foreach ($name in (@($target, $shorter) | Select-Object -Unique)) {
   if ($found.Count -gt 1) { exit 0 }
   if ($found.Count -eq 1) { break }
 }
-if ($found.Count -ne 1 -or [YapYapClickForeground]::GetForegroundWindow() -ne $hwnd) { exit 0 }
+if ($found.Count -ne 1 -or [YapYapDesk]::Front() -ne $hwnd) { exit 0 }
 $hit = $found[0]
 if ($env:YAPYAP_CLICK_PHASE -eq 'inspect') {
   $hit.Stamp
@@ -89,40 +75,32 @@ if ($env:YAPYAP_CLICK_PHASE -ne 'invoke' -or $hit.Stamp -cne $env:YAPYAP_CLICK_S
 $box = $hit.Element.Current.BoundingRectangle
 $x = [int]($box.Left + $box.Width / 2)
 $y = [int]($box.Top + $box.Height / 2)
-$from = [YapYapClickForeground+POINT]::new()
-[void][YapYapClickForeground]::GetCursorPos([ref]$from)
-# Glide, so the user sees where the click goes.
-for ($step = 1; $step -le 20; $step++) {
-  $t = $step / 20
-  $ease = 1 - [Math]::Pow(1 - $t, 3)
-  [void][YapYapClickForeground]::SetCursorPos([int]($from.X + ($x - $from.X) * $ease), [int]($from.Y + ($y - $from.Y) * $ease))
-  Start-Sleep -Milliseconds 15
-}
-Start-Sleep -Milliseconds 120
-$under = $null
-try { $under = $auto::FromPoint([Windows.Point]::new($x, $y)) } catch {}
 $wanted = $hit.Element.GetRuntimeId() -join ','
-$onTarget = $false
-$walker = [Windows.Automation.TreeWalker]::RawViewWalker
-for ($depth = 0; $under -and $depth -lt 8; $depth++) {
-  if (($under.GetRuntimeId() -join ',') -eq $wanted) { $onTarget = $true; break }
-  $under = $walker.GetParent($under)
+$done = Invoke-YapYapGlideClick $x $y {
+  $under = $null
+  try { $under = $auto::FromPoint([Windows.Point]::new($x, $y)) } catch {}
+  $onTarget = $false
+  $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+  for ($depth = 0; $under -and $depth -lt 8; $depth++) {
+    if (($under.GetRuntimeId() -join ',') -eq $wanted) { $onTarget = $true; break }
+    $under = $walker.GetParent($under)
+  }
+  # A button can turn from Next into Pay in place while the mouse is on its way.
+  $now = $hit.Element.Current
+  if (($now.Name -replace '[\r\n\t]+', ' ') -cne $hit.Name -or !$now.IsEnabled -or $now.IsPassword) { return 'CHANGED' }
+  if ([YapYapDesk]::Front() -ne $hwnd) { return 'WINDOW' }
+  if (!$onTarget) { return 'covered' }
 }
-if ([YapYapClickForeground]::GetForegroundWindow() -ne $hwnd) { exit 0 }
-if ($onTarget) {
-  [YapYapClickForeground]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-  Start-Sleep -Milliseconds 40
-  [YapYapClickForeground]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-  'clicked'
-  exit 0
-}
+# Only a control that is covered by something else is activated without the mouse.
+if ($done -ne 'covered') { $done; exit 0 }
 switch ($hit.Verb) {
   'invoke' { $hit.Pattern.Invoke() }
   'toggle' { $hit.Pattern.Toggle() }
   'select' { $hit.Pattern.Select() }
 }
 'invoked'
-`, 'utf16le').toString('base64');
+`;
+const script = Buffer.from(desktopAssistantClickScript, 'utf16le').toString('base64');
 
 type Deps = {
   foreground(): string | undefined;
