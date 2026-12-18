@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { DESKTOP_ASSISTANT_SHORTCUTS, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
 import { SelectMenu } from './SelectMenu';
 
-const keysOf = (shortcut: string) => shortcut.replace('Control', 'Ctrl').split('+');
+/** "Control+Shift+F10" as ["Ctrl", "Shift", "F10"]. */
+export const shortcutKeys = (shortcut: string) => shortcut.replace('Control', 'Ctrl').split('+');
+const keysOf = shortcutKeys;
 
 /** "Control+Shift+F10" as "Ctrl + Shift + F10". */
 export const formatDesktopAssistantShortcut = (shortcut: string) => keysOf(shortcut).join(' + ');

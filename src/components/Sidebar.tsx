@@ -21,7 +21,7 @@ import { SetupCard } from './SetupCard';
 import { UpdateCard } from './UpdateCard';
 import { YapLogo } from './YapLogo';
 import { Orb } from './ui/thinking-orbs';
-import { formatDesktopAssistantShortcut } from './DesktopAssistantSetting';
+import { shortcutKeys } from './DesktopAssistantSetting';
 
 const appearanceModes = {
   light: { label: 'Light', Icon: Sun, next: 'dark' },
@@ -78,7 +78,7 @@ export function Sidebar({
 }: Props) {
   const assistant = window.yapyap?.desktopAssistant;
   const [assistantError, setAssistantError] = useState(false);
-  const shortcutLabel = assistantShortcut && assistantShortcut !== 'off' ? formatDesktopAssistantShortcut(assistantShortcut) : undefined;
+  const assistantKeys = assistantShortcut && assistantShortcut !== 'off' ? shortcutKeys(assistantShortcut) : undefined;
   const { label, Icon: AppearanceIcon, next } = appearanceModes[appearance];
   const appearanceLabel = `${label} theme. Switch to ${appearanceModes[next].label.toLowerCase()} theme`;
   const navItems: { id: ActiveNav; label: string; icon: React.ReactNode }[] = [
@@ -168,7 +168,9 @@ export function Sidebar({
               </span>
               <span className="yy-ask-assistant-text">
                 <strong>Ask assistant</strong>
-                <small>{shortcutLabel ?? 'Answers, apps and commands'}</small>
+                {assistantKeys
+                  ? <span className="yy-ask-assistant-keys">{assistantKeys.map(key => <kbd key={key}>{key}</kbd>)}</span>
+                  : <small>Answers, apps and commands</small>}
               </span>
             </button>
             {assistantError && (

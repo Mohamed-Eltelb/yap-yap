@@ -809,26 +809,24 @@ textarea,
   font-weight: 400;
 }
 
-/*
- * Sidebar: the assistant's entry point. A solid button in the inverse of the page (dark on light,
- * light on dark), so it stands apart from the cards around it without gradients or glow.
- */
+/* Sidebar: the assistant's entry point, a card like "Your setup" with the orb in the accent color. */
 .yy-ask-assistant {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
-  padding: 9px 12px;
-  border-radius: 12px;
-  background: var(--text-primary);
-  color: var(--bg-card-solid);
+  padding: 8px 10px 8px 8px;
+  border-radius: 14px;
+  background: var(--bg-card-solid);
+  box-shadow: var(--shadow-card);
+  color: var(--text-primary);
   text-align: left;
   cursor: pointer;
-  transition: opacity 120ms ease, transform 120ms ease;
+  transition: background-color 120ms ease, transform 120ms ease;
 }
 
 .yy-ask-assistant:hover {
-  opacity: 0.88;
+  background: color-mix(in srgb, var(--bg-hover) 60%, var(--bg-card-solid));
 }
 
 .yy-ask-assistant:active {
@@ -844,25 +842,44 @@ textarea,
   display: grid;
   flex-shrink: 0;
   place-items: center;
+  color: var(--accent-blue);
 }
 
 .yy-ask-assistant-text {
   display: grid;
+  gap: 3px;
   min-width: 0;
-  line-height: 1.25;
 }
 
 .yy-ask-assistant-text strong {
   font-size: 12.5px;
   font-weight: 600;
+  line-height: 1.2;
 }
 
 .yy-ask-assistant-text small {
   overflow: hidden;
+  color: var(--text-secondary);
   font-size: 11px;
-  opacity: 0.6;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.yy-ask-assistant-keys {
+  display: flex;
+  gap: 3px;
+}
+
+.yy-ask-assistant-keys kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-keycap);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .yy-shortcut-prompt {
