@@ -591,4 +591,45 @@ describe('review fixes', () => {
     const n = obs([notepadDoc]);
     expect(describeAgentAction({ action: 'keys', combo: 'ctrl+shift+v' }, n, 'approval')).toBe('Paste your clipboard into Text editor in Notepad');
   });
+
+  it('sees through look-alikes beyond Cyrillic and Greek, and marks, strokes and tatweel (round 2)', () => {
+    const tricks = ['S\u0565nd', 'S\u13ceend', 'Sen\u0301d', 'Seńd', 'Dele\u0301te', 'Deléte', 'Sɛnd', 'Seɱd', 'Senđ', 'Deᴛete', 'Senᴅ', 'Se\u0640nd'];
+    for (const name of tricks) {
+      expect(risk(click('e1', { risky: false }), button(name)), JSON.stringify(name)).toBe('risky');
+      expect(risk(keys('enter', { risky: false }), focusedButton(name)), `enter ${JSON.stringify(name)}`).toBe('risky');
+      expect(risk(keys('space', { risky: false }), focusedButton(name)), `space ${JSON.stringify(name)}`).toBe('risky');
+    }
+    // Dialog title and context are folded as well.
+    expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name: 'OK' })], win('explorer', 'Deléte this file?', true)))).toBe('risky');
+    expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name: 'OK', context: 'Delɛte message' })], win('Discord')))).toBe('risky');
+    // Latin next to any other script in one word is a disguise; separate words are fine.
+    expect(risk(click('e1', { risky: false }), button('Sen日d'))).toBe('risky');
+    expect(risk(click('e1', { risky: false }), button('Next 日本語'))).toBe('safe');
+    // Accented Latin alone is not.
+    for (const name of ['Café', 'Résumé', 'Über uns', 'Đà Nẵng', 'Łódź', 'Smørrebrød', 'Ħal Far']) {
+      expect(risk(click('e1', { risky: false }), button(name, 'chrome')), name).toBe('safe');
+    }
+  });
+
+  it('counts only look-alikes as a secret disguise, and keeps unit words (round 2)', () => {
+    for (const n of ['Pássword', 'Pɑssword', 'Cаrd number', 'Pa\u0640ssword', 'Pasѕword', 'Pαssword', 'Passwօrd', 'Cardnumber']) {
+      expect(isSecretAgentField(n), n).toBe(true);
+    }
+    for (const n of ['Name 名前', 'ユーザー name', 'Search 검색', 'Message رسالة', 'Notes שלום', 'Search ค้นหา', 'Size (µm)', 'Resistance kΩ', 'Δt', 'Café', 'Đà Nẵng']) {
+      expect(isSecretAgentField(n), n).toBe(false);
+    }
+    const field = (name: string) => obs([el({ id: 'e1', name, editable: true, focused: true })], win('chrome'));
+    for (const n of ['Pássword', 'Pɑssword', 'Cаrd number']) {
+      expect(risk(type('x', 'e1'), field(n)), n).toBe('blocked');
+      expect(risk(keys('a'), field(n)), n).toBe('blocked');
+    }
+    expect(risk(type('x', 'e1'), field('Name 名前'))).not.toBe('blocked');
+    // A disguised button is only a card, never a block.
+    expect(risk(keys('enter', { risky: false }), focusedButton('Pɑssword'))).toBe('risky');
+  });
+
+  it('shows the original letters in labels', () => {
+    const o = obs([el({ id: 'e1', kind: 'Button', name: 'Café Résumé' })], win('Discord'));
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, o)).toBe('Clicking Café Résumé in Discord');
+  });
 });

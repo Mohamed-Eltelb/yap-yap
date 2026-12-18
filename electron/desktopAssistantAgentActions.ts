@@ -79,13 +79,42 @@ const processKey = (process: unknown) => baseName(process).toLowerCase();
 // Text is judged after it is made plain: look-alike, invisible and odd-width characters must not hide a word.
 const CONTROLS = /\p{Cc}/gu;
 const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const STROKE_LETTERS: Record<string, string> = {
+  đ: 'd', Đ: 'D', ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', ħ: 'h', Ħ: 'H', ŧ: 't', Ŧ: 'T', ı: 'i', ƀ: 'b', ƶ: 'z', Ƶ: 'Z', ǥ: 'g', Ǥ: 'G',
+};
+/**
+ * The plain letters of a text, for judging only (labels keep the original): width and compatibility forms folded,
+ * accents, tatweel and invisible characters dropped, stroked letters mapped to their base letter.
+ */
 function judgedText(text: unknown): string {
   if (typeof text !== 'string') return '';
-  return text.normalize('NFKC').replace(CONTROLS, ' ').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+  return text
+    .normalize('NFKC')
+    .replace(CONTROLS, ' ')
+    .replace(INVISIBLE, '')
+    .normalize('NFD')
+    .replace(/[\p{M}\u0640]/gu, '')
+    .replace(/[đĐłŁøØħĦŧŦıƀƶƵǥǤ]/g, (c) => STROKE_LETTERS[c])
+    .replace(/\s+/g, ' ')
+    .trim();
 }
-/** One word mixing Latin with Cyrillic or Greek letters is a disguise, not a word. */
-const mixesScripts = (text: string) =>
-  text.split(/[^\p{L}\p{M}]+/u).some((w) => /\p{Script=Latin}/u.test(w) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(w));
+
+const OTHER_SCRIPT_LETTER = /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u;
+const LOOKALIKE_LETTER = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}]/u;
+// IPA and phonetic letters and small capitals (ɛ, ɱ, ᴛ, ᴅ) are Latin by script but only ever look like something else.
+const PHONETIC_LETTER = /[\u0250-\u02af\u1d00-\u1dbf\ua730\ua731\ua7af\ua7fa]/u;
+// Units that legitimately mix scripts: µm, kΩ, Δt.
+const UNIT_WORD = /^(?:[kmgtpn]?[Ωω]|[µμ][a-z]{1,2}|Δ[a-z]{1,2}|[a-z]{1,2}Δ)$/i;
+/**
+ * A disguise: IPA or phonetic letters, or one word mixing Latin with another script. For a secret field only look-alike
+ * scripts count (Latin next to Han or Arabic is just a name); for risky words any other script does.
+ */
+function isDisguised(plain: string, lookalikesOnly: boolean): boolean {
+  if (PHONETIC_LETTER.test(plain)) return true;
+  return plain.split(/[^\p{L}\p{M}]+/u).some(
+    (w) => !UNIT_WORD.test(w) && /\p{Script=Latin}/u.test(w) && (lookalikesOnly ? LOOKALIKE_LETTER : OTHER_SCRIPT_LETTER).test(w),
+  );
+}
 /** Letters, but none of them Latin: the words cannot be read by the rules here. */
 const hasOnlyForeignLetters = (text: string) => /\p{L}/u.test(text) && !/\p{Script=Latin}/u.test(text);
 
@@ -144,7 +173,7 @@ export function isSecretAgentField(name: string, automationId?: string): boolean
 function secretByName(name: unknown, automationId: unknown, disguiseCounts: boolean): boolean {
   const secret = (text: unknown) => {
     const plain = judgedText(text);
-    if (disguiseCounts && mixesScripts(plain)) return true;
+    if (disguiseCounts && isDisguised(plain, true)) return true;
     const words = plain
       .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
@@ -406,7 +435,7 @@ const AGENT_RISKY = new RegExp(
     'unsubscribe', 'donate', 'join\\b(?:\\s+\\w+){0,2}\\s+(?:call|meeting)', 'answer\\b(?:\\s+\\w+){0,2}\\s+call',
   ].join('|') + ')\\b', 'i');
 /** Whether plain text (already through judgedText) asks for a card. */
-const wordsRisky = (plain: string) => isRiskyDesktopAssistantControl(plain) || AGENT_RISKY.test(plain) || mixesScripts(plain);
+const wordsRisky = (plain: string) => isRiskyDesktopAssistantControl(plain) || AGENT_RISKY.test(plain) || isDisguised(plain, false);
 
 // Kinds whose Arabic, Chinese or other non-Latin names are judged by the same words: choosing a chat or a tab is not an act.
 const PLAIN_KINDS = new Set(['listitem', 'treeitem', 'tabitem']);
