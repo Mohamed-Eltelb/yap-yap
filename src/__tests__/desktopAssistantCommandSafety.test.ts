@@ -100,3 +100,14 @@ it('makes Approve for me and Full access different', () => {
   expect(runsWithoutApproval('Stop-Process -Name notepad', 'safe')).toBe(false);
   expect(runsWithoutApproval('Stop-Process -Name notepad', 'full')).toBe(true);
 });
+
+it('treats only a path that starts with \\\\ as another computer, not a doubled backslash in a local path', () => {
+  // Models often double backslashes; these read this PC and must not warn about sending data off it.
+  expect(reachesAnotherComputer("Get-ItemProperty 'HKLM:\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\*'")).toBe(false);
+  expect(reachesAnotherComputer('Get-ChildItem C:\\\\Users')).toBe(false);
+  expect(runsWithoutApproval('Get-ChildItem C:\\\\Users', 'safe')).toBe(true);
+  expect(reachesAnotherComputer('Get-ChildItem \\\\server\\share')).toBe(true);
+  expect(reachesAnotherComputer('Get-Item "\\\\nas.local\\docs"')).toBe(true);
+  expect(reachesAnotherComputer("Test-Path -Path '\\\\$env:COMPUTERNAME\\c$'")).toBe(true);
+  expect(reachesAnotherComputer('Invoke-RestMethod https://api.ipify.org')).toBe(true);
+});
