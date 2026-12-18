@@ -643,13 +643,15 @@ export function createDesktopAssistant(deps: {
         readRegisteredDesktopAssistantApps(current),
       ]);
       if (!current()) return;
-      sendToOwner({ kind: 'discard-speech', id });
       const labels = [...classic.labels, ...registered.map(app => app.label)];
       const exact = labels.find(label => rankDesktopAssistantApp(label, name) === 0);
       const matches = exact ? [exact] : spokenAppMatches(labels, name);
+      // No match may be a follow-up ("is the Nightly one installed?") or a tool without a Start menu entry:
+      // the model has the conversation and can run a command to check.
+      if (!matches.length) { askOwner(id); return; }
+      sendToOwner({ kind: 'discard-speech', id });
       if (matches.length === 1) nextTurn(`Yes, ${matches[0]} is installed. Say “Open ${matches[0]}” to open it.`);
-      else if (matches.length > 1) nextTurn(`I found ${matches.slice(0, 5).join(', ')}. Say “Open” and the name you want.`);
-      else nextTurn(`I don’t see “${name}” among your installed apps. If it’s a tool without a Start menu entry, I can’t tell.`);
+      else nextTurn(`I found ${matches.slice(0, 5).join(', ')}. Say “Open” and the name you want.`);
     } catch {
       if (current()) nextTurn('Couldn’t check the local app list.');
     }
@@ -661,12 +663,12 @@ export function createDesktopAssistant(deps: {
     try {
       const programs = await readInstalledPrograms(AbortSignal.timeout(22_000));
       if (!current()) return;
-      sendToOwner({ kind: 'discard-speech', id });
       const found = matchInstalledPrograms(programs, name);
+      // "What version is the Nightly one?" names nothing installed by itself: the model has the conversation.
+      if (!found.length) { askOwner(id); return; }
+      sendToOwner({ kind: 'discard-speech', id });
       if (found.length === 1) nextTurn(`${plainProgramName(found[0])} ${found[0].version} is installed.`);
-      else if (found.length > 1) {
-        nextTurn(`Installed: ${found.slice(0, 4).map(program => `${program.name.includes(program.version) ? program.name : `${program.name} ${program.version}`}`).join('; ')}.`);
-      } else nextTurn(`I couldn’t find “${name}” in Windows’ list of installed programs, so I can’t tell its version.`);
+      else nextTurn(`Installed: ${found.slice(0, 4).map(program => `${program.name.includes(program.version) ? program.name : `${program.name} ${program.version}`}`).join('; ')}.`);
     } catch {
       if (current()) nextTurn('Couldn’t read the list of installed programs.');
     }
@@ -681,9 +683,9 @@ export function createDesktopAssistant(deps: {
     try {
       const programs = await readInstalledPrograms(AbortSignal.timeout(22_000));
       if (!current()) return;
-      sendToOwner({ kind: 'discard-speech', id });
       const found = matchInstalledPrograms(programs, name).slice(0, 4);
-      if (!found.length) { nextTurn(`I couldn’t find “${name}” in Windows’ list of installed programs, so I can’t tell its version.`); return; }
+      if (!found.length) { askOwner(id); return; }
+      sendToOwner({ kind: 'discard-speech', id });
       const installed = found.map(program => `${plainProgramName(program)} ${program.version}`);
       const fallback = `${installed.join('; ')} ${found.length > 1 ? 'are' : 'is'} installed. I couldn’t check the latest release.`;
       if (!turnRequest || !session) { nextTurn(fallback); return; }

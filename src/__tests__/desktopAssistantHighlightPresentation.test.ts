@@ -662,7 +662,6 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app
     ['Is Wispr Flow installed?', 'Yes, Wispr Flow is installed. Say “Open Wispr Flow” to open it.'],
     ['Is Whisper Flow installed?', 'Yes, Wispr Flow is installed. Say “Open Wispr Flow” to open it.'],
     ['Do I have Typless?', 'Yes, Typeless is installed. Say “Open Typeless” to open it.'],
-    ['Is Tavlis installed?', 'I don’t see “tavlis” among your installed apps. If it’s a tool without a Start menu entry, I can’t tell.'],
   ])('answers "%s" from the app list, without the model or a command', async (said, answer) => {
     mocks.classic.eligibleLabels.mockResolvedValue({ labels: ['Comet', 'Wispr Flow'], complete: true });
     mocks.registered.mockResolvedValue([{ label: 'Typeless' }]);
@@ -684,12 +683,13 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app
     expect(reply(panel).at(-1)).toBe('Yes, Firefox 162.0.1 is the latest release.');
   });
 
-  it('says so when the app to check for updates is not installed', async () => {
-    const { panel, asks } = say('Is Tavlis up to date?');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(reply(panel).at(-1)).toBe('I couldn’t find “tavlis” in Windows’ list of installed programs, so I can’t tell its version.');
-    expect(asks()).toEqual([]);
-  });
+  it.each(['Is Tavlis installed?', 'Is Tavlis up to date?', 'What is the version of the Nightly one?'])(
+    'hands "%s" to the model when Windows lists no such app, as a follow-up may name it indirectly', async said => {
+      const { panel, id, asks } = say(said);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asks()).toEqual([{ kind: 'ask', id }]);
+      expect(reply(panel).at(-1) ?? '').not.toContain('I couldn’t find');
+    });
 });
 
 describe.skipIf(process.platform !== 'win32')('Desktop Assistant: highlighting a control by description', () => {
