@@ -4,13 +4,17 @@
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const pattern = (names: string[]) => new RegExp(`^(?:${names.map(escapeRegex).join('|')})$`, 'i');
 
+/** Remote desktops and virtual machines pass the keys on to the other computer, maybe to a terminal. */
+export const REMOTE_PROCESSES = [
+  'mstsc', 'msrdc', 'vmconnect', 'vmware', 'vmplayer', 'virtualboxvm', 'teamviewer', 'anydesk', 'parsecd',
+  'vncviewer', 'rustdesk',
+];
+
 /** Apps where no copy shortcut is safe, or where one copies something that was never selected. */
 const NEVER_COPY = pattern([
   // Terminals whose copy keys are unknown or hijack Ctrl+C.
   'putty', 'wsl', 'bash',
-  // Remote desktops and virtual machines pass the keys on to the other computer, maybe to a terminal.
-  'mstsc', 'msrdc', 'vmconnect', 'vmware', 'vmplayer', 'virtualboxvm', 'teamviewer', 'anydesk', 'parsecd',
-  'vncviewer', 'rustdesk',
+  ...REMOTE_PROCESSES,
   // Python's IDLE stops the running code on Ctrl+C.
   'pythonw',
   // Something is always selected here: the active cell in Excel and WPS Spreadsheets (et), files in
@@ -22,6 +26,8 @@ const NEVER_COPY = pattern([
 const INSERT_TERMINALS = ['windowsterminal', 'wt', 'openconsole', 'conhost', 'cmd', 'powershell', 'pwsh', 'mintty'];
 /** Modern GPU/Electron terminals that copy a selection with Ctrl+Shift+C. */
 const SHIFT_C_TERMINALS = ['wezterm-gui', 'alacritty', 'kitty', 'tabby', 'warp', 'hyper'];
+/** Every terminal the copy code knows by name. */
+export const TERMINAL_PROCESSES = [...INSERT_TERMINALS, ...SHIFT_C_TERMINALS];
 const SHIFT_C_TERMINAL_COPY = pattern(SHIFT_C_TERMINALS);
 const TERMINAL_COPY = pattern([...INSERT_TERMINALS, ...SHIFT_C_TERMINALS]);
 

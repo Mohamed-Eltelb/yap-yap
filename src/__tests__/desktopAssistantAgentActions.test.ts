@@ -1,0 +1,454 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AGENT_KEYS,
+  agentActionRisk,
+  describeAgentAction,
+  isSecretAgentField,
+  modelObservation,
+  parseAgentAction,
+  redactAgentValue,
+  type AgentAction,
+  type AgentElement,
+  type AgentObservation,
+} from '../../electron/desktopAssistantAgentActions';
+
+const box = { left: 0, top: 0, right: 10, bottom: 10 };
+const el = (o: Partial<AgentElement> & { id: string }): AgentElement => ({ stamp: 's', kind: 'Edit', name: '', bounds: box, ...o });
+const win = (process: string, title = process, dialog?: true) => ({ hwnd: '1', title, process, ...(dialog ? { dialog } : {}) });
+const obs = (elements: AgentElement[], window = win('notepad'), extra: Partial<AgentObservation> = {}): AgentObservation => ({
+  window,
+  elements,
+  windows: [{ id: 'w1', hwnd: '2', app: 'Chrome' }],
+  ...extra,
+});
+const shot = { pngDataUrl: 'data:image/png;base64,AAAA', width: 1000, height: 600, window: { left: 0, top: 0, right: 1000, bottom: 600 } };
+
+const notepadDoc = el({ id: 'e1', kind: 'Document', name: 'Text editor', editable: true, multiline: true, focused: true });
+const risk = (action: AgentAction, o: AgentObservation) => agentActionRisk(action, o);
+
+describe('parseAgentAction', () => {
+  const o = obs([el({ id: 'e3', kind: 'Button', name: 'Next' }), notepadDoc], win('notepad'), { screenshot: shot });
+
+  it('parses one JSON action, also inside a code fence', () => {
+    expect(parseAgentAction('```json\n{"action":"click","element":"e3"}\n```', o)).toEqual({ action: { action: 'click', element: 'e3' } });
+    expect(parseAgentAction('Sure: {"action":"click","element":"e3","risky":true,"say":"Next page"}', o)).toEqual({
+      action: { action: 'click', element: 'e3', risky: true, say: 'Next page' },
+    });
+  });
+
+  it('rejects unknown actions, ids and keys', () => {
+    const errorOf = (reply: string, ob = o) => {
+      const r = parseAgentAction(reply, ob);
+      expect('error' in r).toBe(true);
+      return 'error' in r ? r.error : '';
+    };
+    expect(errorOf('{"action":"drag"}')).toMatch(/drag/);
+    expect(errorOf('{"action":"click","element":"e99"}')).toMatch(/e99/);
+    expect(errorOf('{"action":"switch_to","window":"w99"}')).toMatch(/w99/);
+    expect(errorOf('{"action":"keys","combo":"win+r"}')).toMatch(/win/);
+    expect(errorOf('not json')).toMatch(/JSON/);
+    expect(errorOf('{"action":"click_at","x":5,"y":5}', obs([]))).toMatch(/screenshot/);
+    expect(errorOf('{"action":"click_at","x":1000,"y":5}')).toMatch(/outside/);
+    expect(errorOf('{"action":"click_at","x":5,"y":-1}')).toMatch(/outside/);
+    expect(parseAgentAction('{"action":"click_at","x":5,"y":599}', o)).toEqual({ action: { action: 'click_at', x: 5, y: 599 } });
+    expect(parseAgentAction('{"action":"wait","seconds":60}', o)).toEqual({ action: { action: 'wait', seconds: 5 } });
+    expect(parseAgentAction('{"action":"switch_to","window":"w1"}', o)).toEqual({ action: { action: 'switch_to', window: 'w1' } });
+  });
+
+  it('never throws and checks the type of every field', () => {
+    for (const reply of ['[]', 'null', '7', '"x"', '{}', '{"action":5}', '{"action":"click"}', '{"action":"click","element":3}',
+      '{"action":"click","element":"e3","risky":"no"}', '{"action":"click","element":"e3","say":4}',
+      '{"action":"click_at","x":"5","y":5}', '{"action":"click_at","x":null,"y":5}', '{"action":"wait","seconds":"2"}',
+      '{"action":"wait","seconds":null}', '{"action":"keys","combo":5}', '{"action":"type","text":5}',
+      '{"action":"scroll","direction":"left"}', '{"action":"done"}', '{"action":"ask_user","question":""}', '{', '}{',
+      '{"action":"__proto__"}', '{"__proto__":{"action":"click"}}']) {
+      const r = parseAgentAction(reply, o);
+      expect(r, reply).toHaveProperty('error');
+    }
+    expect(parseAgentAction(undefined as unknown as string, o)).toHaveProperty('error');
+    expect(parseAgentAction('{"action":"click","element":"e1"}', undefined as unknown as AgentObservation)).toHaveProperty('error');
+  });
+
+  it('ignores unknown fields', () => {
+    expect(parseAgentAction('{"action":"done","message":"All set","extra":{"a":1},"risky":null}', o)).toEqual({
+      action: { action: 'done', message: 'All set' },
+    });
+  });
+
+  it('normalises key combos before anything else sees them', () => {
+    const combos: Record<string, string> = {
+      'Control+Shift+TAB': 'ctrl+shift+tab',
+      'shift + ctrl + tab': 'ctrl+shift+tab',
+      'Shift+Ctrl+Alt+A': 'ctrl+alt+shift+a',
+      Escape: 'esc',
+      Return: 'enter',
+      'CTRL+Enter': 'ctrl+enter',
+      'PgDn': 'pagedown',
+      F5: 'f5',
+    };
+    for (const [raw, want] of Object.entries(combos)) {
+      expect(parseAgentAction(JSON.stringify({ action: 'keys', combo: raw }), o), raw).toEqual({ action: { action: 'keys', combo: want } });
+    }
+    for (const bad of ['', 'ctrl', 'ctrl+', 'ctrl++a', 'a+b', 'ctrl+ctrl+a', 'meta+a', 'cmd+c', 'ctrl+f13', 'alt+gr', 'ctrl+shift']) {
+      expect(parseAgentAction(JSON.stringify({ action: 'keys', combo: bad }), o), bad).toHaveProperty('error');
+    }
+  });
+
+  it('refuses line breaks and tabs in a field that is not multi-line', () => {
+    const o2 = obs([el({ id: 'e1', editable: true, name: 'Search', focused: true }), el({ id: 'e2', editable: true, multiline: true, name: 'Body' })]);
+    expect(parseAgentAction(JSON.stringify({ action: 'type', element: 'e1', text: 'hi\n' }), o2)).toHaveProperty('error');
+    expect(parseAgentAction(JSON.stringify({ action: 'type', element: 'e1', text: 'a\tb' }), o2)).toHaveProperty('error');
+    expect(parseAgentAction(JSON.stringify({ action: 'type', text: 'hi\r' }), o2)).toHaveProperty('error');
+    for (const sep of ['\u2028', '\u2029', '\u0085', '\u000b', '\u000c']) {
+      expect(parseAgentAction(JSON.stringify({ action: 'type', element: 'e1', text: `a${sep}b` }), o2), JSON.stringify(sep)).toHaveProperty('error');
+    }
+    expect(parseAgentAction(JSON.stringify({ action: 'type', element: 'e2', text: 'a\nb' }), o2)).toEqual({ action: { action: 'type', element: 'e2', text: 'a\nb' } });
+    expect(parseAgentAction(JSON.stringify({ action: 'type', element: 'e2', text: 'a\tb' }), o2)).toEqual({ action: { action: 'type', element: 'e2', text: 'a\tb' } });
+    // No target at all: it cannot be shown to be multi-line.
+    expect(parseAgentAction(JSON.stringify({ action: 'type', text: 'a\nb' }), obs([]))).toHaveProperty('error');
+  });
+
+  it('rejects empty, oversized and control-character text, and keeps Arabic and emoji', () => {
+    const t = (text: string) => parseAgentAction(JSON.stringify({ action: 'type', element: 'e1', text }), o);
+    expect(t('')).toHaveProperty('error');
+    expect(t('a'.repeat(4001))).toHaveProperty('error');
+    expect(t('a'.repeat(4000))).not.toHaveProperty('error');
+    expect(t('a\u0000b')).toHaveProperty('error');
+    expect(t('a\u001bb')).toHaveProperty('error');
+    expect(t('a\u007fb')).toHaveProperty('error');
+    expect(t('a\u0090b')).toHaveProperty('error');
+    expect(t('مرحبا 👋🏽 👨‍👩‍👧')).toEqual({ action: { action: 'type', element: 'e1', text: 'مرحبا 👋🏽 👨‍👩‍👧' } });
+    const err = t('');
+    expect('error' in err && err.error).toMatch(/empty/);
+    const long = t('a'.repeat(4001));
+    expect('error' in long && long.error).toMatch(/4000|4,000/);
+  });
+
+  it('accepts a scroll with or without an element and refuses a missing one', () => {
+    expect(parseAgentAction('{"action":"scroll","direction":"down"}', o)).toEqual({ action: { action: 'scroll', direction: 'down' } });
+    expect(parseAgentAction('{"action":"scroll","direction":"up","element":"e3"}', o)).toEqual({ action: { action: 'scroll', direction: 'up', element: 'e3' } });
+    expect(parseAgentAction('{"action":"scroll","direction":"up","element":"nope"}', o)).toHaveProperty('error');
+  });
+
+  it('refuses ids that appear twice', () => {
+    const dup = obs([el({ id: 'e1', name: 'A' }), el({ id: 'e1', name: 'B' })]);
+    expect(parseAgentAction('{"action":"click","element":"e1"}', dup)).toHaveProperty('error');
+  });
+});
+
+describe('agentActionRisk', () => {
+  const type = (text: string, element?: string, extra: Partial<AgentAction> = {}) => ({ action: 'type', text, ...(element ? { element } : {}), ...extra }) as AgentAction;
+  const keys = (combo: string, extra: Partial<AgentAction> = {}) => ({ action: 'keys', combo, ...extra }) as AgentAction;
+  const click = (element: string, extra: Partial<AgentAction> = {}) => ({ action: 'click', element, ...extra }) as AgentAction;
+
+  it('treats line breaks as safe only in verified editors', () => {
+    const notepad = obs([notepadDoc]);
+    expect(risk(type('a\nb', 'e1', { risky: false }), notepad)).toBe('safe');
+    expect(risk(type('a\tb', 'e1', { risky: false }), notepad)).toBe('safe');
+    expect(risk(type('a\u2028b', 'e1'), notepad)).toBe('safe');
+    expect(risk(keys('shift+enter', { risky: false }), notepad)).toBe('safe');
+    expect(risk(keys('enter', { risky: false }), notepad)).toBe('safe');
+    expect(risk(keys('SHIFT + Enter'), notepad)).toBe('safe');
+
+    const discord = obs([{ ...notepadDoc, name: 'Message #general' }], win('Discord'));
+    const browser = obs([{ ...notepadDoc, kind: 'Edit', name: 'Comment' }], win('chrome'));
+    const dialog = obs([notepadDoc], win('notepad', 'Save As', true));
+    for (const o of [discord, browser, dialog]) {
+      expect(risk(type('a\nb', 'e1', { risky: false }), o)).toBe('risky');
+      expect(risk(type('a\tb', 'e1', { risky: false }), o)).toBe('risky');
+      expect(risk(type('a\u0085b', 'e1', { risky: false }), o)).toBe('risky');
+      expect(risk(keys('shift+enter', { risky: false }), o)).toBe('risky');
+      expect(risk(keys('enter', { risky: false }), o)).toBe('risky');
+    }
+    // Plain text is fine in all of them.
+    expect(risk(type('hello', 'e1'), discord)).toBe('safe');
+    // A single-line field in Notepad does not make a line break safe.
+    const single = obs([{ ...notepadDoc, multiline: undefined }]);
+    expect(risk(type('a\nb', 'e1'), single)).toBe('risky');
+  });
+
+  it('always asks before pasting', () => {
+    const search = obs([el({ id: 'e1', name: 'Search', editable: true, focused: true })], win('chrome'));
+    expect(risk(keys('ctrl+v', { risky: false }), obs([notepadDoc]))).toBe('risky');
+    expect(risk(keys('ctrl+v', { risky: false }), search)).toBe('risky');
+    expect(risk(keys('V+Control', { risky: false }), search)).toBe('risky');
+    expect(risk(keys('ctrl+shift+v'), search)).toBe('risky');
+    const paste = obs([el({ id: 'e2', kind: 'Button', name: 'Paste' })]);
+    expect(risk(click('e2', { risky: false }), paste)).toBe('risky');
+  });
+
+  it('marks risky clicks whatever the model says', () => {
+    const names = ['Send', 'Leave call', 'Hang up', 'Disconnect', 'Discard', 'Close without saving', 'Call Ahmed', "Don't save", 'Sign out', 'Calls', 'Shared'];
+    for (const name of names) {
+      expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name })], win('Discord'))), name).toBe('risky');
+    }
+    expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name: '' })]))).toBe('risky');
+    expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name: '   ' })]))).toBe('risky');
+    for (const name of ['Close tab', 'Next', 'Play', 'Calendar', 'Pinned messages']) {
+      expect(risk(click('e1', { risky: false }), obs([el({ id: 'e1', kind: 'Button', name })], win('chrome'))), name).toBe('safe');
+    }
+    expect(risk(click('e1', { risky: true }), obs([el({ id: 'e1', kind: 'Button', name: 'Next' })]))).toBe('risky');
+    // An id that is not on screen cannot be judged.
+    expect(risk(click('e9'), obs([el({ id: 'e1', kind: 'Button', name: 'Next' })]))).toBe('risky');
+  });
+
+  it('keeps the dialog-title protection', () => {
+    const ok = el({ id: 'e1', kind: 'Button', name: 'OK' });
+    expect(risk(click('e1', { risky: false }), obs([ok], win('explorer', 'Delete this file?', true)))).toBe('risky');
+    expect(risk(click('e1', { risky: false }), obs([{ ...ok, context: 'Delete message' }], win('Discord')))).toBe('risky');
+    const next = el({ id: 'e1', kind: 'Button', name: 'Next' });
+    expect(risk(click('e1', { risky: false }), obs([next], win('chrome', 'How to delete a file - Chrome')))).toBe('safe');
+  });
+
+  it('judges whole key combinations against the focus', () => {
+    const btn = (name: string) => obs([el({ id: 'e1', kind: 'Button', name, focused: true })], win('Discord'));
+    expect(risk(keys('space', { risky: false }), btn('Send'))).toBe('risky');
+    expect(risk(keys('enter', { risky: false }), btn('Send'))).toBe('risky');
+    expect(risk(keys('space', { risky: false }), btn('Play'))).toBe('safe');
+    expect(risk(keys('enter'), btn('Play'))).toBe('safe');
+    expect(risk(keys('Space'), obs([]))).toBe('risky');
+
+    const secret = obs([el({ id: 'e1', name: 'Password', secret: true, editable: true, focused: true })], win('chrome'));
+    expect(risk(keys('ctrl+v'), secret)).toBe('blocked');
+    expect(risk(keys('a'), secret)).toBe('blocked');
+    expect(risk(keys('shift+enter'), secret)).toBe('blocked');
+    expect(risk(keys('tab'), secret)).toBe('safe');
+    expect(risk(keys('Shift+Tab'), secret)).toBe('safe');
+    expect(risk(keys('Escape'), secret)).toBe('safe');
+    expect(risk(keys('ctrl+shift+tab'), secret)).toBe('blocked');
+
+    const list = obs([el({ id: 'e1', kind: 'ListItem', name: 'report.docx', focused: true })], win('explorer'));
+    expect(risk(keys('alt+f4'), list)).toBe('risky');
+    expect(risk(keys('ctrl+s'), list)).toBe('risky');
+    expect(risk(keys('delete'), list)).toBe('risky');
+    expect(risk(keys('ctrl+w'), obs([], win('notepad')))).toBe('risky');
+    expect(risk(keys('ctrl+w'), obs([], win('chrome')))).toBe('safe');
+    expect(risk(keys('Ctrl+W'), obs([], win('Chrome.exe')))).toBe('safe');
+    expect(risk(keys('ctrl+w'), obs([], win('chrome', 'Open', true)))).toBe('risky');
+    for (const c of ['ctrl+t', 'ctrl+l', 'alt+left', 'alt+right']) expect(risk(keys(c), obs([], win('msedge'))), c).toBe('safe');
+    for (const c of ['tab', 'shift+tab', 'esc', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown', 'ctrl+a', 'ctrl+f', 'ctrl+tab', 'ctrl+shift+tab']) {
+      expect(risk(keys(c), list), c).toBe('safe');
+    }
+    // Order, case and aliases cannot move a combination to a safer row.
+    expect(risk(keys('Shift+Ctrl+Tab'), list)).toBe('safe');
+    expect(risk(keys('Control+S'), list)).toBe('risky');
+    expect(risk(keys('S+Control'), list)).toBe('risky');
+    expect(risk(keys('win+r'), list)).toBe('risky');
+    expect(risk(keys('ctrl+c'), list)).toBe('safe');
+    expect(risk(keys('ctrl+z'), list)).toBe('safe');
+    expect(risk(keys('shift+up'), list)).toBe('risky');
+    expect(risk(keys('not a key'), list)).toBe('risky');
+
+    const field = obs([el({ id: 'e1', name: 'Body', editable: true, focused: true })], win('Discord'));
+    for (const c of ['space', 'backspace', 'delete', 'a', 'Z', '7', 'shift+a', 'shift+7']) expect(risk(keys(c), field), c).toBe('safe');
+    expect(risk(keys('ctrl+b'), field)).toBe('risky');
+    expect(risk(keys('shift+space'), field)).toBe('risky');
+    // Two things look focused: nothing is certain.
+    const two = obs([el({ id: 'e1', editable: true, focused: true }), el({ id: 'e2', editable: true, focused: true })]);
+    expect(risk(keys('a'), two)).toBe('risky');
+    expect(risk(keys('ctrl+c'), two)).toBe('risky');
+  });
+
+  it('asks before Enter except in search and browser address boxes', () => {
+    const field = (name: string, process: string, extra: Partial<AgentElement> = {}, w = win(process)) =>
+      obs([el({ id: 'e1', name, editable: true, focused: true, ...extra })], w);
+    const enter = keys('enter', { risky: false });
+    expect(risk(enter, field('Message #general', 'Discord'))).toBe('risky');
+    expect(risk(enter, field('', 'Discord'))).toBe('risky');
+    expect(risk(keys('ctrl+enter', { risky: false }), field('Search', 'Discord'))).toBe('risky');
+    expect(risk(enter, field('Search', 'Discord'))).toBe('safe');
+    expect(risk(enter, field('Find in page', 'chrome'))).toBe('safe');
+    expect(risk(enter, field('Address and search bar', 'chrome'))).toBe('safe');
+    expect(risk(enter, field('Search or enter web address', 'msedge'))).toBe('safe');
+    expect(risk(enter, field('Address', 'explorer'))).toBe('risky');
+    expect(risk(enter, field('Search', 'explorer'))).toBe('risky');
+    expect(risk(enter, field('Search', 'SearchHost'))).toBe('risky');
+    expect(risk(enter, field('Search box', 'StartMenuExperienceHost.exe'))).toBe('risky');
+    expect(risk(enter, field('Search', 'SearchApp'))).toBe('risky');
+    expect(risk(enter, field('Address', 'Discord'))).toBe('risky');
+    expect(risk(enter, field('Search', 'Discord', { multiline: true }))).toBe('risky');
+    expect(risk(enter, field('Search', 'Discord', {}, win('Discord', 'Find', true)))).toBe('risky');
+    expect(risk(enter, field('Search', 'Discord', { context: 'Delete message' }))).toBe('risky');
+    expect(risk(enter, obs([], win('Discord')))).toBe('risky');
+  });
+
+  it('asks before clicking by coordinates or typing into an unknown place', () => {
+    expect(risk({ action: 'click_at', x: 5, y: 5, risky: false }, obs([], win('Discord'), { screenshot: shot }))).toBe('risky');
+    expect(risk(type('hello'), obs([el({ id: 'e1', name: 'Body', editable: true })]))).toBe('risky');
+    expect(risk(type('hello', 'e9'), obs([el({ id: 'e1', name: 'Body', editable: true })]))).toBe('risky');
+    expect(risk(type('hello', 'e1'), obs([el({ id: 'e1', kind: 'Text', name: 'Label' })]))).toBe('risky');
+    expect(risk(type('hello', 'e1'), obs([el({ id: 'e1', name: 'Body', editable: true })], win('Discord')))).toBe('safe');
+    expect(risk(type('hello'), obs([el({ id: 'e1', name: 'Body', editable: true, focused: true })], win('Discord')))).toBe('safe');
+    expect(risk(type('hello', 'e1', { risky: true }), obs([el({ id: 'e1', name: 'Body', editable: true })], win('Discord')))).toBe('risky');
+    expect(risk(type('a\u0007b', 'e1'), obs([el({ id: 'e1', name: 'Body', editable: true })], win('Discord')))).toBe('risky');
+  });
+
+  it('blocks secrets and terminals', () => {
+    const secret = obs([el({ id: 'e1', name: 'Anything', secret: true, editable: true })], win('chrome'));
+    expect(risk(type('x', 'e1'), secret)).toBe('blocked');
+    expect(risk(type('x'), obs([el({ id: 'e1', name: 'Anything', secret: true, editable: true, focused: true })], win('chrome')))).toBe('blocked');
+    // The name alone is enough, even when the flag was missed.
+    expect(risk(type('x', 'e1'), obs([el({ id: 'e1', name: 'Card number', editable: true })], win('chrome')))).toBe('blocked');
+    expect(risk(type('x', 'e1', { risky: false }), obs([el({ id: 'e1', name: 'Body', automationId: 'txtPassword', editable: true })], win('chrome')))).toBe('blocked');
+
+    const shellFocus = el({ id: 'e1', name: 'Terminal', editable: true, focused: true });
+    for (const p of ['WindowsTerminal', 'WindowsTerminal.exe', 'mstsc', 'cmd', 'powershell_ise', 'putty', 'plink', 'wsl', 'bash', 'AnyDesk', 'vmware']) {
+      expect(risk(type('ls', 'e1'), obs([shellFocus], win(p))), p).toBe('blocked');
+      expect(risk(keys('enter'), obs([shellFocus], win(p))), p).toBe('blocked');
+      expect(risk(keys('ctrl+c'), obs([shellFocus], win(p))), p).toBe('blocked');
+      expect(risk(keys('tab'), obs([], win(p))), p).toBe('blocked');
+    }
+    for (const p of ['Code', 'idea64']) {
+      const term = el({ id: 'e1', name: 'Terminal', editable: true, focused: true, terminal: true });
+      expect(risk(type('ls', 'e1'), obs([term], win(p)))).toBe('blocked');
+      expect(risk(type('ls'), obs([term], win(p)))).toBe('blocked');
+      expect(risk(keys('enter'), obs([term], win(p)))).toBe('blocked');
+      expect(risk(keys('ctrl+c'), obs([term], win(p)))).toBe('blocked');
+    }
+    const editor = el({ id: 'e2', name: 'Editor', editable: true, multiline: true, focused: true });
+    expect(risk(type('const a = 1', 'e2'), obs([editor], win('Code')))).not.toBe('blocked');
+    expect(risk(keys('ctrl+c'), obs([editor], win('Code')))).toBe('safe');
+    expect(risk(keys('ctrl+c'), obs([], win('Code')))).toBe('risky');
+    // Clicking in a terminal is not typing.
+    expect(risk(click('e1'), obs([el({ id: 'e1', kind: 'Pane', name: 'Terminal', terminal: true })], win('Code')))).toBe('safe');
+  });
+
+  it('is safe for the rest', () => {
+    const o = obs([el({ id: 'e1', kind: 'List', name: 'Messages' })], win('Discord'));
+    for (const a of [
+      { action: 'open_app', name: 'Spotify' }, { action: 'switch_to', window: 'w1' }, { action: 'scroll', direction: 'down' },
+      { action: 'scroll', direction: 'up', element: 'e1' }, { action: 'wait', seconds: 2 }, { action: 'done', message: 'ok' },
+      { action: 'ask_user', question: 'Which one?' },
+    ] as AgentAction[]) {
+      expect(risk(a, o), a.action).toBe('safe');
+    }
+    expect(risk({ action: 'scroll', direction: 'down', risky: true }, o)).toBe('risky');
+  });
+});
+
+describe('secret fields', () => {
+  it('recognises secret fields', () => {
+    for (const n of ['Password', 'Passcode', 'PIN', 'Card number', 'CVV', 'CVC', 'Security code', 'IBAN', 'One-time code', 'Verification code', 'Confirm password', 'Credit card']) {
+      expect(isSecretAgentField(n), n).toBe(true);
+    }
+    for (const n of ['Pinned messages', 'Search', 'Message', 'Spinner', 'Shipping address', '']) expect(isSecretAgentField(n), n).toBe(false);
+    expect(isSecretAgentField('Field', 'txtPassword')).toBe(true);
+    expect(isSecretAgentField('Field', 'CardNumberInput')).toBe(true);
+    expect(isSecretAgentField('Field', 'otp_code')).toBe(true);
+    expect(isSecretAgentField('Field', 'ShippingSpinner')).toBe(false);
+  });
+
+  it('hides card numbers, including Arabic digits', () => {
+    expect(redactAgentValue('4111 1111 1111 1111')).toBe('[hidden number]');
+    expect(redactAgentValue('card 4111-1111-1111-1111 ok')).toBe('card [hidden number] ok');
+    expect(redactAgentValue('٤١١١ ١١١١ ١١١١ ١١١١')).toBe('[hidden number]');
+    expect(redactAgentValue('2024 4111 1111 1111 1111')).not.toContain('4111');
+    expect(redactAgentValue('4111 1111 1111 1112')).toBe('4111 1111 1111 1112');
+    expect(redactAgentValue('order 123456')).toBe('order 123456');
+    expect(redactAgentValue('call 555 0100')).toBe('call 555 0100');
+  });
+});
+
+describe('modelObservation', () => {
+  it('sends the model only what it needs', () => {
+    const o: AgentObservation = {
+      window: { hwnd: '9917', title: 'T'.repeat(200), process: 'chrome', dialog: true },
+      elements: [
+        el({ id: 'e1', stamp: 'STAMP-1', kind: 'Edit', name: 'Card number', value: '4111111111111111', secret: true, editable: true, focused: true, terminal: true }),
+        el({ id: 'e2', stamp: 'STAMP-2', kind: 'Edit', name: 'N'.repeat(200), value: 'v'.repeat(500), automationId: 'box', context: 'Pay' }),
+        el({ id: 'e3', kind: 'Edit', name: 'Notes', value: 'pay 4111 1111 1111 1111 now' }),
+        el({ id: 'e4', kind: 'Edit', name: 'Body', automationId: 'txtPassword', value: 'hunter2' }),
+        el({ id: 'e5', kind: 'Edit', name: 'Body', value: '👍'.repeat(150) }),
+      ],
+      windows: [{ id: 'w1', hwnd: '4455', app: 'Discord' }],
+      screenshot: shot,
+    };
+    const m = modelObservation(o);
+    const json = JSON.stringify(m);
+    for (const banned of ['stamp', 'STAMP', 'terminal', 'bounds', 'hwnd', '9917', '4455', 'pngDataUrl', 'AAAA', 'hunter2', '4111111111111111']) {
+      expect(json, banned).not.toContain(banned);
+    }
+    expect(m.elements[0]).not.toHaveProperty('value');
+    expect(m.elements[0]).toMatchObject({ id: 'e1', secret: true, focused: true, editable: true });
+    expect(m.elements[1].name).toHaveLength(80);
+    expect(m.elements[1].value).toHaveLength(200);
+    expect(m.elements[2].value).toBe('pay [hidden number] now');
+    expect(m.elements[3]).not.toHaveProperty('value');
+    expect(m.elements[3].secret).toBe(true);
+    expect(m.elements[4].value!.length).toBeLessThanOrEqual(200);
+    expect(m.elements[4].value).not.toMatch(/[\ud800-\udbff]$/);
+    expect(m.windows).toEqual([{ id: 'w1', app: 'Discord' }]);
+    expect(m.window).toEqual({ title: 'T'.repeat(80), process: 'chrome', dialog: true });
+    expect(m.screenshot).toEqual({ width: 1000, height: 600 });
+  });
+
+  it('hides a card number before cutting, so a cut cannot leave most of it', () => {
+    const o = obs([el({ id: 'e1', name: 'x', value: `${'a'.repeat(190)} 4111 1111 1111 1111` })]);
+    expect(JSON.stringify(modelObservation(o))).not.toMatch(/4111/);
+  });
+});
+
+describe('describeAgentAction', () => {
+  const discord = obs([
+    el({ id: 'e1', kind: 'Button', name: 'Leave call' }),
+    el({ id: 'e2', name: 'Message #general', editable: true, focused: true }),
+    el({ id: 'e3', name: 'Password', secret: true, editable: true }),
+    el({ id: 'e4', kind: 'Button', name: '' }),
+  ], win('Discord'), { screenshot: shot });
+
+  it('describes steps in plain words', () => {
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, discord)).toBe('Clicking Leave call in Discord');
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, discord, 'progress')).toBe('Clicking Leave call in Discord');
+    expect(describeAgentAction({ action: 'click', element: 'e1' }, discord, 'approval')).toBe('Click Leave call in Discord');
+    expect(describeAgentAction({ action: 'click', element: 'e4' }, discord, 'approval')).toBe('Click an unnamed Button in Discord');
+    expect(describeAgentAction({ action: 'click', element: 'e9' }, discord)).toBe('Clicking an unknown element in Discord');
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: 'hello' }, discord)).toBe('Typing "hello" into Message #general in Discord');
+    expect(describeAgentAction({ action: 'type', text: 'hello' }, discord, 'approval')).toBe('Type "hello" into Message #general in Discord');
+    expect(describeAgentAction({ action: 'keys', combo: 'control+shift+tab' }, discord)).toBe('Pressing Ctrl+Shift+Tab in Discord');
+    expect(describeAgentAction({ action: 'keys', combo: 'Return' }, discord, 'approval')).toBe('Press Enter in Discord');
+    expect(describeAgentAction({ action: 'scroll', direction: 'down' }, discord)).toBe('Scrolling down in Discord');
+    expect(describeAgentAction({ action: 'wait', seconds: 3 }, discord)).toBe('Waiting 3 seconds');
+    expect(describeAgentAction({ action: 'open_app', name: 'Spotify' }, discord, 'approval')).toBe('Open Spotify');
+    expect(describeAgentAction({ action: 'switch_to', window: 'w1' }, discord)).toBe('Switching to Chrome');
+    expect(describeAgentAction({ action: 'click_at', x: 10, y: 20 }, discord, 'approval')).toBe('Click the screen at (10, 20) in Discord');
+    expect(describeAgentAction({ action: 'done', message: 'All done' }, discord)).toBe('All done');
+  });
+
+  it('labels a paste as pasting the clipboard', () => {
+    const notepad = obs([notepadDoc]);
+    expect(describeAgentAction({ action: 'keys', combo: 'ctrl+v' }, notepad, 'approval')).toBe('Paste your clipboard into Text editor in Notepad');
+    expect(describeAgentAction({ action: 'keys', combo: 'Control+V' }, notepad)).toBe('Pasting your clipboard into Text editor in Notepad');
+    expect(describeAgentAction({ action: 'keys', combo: 'ctrl+v' }, obs([]), 'approval')).toBe('Paste your clipboard into the focused field in Notepad');
+  });
+
+  it('never repeats more than 60 characters of typed text, and shows line breaks', () => {
+    const text = 'abcdefghij'.repeat(10);
+    const label = describeAgentAction({ action: 'type', element: 'e2', text }, discord);
+    expect(label).toContain(text.slice(0, 60));
+    expect(label).not.toContain(text.slice(0, 61));
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: 'a\nb\tc' }, discord)).toBe('Typing "a↵b⇥c" into Message #general in Discord');
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: '👍'.repeat(100) }, discord)).not.toMatch(/[\ud800-\udbff]"|[\ud800-\udbff]…/);
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: 'x'.repeat(5000) }, discord).length).toBeLessThan(200);
+  });
+
+  it('never puts the content of a secret field in a label', () => {
+    const typed = describeAgentAction({ action: 'type', element: 'e3', text: 'hunter2' }, discord, 'approval');
+    expect(typed).not.toContain('hunter2');
+    expect(typed).toBe('Type into a protected field in Discord');
+    const pressed = obs([el({ id: 'e3', name: 'PIN', secret: true, editable: true, focused: true })], win('Discord'));
+    expect(describeAgentAction({ action: 'keys', combo: 'shift+7' }, pressed)).toBe('Pressing a key in a protected field in Discord');
+    expect(describeAgentAction({ action: 'type', text: 'x' }, pressed)).not.toContain('"x"');
+    expect(describeAgentAction({ action: 'type', element: 'e2', text: 'my card 4111 1111 1111 1111' }, discord)).not.toContain('4111');
+  });
+});
+
+describe('AGENT_KEYS', () => {
+  it('lists the allowed keys and not the Windows key', () => {
+    for (const k of ['ctrl', 'alt', 'shift', 'enter', 'esc', 'tab', 'backspace', 'delete', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown', 'space', 'f1', 'f12', 'a', 'z', '0', '9']) {
+      expect(AGENT_KEYS).toContain(k);
+    }
+    expect(AGENT_KEYS).not.toContain('win');
+    expect(AGENT_KEYS).not.toContain('f13');
+    expect(AGENT_KEYS).toHaveLength(3 + 5 + 4 + 4 + 1 + 12 + 26 + 10);
+  });
+});
