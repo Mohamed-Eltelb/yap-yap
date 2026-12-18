@@ -60,6 +60,18 @@ const offerMarker = '[[YAP_OFFER:';
 const highlightMarker = '[[YAP_HIGHLIGHT:';
 export const desktopAssistantDrawMarker = '[[YAP_SCREEN:draw]]';
 const runMarker = '[[YAP_RUN:';
+export const DESKTOP_ASSISTANT_TASK_MARKER = '[[YAP_TASK]]';
+export const DESKTOP_ASSISTANT_TASK_OFFER_MARKER = '[[YAP_TASK_OFFER]]';
+const taskPrefix = '[[YAP_TASK';
+
+/**
+ * A multi-step task on the screen. The marker is the whole reply and carries no text: the task is always what the
+ * user said, so nothing read from a page or an earlier answer can write one.
+ */
+export function desktopAssistantTaskMarker(text: string): 'task' | 'offer' | undefined {
+  const reply = text.trim();
+  return reply === DESKTOP_ASSISTANT_TASK_MARKER ? 'task' : reply === DESKTOP_ASSISTANT_TASK_OFFER_MARKER ? 'offer' : undefined;
+}
 
 /**
  * A PowerShell command the model proposes. The main process shows it in full and runs it only after approval.
@@ -94,7 +106,8 @@ export function desktopAssistantActionProposal(text: string): DesktopAssistantDi
 
 export function isDesktopAssistantActionOutput(text: string): boolean {
   const start = text.trimStart().toUpperCase();
-  return [marker, offerMarker, highlightMarker, '[[YAP_SCREEN:', '[[YAP_OPEN_APP:', runMarker]
+  // Anything that starts like a task marker stays hidden while it streams, even a malformed one.
+  return [marker, offerMarker, highlightMarker, '[[YAP_SCREEN:', '[[YAP_OPEN_APP:', runMarker, taskPrefix]
     .some(prefix => prefix.startsWith(start) || start.startsWith(prefix));
 }
 

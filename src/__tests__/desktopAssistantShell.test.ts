@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   describeDesktopAssistantCommandResult, desktopAssistantCommand, runDesktopAssistantCommand,
 } from '../../electron/desktopAssistantShell';
-import { desktopAssistantRunProposal } from '../../electron/desktopAssistantActions';
+import { desktopAssistantRunProposal, desktopAssistantTaskMarker, isDesktopAssistantActionOutput } from '../../electron/desktopAssistantActions';
 
 function fakeChild() {
   const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
@@ -100,4 +100,18 @@ it('accepts a command the model leads in with a sentence, but only as the reply\
   expect(desktopAssistantRunProposal('[[YAP_RUN:whoami]] and more')).toBeUndefined();
   expect(desktopAssistantRunProposal('[[YAP_HIGHLIGHT:Reload]] [[YAP_RUN:whoami]]')).toBeUndefined();
   expect(desktopAssistantRunProposal('No command here.')).toBeUndefined();
+});
+
+it('reads task markers only when they stand alone', () => {
+  expect(desktopAssistantTaskMarker('[[YAP_TASK]]')).toBe('task');
+  expect(desktopAssistantTaskMarker('  [[YAP_TASK]]\n')).toBe('task');
+  expect(desktopAssistantTaskMarker('[[YAP_TASK_OFFER]]')).toBe('offer');
+  for (const text of ['Sure. [[YAP_TASK]]', '[[YAP_TASK]] now', '[[YAP_TASK:delete mail]]', '[[YAP_TASK_OFFER]]\n[[YAP_TASK]]', '[[yap_task]]', '']) {
+    expect(desktopAssistantTaskMarker(text)).toBeUndefined();
+  }
+  // While a reply streams, a marker or the start of one stays hidden from the panel.
+  for (const text of ['[[YAP_TASK]]', '[[YAP_TASK_OFFER]]', '[[YAP_TA', '[[YAP_TASK_OF', '[[YAP_TASK:delete mail]]']) {
+    expect(isDesktopAssistantActionOutput(text)).toBe(true);
+  }
+  expect(isDesktopAssistantActionOutput('Sure. [[YAP_TASK]]')).toBe(false);
 });
