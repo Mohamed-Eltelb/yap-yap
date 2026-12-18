@@ -164,7 +164,7 @@ export function Sidebar({
               }}
             >
               <span className="yy-ask-assistant-orb">
-                <Orb size={26} />
+                <Orb size={22} />
               </span>
               <span className="yy-ask-assistant-text">
                 <strong>Ask assistant</strong>
