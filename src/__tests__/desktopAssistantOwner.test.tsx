@@ -6,18 +6,19 @@ import type { RecorderSession } from '../utils/audioRecorder';
 import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS, ASSISTANT_QUIET_LEAD_IN_MS } from '../utils/useDesktopAssistant';
 import { createDefaultProviders } from '../services/providers/catalog';
 
-const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), pick: vi.fn(), explain: vi.fn() }));
+const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), pick: vi.fn(), explain: vi.fn(), live: vi.fn() }));
+vi.mock('../services/live', () => ({ startLiveTranscription: mocks.live }));
 vi.mock('../utils/audioRecorder', () => ({ startAudioRecording: mocks.record }));
 vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, pickDesktopAssistantControl: mocks.pick, explainDesktopAssistantCommand: mocks.explain }));
 
 let emit: (event: AssistantOwnerEvent) => void;
 const report = vi.fn();
-function TestOwner({ commands = true, commandApproval }: { commands?: boolean; commandApproval?: 'ask' | 'safe' | 'full' }) {
+function TestOwner({ commands = true, commandApproval, liveTranscription }: { commands?: boolean; commandApproval?: 'ask' | 'safe' | 'full'; liveTranscription?: boolean }) {
   useDesktopAssistant({
     active: true, commands, commandApproval, dictionaryWords: ['Typeless', 'Wispr Flow'],
     provider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
     answerProvider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
-    microphoneId: 'default', strongNoiseReduction: false, spokenLanguages: [], languageVariants: [],
+    microphoneId: 'default', strongNoiseReduction: false, spokenLanguages: [], languageVariants: [], liveTranscription,
   });
   return null;
 }
@@ -186,6 +187,23 @@ it('hands questions to Ask Anything only after main requests it, aborting when t
   expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'answered' }));
 });
 
+it('gives a follow-up every earlier outcome main reports, not only model answers', async () => {
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.transcribe.mockResolvedValueOnce('Highlight it again');
+  mocks.answer.mockResolvedValueOnce({ answer: '[[YAP_HIGHLIGHT:Disconnect]]' });
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+  await act(async () => emit({ kind: 'remember', session: 'other', question: 'Ignored', answer: 'Other session' }));
+  await act(async () => emit({ kind: 'remember', session: 's', question: 'Highlight the end call button', answer: 'I highlighted “Disconnect” for a few seconds.' }));
+  const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
+  frame(true); frame(true); frame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  await act(async () => emit({ kind: 'ask', id: 'a' }));
+  expect(mocks.answer.mock.calls[0][3].desktopAssistant.previous).toEqual([
+    { question: 'Highlight the end call button', answer: 'I highlighted “Disconnect” for a few seconds.' },
+  ]);
+});
+
 it.each([
   { answer: '[[YAP_ACTION:memory]]', expected: 'propose-action' },
   { answer: '[[YAP_ACTION:memory]]', searchedWeb: true, expected: 'answered' },
@@ -312,4 +330,54 @@ it('keeps the chosen mode for a follow-up command written without a web search',
   await act(async () => emit({ kind: 'start', id: 'f', session: 's' }));
   await act(async () => emit({ kind: 'explain-command', id: 'f', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true }));
   expect(report).toHaveBeenLastCalledWith({ id: 'f', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'full' });
+});
+
+function fakeLive(text: Promise<string>) {
+  return { providerId: 'openai' as const, input: { kind: 'pcm16' as const, sampleRate: 24000 }, push: vi.fn(), pause: vi.fn(), resume: vi.fn(), finish: vi.fn(() => text), abort: vi.fn() };
+}
+async function speakAndPause() {
+  const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
+  frame(true); frame(true); frame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS + 10); });
+}
+
+it('streams the audio live while the user speaks and uses that text without uploading', async () => {
+  const live = fakeLive(Promise.resolve('Open Typeless.'));
+  mocks.live.mockReturnValueOnce(live);
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  render(<TestOwner liveTranscription />);
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+  expect(mocks.live).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ dictionaryWords: ['Typeless', 'Wispr Flow'] }));
+  const { pcm } = mocks.record.mock.calls[0][2].taps;
+  pcm.onFrame(new Int16Array(4));
+  expect(live.push).toHaveBeenCalledOnce();
+  await speakAndPause();
+  expect(mocks.transcribe).not.toHaveBeenCalled();
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Typeless.', approval: 'ask' });
+});
+
+it('uploads the recording when the live stream returns nothing', async () => {
+  mocks.live.mockReturnValueOnce(fakeLive(Promise.resolve('')));
+  mocks.record.mockResolvedValueOnce(fakeRecorder());
+  mocks.transcribe.mockResolvedValueOnce('Open Zed.');
+  render(<TestOwner liveTranscription />);
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+  await speakAndPause();
+  expect(mocks.transcribe).toHaveBeenCalledOnce();
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.', approval: 'ask' });
+});
+
+it('closes the live stream when the turn is cancelled, and skips it when the setting is off', async () => {
+  const live = fakeLive(new Promise(() => {}));
+  mocks.live.mockReturnValueOnce(live);
+  mocks.record.mockResolvedValue(fakeRecorder());
+  render(<TestOwner liveTranscription />);
+  await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+  await act(async () => emit({ kind: 'cancel', id: 'a', session: 's' }));
+  expect(live.abort).toHaveBeenCalled();
+  cleanup();
+  mocks.live.mockClear();
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'b', session: 's2' }));
+  expect(mocks.live).not.toHaveBeenCalled();
 });

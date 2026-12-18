@@ -3,8 +3,10 @@ import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/d
 import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { askDesktopAssistantImage, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, transcribeAudio, type DesktopAssistantImageTarget } from '../services/providers/engine';
-import { startAudioRecording, type RecorderSession } from './audioRecorder';
+import { askDesktopAssistantImage, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import { startAudioRecording, type RecorderSession, type RecorderTaps } from './audioRecorder';
+import { startLiveTranscription, type LiveTranscription } from '../services/live';
+import { transcribeRecording } from '../services/live/transcribe';
 import { MicrophoneBusyError } from './microphoneLease';
 import { boundDesktopAssistantAnswer, desktopAssistantAnswerBudget, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
 
@@ -17,6 +19,8 @@ interface Turn {
   id: string;
   abort: AbortController;
   recorder?: RecorderSession;
+  /** Streams the audio while the user speaks, so the text is ready soon after they stop. */
+  live?: LiveTranscription;
   phase: 'starting' | 'listening' | 'thinking' | 'awaiting' | 'answering';
   transcript?: string;
   max?: ReturnType<typeof setTimeout>;
@@ -40,6 +44,8 @@ interface AssistantOptions {
   strongNoiseReduction: boolean;
   spokenLanguages: string[];
   languageVariants: string[];
+  /** The user's Live transcription setting; off means record, then upload. */
+  liveTranscription?: boolean;
 }
 
 export function useDesktopAssistant(options: AssistantOptions) {
@@ -63,6 +69,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
       current.abort.abort();
       clearTimers(current);
       current.recorder?.cancel();
+      current.live?.abort();
     };
     const reportError = (id: string, code: Extract<AssistantOwnerUpdate, { phase: 'error' }>['code']) => bridge.ownerUpdate({ id, phase: 'error', code });
 
@@ -76,14 +83,18 @@ export function useDesktopAssistant(options: AssistantOptions) {
         if (turn !== current || current.abort.signal.aborted) return;
         // The HUD must not claim the mic is off until the recorder has released its tracks.
         bridge?.ownerUpdate({ id: current.id, phase: 'thinking' });
+        const live = current.live;
+        current.live = undefined;
         if (!result.blob.size || result.heardSpeech === false) {
+          live?.abort();
           bridge?.ownerUpdate({ id: current.id, phase: 'empty-turn' });
           return;
         }
-        const text = (await transcribeAudio(result.blob, picked.provider, {
-          signal: current.abort.signal, spokenLanguages: picked.spokenLanguages, languageVariants: picked.languageVariants,
+        // The live result when it arrives in time, otherwise the recording is uploaded as before.
+        const text = (await transcribeRecording(live, result.blob, picked.provider, {
+          spokenLanguages: picked.spokenLanguages, languageVariants: picked.languageVariants,
           dictionaryWords: latest.current.dictionaryWords,
-        })).trim();
+        }, current.abort.signal)).text.trim();
         if (turn !== current || current.abort.signal.aborted) return;
         if (!text) bridge?.ownerUpdate({ id: current.id, phase: 'empty-turn' });
         else if (text.length > 1000) bridge?.ownerUpdate({ id: current.id, phase: 'too-long' });
@@ -130,6 +141,28 @@ export function useDesktopAssistant(options: AssistantOptions) {
           current.max = setTimeout(() => void finish(current, picked), ASSISTANT_MAX_RECORDING_MS);
         }
       };
+      const transcribeOptions = { spokenLanguages: picked.spokenLanguages, languageVariants: picked.languageVariants, dictionaryWords: picked.dictionaryWords };
+      let taps: RecorderTaps | undefined;
+      try {
+        current.live = picked.liveTranscription ? startLiveTranscription(picked.provider, transcribeOptions) : undefined;
+      } catch {
+        current.live = undefined;
+      }
+      const live = current.live;
+      if (live) {
+        taps = live.input.kind === 'container'
+          ? { onChunk: chunk => live.push(chunk) }
+          : {
+              pcm: {
+                sampleRate: live.input.sampleRate,
+                onFrame: samples => live.push(samples),
+                onPause: () => live.pause(),
+                onResume: () => live.resume(),
+                // The upload still works without the stream.
+                onError: () => { live.abort(); if (current.live === live) current.live = undefined; },
+              },
+            };
+      }
       try {
         const recorder = await startAudioRecording(
           picked.microphoneId === 'default' ? undefined : picked.microphoneId,
@@ -142,16 +175,18 @@ export function useDesktopAssistant(options: AssistantOptions) {
             lastMeterAt = now;
             bridge?.ownerUpdate({ id, phase: 'level', level });
           },
-          { strongNoiseReduction: picked.strongNoiseReduction, signal: current.abort.signal, onSpeechFrame, maxQuietLeadInMs: ASSISTANT_QUIET_LEAD_IN_MS },
+          { strongNoiseReduction: picked.strongNoiseReduction, signal: current.abort.signal, onSpeechFrame, maxQuietLeadInMs: ASSISTANT_QUIET_LEAD_IN_MS, ...(taps ? { taps } : {}) },
         );
         if (turn !== current || current.abort.signal.aborted) {
           recorder.cancel();
+          live?.abort();
           return;
         }
         current.recorder = recorder;
         current.phase = 'listening';
         bridge?.ownerUpdate({ id, phase: 'listening' });
       } catch (error) {
+        live?.abort();
         if (turn !== current) return;
         reportError(id, error instanceof MicrophoneBusyError ? 'busy'
           : error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') ? 'permission' : 'failed');
@@ -234,7 +269,6 @@ export function useDesktopAssistant(options: AssistantOptions) {
           return;
         }
         const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(offer?.text ?? output, transcript, true), budget, true);
-        if (text) previous = [...previous.slice(-2), { question: transcript.slice(0, 500), answer: text }];
         if (text) show(text, offer?.action ?? fallback?.action);
         else showFallback('The AI did not return an answer. Try again.');
       } catch {
@@ -287,6 +321,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
         previous = [];
         regionProvider = undefined;
         cancel();
+      } else if (event.kind === 'remember' && event.session === session) {
+        previous = [...previous.slice(-2), { question: event.question, answer: event.answer }];
       } else if (event.kind === 'ask-region') {
         void answerRegion(event);
       } else if (event.kind === 'explain-command' && event.session === session) {

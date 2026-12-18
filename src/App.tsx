@@ -210,6 +210,7 @@ export function App() {
     strongNoiseReduction: appState.settings.strongNoiseReduction,
     spokenLanguages: appState.settings.spokenLanguages,
     languageVariants: appState.settings.languageVariants,
+    liveTranscription: appState.settings.liveTranscription,
   });
   const assistantShortcut = isDesktopAssistantShortcut(appState.settings.desktopAssistantShortcut)
     ? appState.settings.desktopAssistantShortcut : 'off';
