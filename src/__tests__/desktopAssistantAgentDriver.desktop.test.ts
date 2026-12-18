@@ -38,6 +38,9 @@ $next = Add-Control ([Windows.Forms.Button]::new()) 'Next' 260 40 'Next'
 $notes = Add-Control ([Windows.Forms.TextBox]::new()) 'myTerminalBox' 310 30 ''; $notes.AccessibleName = 'Notes'
 $password = [Windows.Forms.TextBox]::new(); $password.UseSystemPasswordChar = $true
 $password = Add-Control $password 'Sign' 350 30 'hunter2'
+# Nobody named this one, so Windows may offer its text as its name.
+$unnamed = [Windows.Forms.TextBox]::new(); $unnamed.UseSystemPasswordChar = $true; $unnamed.Text = 'swordfish7'; $unnamed.SetBounds(20, 450, 400, 30)
+$form.Controls.Add($unnamed)
 $result = Add-Control ([Windows.Forms.Label]::new()) 'Result' 400 30 ''
 $send.Add_Click({ $script:log += 'send;' }); $next.Add_Click({ $script:log += 'next;' })
 foreach ($box in $search, $message, $notes, $password) { $box.Add_KeyDown({ $script:log += 'key;' }) }
@@ -164,8 +167,16 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     expect(of('Message')).toMatchObject({ editable: true, multiline: true });
     expect(of('Notes')).toMatchObject({ terminal: true });
     expect(of('Send')!.terminal).toBeUndefined();
-    expect(of('Sign')).toMatchObject({ secret: true });
     expect(JSON.stringify(observation)).not.toContain('hunter2');
+    expect(JSON.stringify(observation)).not.toContain('swordfish7');
+    const { left, top, bottom } = windowFrame(hwnd)!;
+    const unnamed = observation.elements.filter((e) => e.kind === 'Edit' && e.secret && e.bounds.top > top && e.bounds.bottom < bottom && e.bounds.left > left);
+    expect(unnamed).toHaveLength(2);
+    // Also when it has the focus, where it is read in another way.
+    await form('$unnamed.Focus()');
+    const again = await look();
+    expect(again.elements.find((e) => e.focused)).toMatchObject({ secret: true });
+    expect(JSON.stringify(again)).not.toContain('swordfish7');
   }, 45_000); // the first look may wait for Windows to scan the script
 
   it('types Arabic, emoji, quotes and a line break exactly', async () => {
@@ -266,6 +277,20 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     expect(Number(await form('$message.Text.Length'))).toBe(after);
     expect(await form('[Windows.Forms.Control]::ModifierKeys')).toBe('None');
   }, 30_000);
+
+  it('presses Esc only after its shortcut was switched off', async () => {
+    const order: string[] = [];
+    const escaping = createWindowsAgentDriver({
+      openApp: async () => false, ownWindow: (other) => other !== hwnd, captureWindow: async () => undefined, patchDifference: () => 0,
+      supportsImages: () => false, pauseEscape: (paused) => { order.push(`paused: ${paused}`); }, cursor: cursorPosition,
+    });
+    const observation = await look();
+    if (foregroundWindow() !== hwnd) throw new Error('The test window is not in front, so nothing was sent');
+    expect(await escaping.act({ action: 'keys', combo: 'esc' }, observation, signal)).toEqual({ ok: true });
+    expect(order).toEqual(['paused: true', 'paused: false']);
+    await sleep(100);
+    expect(await log()).toBe('key;');
+  }, 20_000);
 
   it('scrolls the control under the mouse', async () => {
     await form('$message.Text = (1..80) -join [Environment]::NewLine; $message.Select(0, 0)');

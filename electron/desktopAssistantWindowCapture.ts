@@ -6,6 +6,7 @@ import { windowFrame } from './win32';
 
 const MAX_SIDE = 1280;
 const PATCH = 64;
+const TILE = 8;
 
 /** The window as it looks now, with its edges in physical pixels. Undefined when it cannot be matched to the screen. */
 export async function captureWindow(hwnd: string): Promise<AgentScreenshot | undefined> {
@@ -40,7 +41,11 @@ export async function captureWindow(hwnd: string): Promise<AgentScreenshot | und
   }
 }
 
-/** Mean difference per colour channel, 0-255, of the 64x64 patches around a point. Undefined when they cannot be compared. */
+/**
+ * How much the 64x64 patch around a point changed: the mean difference per colour channel, 0-255, of its most changed
+ * 8x8 tile. A new label on a button touches few pixels, so a mean over the whole patch would hide it. Undefined when the
+ * pictures cannot be compared.
+ */
 export function patchDifference(before: AgentScreenshot, after: AgentScreenshot, x: number, y: number): number | undefined {
   try {
     const [a, b] = [before, after].map((shot) => nativeImage.createFromDataURL(shot.pngDataUrl));
@@ -53,16 +58,22 @@ export function patchDifference(before: AgentScreenshot, after: AgentScreenshot,
     const top = Math.max(0, Math.round(y) - PATCH / 2);
     const right = Math.min(width, left + PATCH);
     const bottom = Math.min(height, top + PATCH);
-    let sum = 0;
-    let count = 0;
-    for (let row = top; row < bottom; row++) {
-      for (let column = left; column < right; column++) {
-        const at = (row * width + column) * 4;
-        for (let channel = 0; channel < 3; channel++) sum += Math.abs(first[at + channel] - second[at + channel]);
-        count += 3;
+    let worst: number | undefined;
+    for (let tileTop = top; tileTop < bottom; tileTop += TILE) {
+      for (let tileLeft = left; tileLeft < right; tileLeft += TILE) {
+        let sum = 0;
+        let count = 0;
+        for (let row = tileTop; row < Math.min(bottom, tileTop + TILE); row++) {
+          for (let column = tileLeft; column < Math.min(right, tileLeft + TILE); column++) {
+            const at = (row * width + column) * 4;
+            for (let channel = 0; channel < 3; channel++) sum += Math.abs(first[at + channel] - second[at + channel]);
+            count += 3;
+          }
+        }
+        worst = Math.max(worst ?? 0, sum / count);
       }
     }
-    return count ? sum / count : undefined;
+    return worst;
   } catch {
     return undefined;
   }

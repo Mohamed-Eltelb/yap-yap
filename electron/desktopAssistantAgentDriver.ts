@@ -13,18 +13,19 @@ import {
   type AgentRect,
   type AgentScreenshot,
 } from './desktopAssistantAgentActions';
-import { AGENT_BOOTSTRAP, AGENT_SCRIPT } from './desktopAssistantAgentScript';
+import { AGENT_BOOTSTRAP, AGENT_CODE_EDITORS, AGENT_SCRIPT } from './desktopAssistantAgentScript';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
-import { foregroundWindow, releaseHeldInput } from './win32';
+import { foregroundWindow, releaseMouseButton } from './win32';
 
 type Point = { x: number; y: number };
-type RunScript = (mode: string, env: Record<string, string>, signal: AbortSignal) => Promise<string>;
+/** `onReady` is asked when the script is running and waits for the go-ahead; false ends it without any input. */
+type RunScript = (mode: string, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>) => Promise<string>;
 
 export type WindowsAgentDriverDeps = {
   openApp(name: string, signal: AbortSignal): Promise<boolean>;
   ownWindow(hwnd: string): boolean;
   captureWindow(hwnd: string): Promise<AgentScreenshot | undefined>;
-  /** Mean difference, 0-255, of the 64x64 patches around a screenshot point; undefined when they cannot be compared. */
+  /** How much the picture changed around a screenshot point, 0-255; undefined when it cannot be compared. */
   patchDifference(before: AgentScreenshot, after: AgentScreenshot, x: number, y: number): number | undefined;
   supportsImages(): boolean;
   pauseEscape(paused: boolean): void;
@@ -32,8 +33,8 @@ export type WindowsAgentDriverDeps = {
   cursor(): Point | undefined;
   runScript?: RunScript;
   foreground?: () => string;
-  /** Lets go of keys and mouse buttons that a killed script may have left down. */
-  release?: (keys: number[], mouse: boolean) => void;
+  /** Lets go of the mouse button that a killed script left down. */
+  release?: (button: 'left' | 'right') => void;
 };
 
 const MAX_ELEMENTS = 150;
@@ -42,7 +43,11 @@ const MAX_OUTPUT_CHARS = 4_000_000;
 /** Windows allows 32,767 characters in one environment variable. */
 const MAX_ENV_CHARS = 32_000;
 const MOUSE_SLACK = 3;
-const MAX_PATCH_DIFFERENCE = 8;
+/**
+ * For the most changed 8x8 tile. Another label at 10-14 px measured 21 or more, even in grey on grey. A blinking caret
+ * measured 12-33, so it cannot be told apart and also stops the click.
+ */
+export const MAX_PATCH_DIFFERENCE = 8;
 /** Below this many usable elements the model gets a screenshot too. */
 const FEW_ELEMENTS = 3;
 
@@ -94,6 +99,7 @@ function parseElement(value: unknown): Parsed | undefined {
       ...(raw.multiline === true ? { multiline: true as const } : {}),
       ...(secret ? { secret: true as const } : {}),
       ...(raw.terminal === true ? { terminal: true as const } : {}),
+      ...(raw.frame === true ? { frame: true as const } : {}),
       ...(automationId ? { automationId } : {}),
       ...(context && !cut ? { context } : {}),
       bounds,
@@ -170,7 +176,7 @@ function timeLimit(mode: string, env: Record<string, string>): number {
 }
 
 /** Resolves with whatever was printed, also when the script was stopped or failed. Never rejects. */
-export const runAgentScript: RunScript = (mode, env, signal) =>
+export const runAgentScript: RunScript = (mode, env, signal, onReady) =>
   new Promise((resolve) => {
     const exe = desktopAssistantPowerShell();
     if (!exe || signal.aborted) return resolve('');
@@ -184,6 +190,7 @@ export const runAgentScript: RunScript = (mode, env, signal) =>
     );
     const chunks: Buffer[] = [];
     let size = 0;
+    let asked = false;
     const stop = () => {
       child.stdin.destroy(); // the script stops by itself if the kill does not reach it
       child.kill();
@@ -200,8 +207,15 @@ export const runAgentScript: RunScript = (mode, env, signal) =>
     child.stdin.on('error', () => {}); // the process can end before it has read everything
     child.stdout.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_OUTPUT_CHARS) stop();
-      else chunks.push(chunk);
+      if (size > MAX_OUTPUT_CHARS) return stop();
+      chunks.push(chunk);
+      if (asked || !/^READY\r?\n/.test(Buffer.concat(chunks.slice(0, 4)).toString('latin1'))) return;
+      asked = true;
+      void (async () => onReady?.())().catch(() => false).then((go) => {
+        if (signal.aborted || child.stdin.destroyed) return;
+        if (go === true) child.stdin.write('G');
+        else child.stdin.end();
+      });
     });
     child.stdin.write(String(AGENT_SCRIPT.length).padStart(10, '0') + AGENT_SCRIPT, 'ascii');
   });
@@ -218,14 +232,17 @@ const KEY_CODES: Record<string, number> = {
 type Failure = Extract<AgentActResult, { ok: false }>;
 const no = (kind: Failure['kind'], reason: string): Failure => ({ ok: false, kind, reason });
 
-/** Every word the script can print other than OK. The model reads the reasons. */
+/** Every last word the script can print other than OK. The model reads the reasons. */
 const WORDS: Record<string, Failure> = {
-  STALE: no('stale', 'The control changed or the focus moved, so nothing was sent.'),
-  WINDOW: no('window', 'Another window came to the front, so nothing was sent.'),
+  STALE: no('stale', 'The control changed or the focus moved.'),
+  WINDOW: no('window', 'Another window came to the front.'),
   MOVED: no('moved', 'The mouse was moved.'),
   BLOCKED: no('failed', 'This is a terminal. I never type or press keys in a terminal.'),
   SECRET: no('failed', 'This is a password field. I never type there.'),
-  HELD: no('failed', 'A key or mouse button is being held down, so nothing was sent.'),
+  HELD: no('failed', 'A key or mouse button is being held down.'),
+  FRAME: no('failed', 'I cannot tell which part of this app has the focus, and it could be a terminal. Click the field first. If that does not help, I cannot type in this app.'),
+  SCALED: no('failed', 'Windows does not give me exact screen positions.'),
+  LATE: no('failed', 'The check before this step took too long.'),
   ADMIN: no('failed', 'This program runs as administrator, and Windows does not let me control it.'),
   DISABLED: no('failed', 'This control is disabled.'),
   HIDDEN: no('failed', 'This control is not visible. Scroll to it first.'),
@@ -237,50 +254,71 @@ const WORDS: Record<string, Failure> = {
   CANCELLED: no('failed', 'Stopped.'),
   ERROR: no('failed', 'The control could not be read.'),
 };
+/** These end a step before its input, unless part of a text had already gone in. */
+const NOTHING_SENT = new Set(['STALE', 'WINDOW', 'HELD', 'SCALED', 'LATE']);
 const resultLine = /^([A-Z]+)(?: (-?\d{1,6}),(-?\d{1,6}))?$/;
 
 export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
   const run = deps.runScript ?? runAgentScript;
   const foreground = deps.foreground ?? foregroundWindow;
-  const release = deps.release ?? releaseHeldInput;
+  const release = deps.release ?? releaseMouseButton;
   /** Where the mouse was left. Undefined means nobody can tell, which counts as moved. */
   let leftAt = deps.cursor();
 
-  const runAction = async (mode: string, observation: AgentObservation, env: Record<string, string>, signal: AbortSignal, keys: number[] = []): Promise<AgentActResult> => {
+  const runAction = async (mode: string, observation: AgentObservation, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>): Promise<AgentActResult> => {
     if (!leftAt) return WORDS.MOVED;
     const all = { YAPYAP_AGENT_WINDOW: observation.window.hwnd, YAPYAP_AGENT_CURSOR: `${leftAt.x},${leftAt.y}`, ...env };
     if (Object.values(all).some((value) => value.length > MAX_ENV_CHARS || value.includes('\0'))) return no('failed', 'That is too long to send.');
     if (signal.aborted) return WORDS.CANCELLED;
     let output = '';
     try {
-      output = await run(mode, all, signal);
+      output = await run(mode, all, signal, onReady);
     } catch { /* handled below, like a script that printed nothing */ }
     const lines = output.trim().split(/\r?\n/);
     const match = resultLine.exec(lines.at(-1) ?? '');
     const word = match?.[1] ?? '';
     const ended = word === 'OK' || Object.prototype.hasOwnProperty.call(WORDS, word);
-    // Without a last word the script was stopped or broke off, perhaps between down and up.
-    if (!ended) release(keys, mode === 'click' || mode === 'click_at');
+    // Stopped between down and up. Only then: a button that is down at any other time is the user's own. Keys go down and
+    // up in one call, so there is never one to let go of.
+    const down = lines.find((line) => line === 'DOWN' || line === 'DOWN right');
+    if (down && !lines.includes('UP')) release(down === 'DOWN' ? 'left' : 'right');
     if (ended && match?.[2] !== undefined) leftAt = { x: Number(match[2]), y: Number(match[3]) };
     if (word === 'OK') return { ok: true };
     const failure = ended ? WORDS[word]
       : signal.aborted ? WORDS.CANCELLED
       : no('failed', 'This did not finish, so it may or may not have worked. Look again.');
-    return lines.includes('TYPED') ? { ...failure, reason: `${failure.reason} But part of the text was already typed.` } : failure;
+    if (lines.includes('TYPED')) return { ...failure, reason: `${failure.reason} But part of the text was already typed.` };
+    return NOTHING_SENT.has(word) ? { ...failure, reason: `${failure.reason} Nothing was sent.` } : failure;
   };
 
   const clickAt = async (action: Extract<AgentAction, { action: 'click_at' }>, observation: AgentObservation, signal: AbortSignal) => {
     const shot = observation.screenshot;
     if (!shot || !(action.x >= 0 && action.y >= 0 && action.x < shot.width && action.y < shot.height)) return no('failed', 'There is no screenshot of that place.');
     const { left, top, right, bottom } = shot.window;
-    const now = await deps.captureWindow(observation.window.hwnd).catch(() => undefined);
-    const same = now && now.width === shot.width && now.height === shot.height
-      && now.window.left === left && now.window.top === top && now.window.right === right && now.window.bottom === bottom;
-    const difference = same ? deps.patchDifference(shot, now, action.x, action.y) : undefined;
-    if (difference === undefined || !(difference <= MAX_PATCH_DIFFERENCE)) return no('stale', 'The window looks different now, so nothing was clicked.');
     const x = Math.min(right - 1, Math.round(left + (action.x * (right - left)) / shot.width));
     const y = Math.min(bottom - 1, Math.round(top + (action.y * (bottom - top)) / shot.height));
-    return runAction('click_at', observation, { YAPYAP_AGENT_POINT: `${x},${y}`, YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(',') }, signal);
+    // Compared while the script already waits, so little time passes before the click, and before the mouse gets there,
+    // because buttons change colour under it.
+    let looksSame: boolean | undefined;
+    const compare = async () => {
+      looksSame = false;
+      const now = await deps.captureWindow(observation.window.hwnd).catch(() => undefined);
+      if (!now || now.width !== shot.width || now.height !== shot.height
+        || now.window.left !== left || now.window.top !== top || now.window.right !== right || now.window.bottom !== bottom) return false;
+      const difference = deps.patchDifference(shot, now, action.x, action.y);
+      looksSame = difference !== undefined && difference <= MAX_PATCH_DIFFERENCE;
+      return looksSame;
+    };
+    const env = { YAPYAP_AGENT_POINT: `${x},${y}`, YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(',') };
+    const result = await runAction('click_at', observation, env, signal, compare);
+    return !result.ok && looksSame === false && !signal.aborted ? no('stale', 'The window looks different now, so nothing was clicked.') : result;
+  };
+
+  /** The script judges this again on the live control; here it saves starting it. */
+  const onFrame = (element: AgentElement | undefined, process: string) => {
+    const inCodeEditor = AGENT_CODE_EDITORS.includes(process.trim().toLowerCase().replace(/\.exe$/, ''));
+    if (!element) return inCodeEditor;
+    return element.frame === true || (inCodeEditor && element.kind === 'Document' && !element.editable && ['', 'RootWebArea'].includes(element.automationId ?? ''));
   };
 
   const act = async (action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult> => {
@@ -293,6 +331,8 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     };
     const target = 'element' in action && action.element !== undefined ? one(action.element) : undefined;
     if ('element' in action && action.element !== undefined && !target) return no('failed', 'That element is not on the list.');
+    // Not "blocked" in the risk rules, which would end the task: after a click into the right field, typing is fine.
+    if ((action.action === 'type' || action.action === 'keys') && onFrame(target ?? one(undefined), observation.window.process)) return WORDS.FRAME;
     const targetEnv: Record<string, string> = { YAPYAP_AGENT_TARGET: target?.stamp ?? '' };
     const focusEnv = { YAPYAP_AGENT_FOCUS: one(undefined)?.stamp ?? 'none' };
 
@@ -311,20 +351,25 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       case 'type': {
         // With nothing focused there is no telling where the text would go.
         if (!target && !one(undefined)) return WORDS.NOFOCUS;
-        return runAction('type', observation, { ...targetEnv, ...focusEnv, YAPYAP_AGENT_TEXT: Buffer.from(action.text, 'utf8').toString('base64') }, signal, [KEY_CODES.shift]);
+        return runAction('type', observation, { ...targetEnv, ...focusEnv, YAPYAP_AGENT_TEXT: Buffer.from(action.text, 'utf8').toString('base64') }, signal);
       }
       case 'keys': {
         const names = action.combo.split('+');
         const keys = names.map((name) => (Object.prototype.hasOwnProperty.call(KEY_CODES, name) ? KEY_CODES[name] : 0));
         if (keys.includes(0)) return no('failed', 'That key is not allowed.');
         const env = { ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(',') };
-        if (!names.includes('esc')) return runAction('keys', observation, env, signal, keys);
-        // Yap Yap's own Escape shortcut would take the key and stop the task.
+        if (!names.includes('esc')) return runAction('keys', observation, env, signal);
+        // Yap Yap's own Escape shortcut would take the key and stop the task. It is off only from the moment the script is
+        // ready to press, so that the user can stop the task with it until then.
+        let paused = false;
         try {
-          deps.pauseEscape(true);
-          return await runAction('keys', observation, env, signal, keys);
+          return await runAction('keys', observation, { ...env, YAPYAP_AGENT_WAIT: '1' }, signal, () => {
+            paused = true;
+            deps.pauseEscape(true);
+            return true;
+          });
         } finally {
-          deps.pauseEscape(false);
+          if (paused) deps.pauseEscape(false);
         }
       }
       case 'scroll':

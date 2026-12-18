@@ -1,0 +1,369 @@
+// The real rules of the agent script over a pretend Windows: C# classes take the place of user32 and UI Automation, so the
+// order of looking and sending can be followed step by step and nothing on this computer moves. `sent` is everything that
+// would have reached the mouse, the keyboard or a control.
+import { spawn } from 'node:child_process';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { AGENT_BOOTSTRAP, AGENT_MAIN, AGENT_RULES, AGENT_SCRIPT } from '../../electron/desktopAssistantAgentScript';
+import { desktopAssistantPowerShell } from '../../electron/desktopAssistantWindowsInventory';
+
+const PRETEND = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+Add-Type -ReferencedAssemblies ([Windows.Automation.AutomationElement].Assembly.Location), ([Windows.Automation.AutomationIdentifier].Assembly.Location) -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+public static class World {
+  public static List<string> Trace, Sent;
+  public static System.IO.StringWriter Said;
+  static Dictionary<string, int> counts;
+  static List<Tuple<string, int, Action>> hooks;
+  public static FakeElement Root, Focus, Under;
+  public static bool FocusThrows, HeldDown, Higher, Physical, Swapped;
+  public static IntPtr FrontWindow, TopAtPoint;
+  public static string FrameNow, Path;
+  public static int[] Cursor;
+  public static FakeInput Input;
+  public static void Reset() {
+    Said = new System.IO.StringWriter(); hooks = new List<Tuple<string, int, Action>>(); Start();
+    Focus = Under = null; FocusThrows = HeldDown = Higher = Swapped = false; Physical = true;
+    FrontWindow = TopAtPoint = new IntPtr(1); FrameNow = "0,0,1000,800"; Path = "C:\\apps\\chat.exe"; Cursor = new int[] { 500, 600 }; Input = new FakeInput();
+  }
+  public static void Start() { Trace = new List<string>(); Sent = new List<string>(); counts = new Dictionary<string, int>(); }
+  static int Count(string name) { int count; counts.TryGetValue(name, out count); return count; }
+  // Runs the action right after the named thing has happened nth more times.
+  public static void On(string name, int nth, Action action) { hooks.Add(Tuple.Create(name, Count(name) + nth, action)); }
+  public static void Event(string name) {
+    Trace.Add(name);
+    int count = Count(name) + 1; counts[name] = count;
+    foreach (var hook in hooks.ToArray()) if (hook.Item1 == name && hook.Item2 == count) hook.Item3();
+  }
+  public static void Send(string what) { Sent.Add(what); Event("!" + what); }
+}
+public class FakeInput {
+  TaskCompletionSource<int> next; byte[] into;
+  public Task<int> ReadAsync(byte[] buffer, int offset, int count) { into = buffer; next = new TaskCompletionSource<int>(); return next.Task; }
+  public void Say(char letter) { into[0] = (byte)letter; next.SetResult(1); }
+  public void Close() { next.TrySetResult(0); }
+}
+public class FakeKind { public string ProgrammaticName; }
+public class FakeBox { public bool IsEmpty; public double Left, Top, Right, Bottom, Width, Height; }
+public class FakePattern {
+  public FakeElement Of;
+  public void Invoke() { World.Send("invoke:" + Of.Name); }
+}
+public class FakeElement {
+  public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "";
+  public bool IsPassword, IsOffscreen, IsEnabled = true, IsKeyboardFocusable = true, HasValue, ReadOnly, HasText, Dialog, Invokable, Gone;
+  public int NativeWindowHandle; public int[] Box = new int[] { 0, 0, 10, 10 };
+  public FakeElement Parent, Source; public List<FakeElement> Children = new List<FakeElement>();
+  public FakeElement Live { get { return Source ?? this; } }
+  public FakeElement Cached { get { return this; } }
+  public FakeElement Current { get { return Live; } }
+  public FakeKind ControlType { get { return new FakeKind { ProgrammaticName = "ControlType." + Kind }; } }
+  public FakeBox BoundingRectangle { get { return new FakeBox { Left = Box[0], Top = Box[1], Right = Box[2], Bottom = Box[3], Width = Box[2] - Box[0], Height = Box[3] - Box[1] }; } }
+  public FakeElement Look() { var copy = (FakeElement)Live.MemberwiseClone(); copy.Source = Live; return copy; }
+  public FakeElement GetUpdatedCache(object request) {
+    if (Live.Gone) throw new System.Windows.Automation.ElementNotAvailableException();
+    var copy = Look(); World.Event("read:" + Live.AutomationId); return copy;
+  }
+  public int[] GetRuntimeId() { return new int[] { 42, Id }; }
+  public object GetCachedPropertyValue(object key) {
+    string name = key as string ?? ((System.Windows.Automation.AutomationIdentifier)key).ProgrammaticName;
+    if (name == "RuntimeId") return GetRuntimeId();
+    if (name == "IsDialog") return Dialog;
+    if (name == "IsPassword") return IsPassword;
+    if (name == "HasValue") return HasValue;
+    if (name == "HasText") return HasText;
+    if (name.EndsWith("IsReadOnlyProperty")) return ReadOnly;
+    return false;
+  }
+  public void SetFocus() { World.Focus = Live; World.Send("focus:" + Live.AutomationId); }
+  public bool TryGetCurrentPattern(object pattern, out object found) { found = Live.Invokable ? new FakePattern { Of = Live } : null; return Live.Invokable; }
+  public object GetCurrentPattern(object pattern) { World.Event("value:" + Live.AutomationId); throw new InvalidOperationException(); }
+  public FakeElement[] FindAll(object scope, object condition) {
+    if (Live.Gone) throw new System.Windows.Automation.ElementNotAvailableException();
+    var all = new List<FakeElement>(); foreach (var child in Live.Children) all.Add(child.Look()); return all.ToArray();
+  }
+  public FakeElement FindFirst(object scope, object condition) { return null; }
+}
+public class FakeWalker {
+  public FakeElement GetParent(FakeElement element, object request) { World.Event("walk"); return element.Live.Parent == null ? null : element.Live.Parent.Look(); }
+  public FakeElement GetParent(FakeElement element) { return element.Live.Parent; }
+}
+public static class FakeAuto {
+  public static string RuntimeIdProperty = "RuntimeId", IsDialogProperty = "IsDialog", IsPasswordProperty = "IsPassword", IsValuePatternAvailableProperty = "HasValue", IsTextPatternAvailableProperty = "HasText";
+  public static FakeElement FocusedElement { get {
+    if (World.FocusThrows) throw new InvalidOperationException("unreadable");
+    var now = World.Focus == null ? null : World.Focus.Look(); World.Event("focused"); return now;
+  } }
+  public static FakeElement FromPoint(object point) { var now = World.Under == null ? null : World.Under.Look(); World.Event("point"); return now; }
+  public static FakeElement FromHandle(IntPtr window) { return World.Root; }
+}
+public static class YapYapDesk {
+  public static IntPtr Front() { var now = World.FrontWindow; World.Event("front"); return now; }
+  public static int[] Position() { var now = World.Cursor; World.Event("cursor"); return now; }
+  public static void MoveTo(int x, int y) { World.Cursor = new int[] { x, y }; World.Event("move"); }
+  public static void Button(uint flags) { World.Send("button:" + flags); }
+}
+public static class YapYapAgent {
+  public static bool PhysicalPixels() { return World.Physical; }
+  public static bool Combo(int[] keys) { World.Send("combo:" + string.Join(",", keys)); return true; }
+  public static bool Text(string text) { World.Send("text:" + text); return true; }
+  public static bool Wheel(int amount) { World.Send("wheel:" + amount); return true; }
+  public static bool Held() { var now = World.HeldDown; World.Event("held"); return now; }
+  public static bool ButtonsSwapped() { return World.Swapped; }
+  public static string ClassOf(IntPtr window) { return "App"; }
+  public static bool Owned(IntPtr window) { return false; }
+  public static int Style(IntPtr window) { return 0; }
+  public static IntPtr RootAt(int x, int y) { var now = World.TopAtPoint; World.Event("top"); return now; }
+  public static string Frame(IntPtr window) { var now = World.FrameNow; World.Event("frame"); return now; }
+  public static uint ProcessOf(IntPtr window) { return 5; }
+  public static string PathOf(uint process) { return World.Path; }
+  public static bool Above(uint process) { return World.Higher; }
+  public static IntPtr[] Windows() { return new IntPtr[0]; }
+}
+'@
+`;
+
+// Every case gets its own session, because the script ends with exit.
+const EACH = String.raw`
+$world = {
+  function Start-Sleep { param([int]$Milliseconds) [World]::Event('sleep') }
+  function New-Fake([string]$id, [hashtable]$with) {
+    $element = [FakeElement]::new(); $element.AutomationId = $id; $script:count++; $element.Id = $script:count
+    foreach ($key in $with.Keys) { $element.$key = $with[$key] }
+    $script:every[$script:count] = $element
+    if (!$element.Parent -and $id -ne 'root') { $element.Parent = [World]::Root }
+    if ($element.Parent) { $element.Parent.Children.Add($element) }
+    return $element
+  }
+  $script:every = @{}
+  function Find-ById([int[]]$id) { return $script:every[$id[1]] }
+  [World]::Reset()
+  $script:count = 0
+  $yapYapInput = [World]::Input
+  $auto = [FakeAuto]; $walker = [FakeWalker]::new(); $rawWalker = $walker; $request = 'request'
+  $window = New-Fake 'root' @{ Kind = 'Window'; Name = 'Chat'; Box = @(0, 0, 1000, 800) }
+  [World]::Root = $window
+  $search = New-Fake 'search' @{ Name = 'Search'; HasValue = $true; Box = @(100, 100, 300, 120) }
+  $message = New-Fake 'message' @{ Name = 'Message'; HasValue = $true; Box = @(100, 200, 300, 260) }
+  $next = New-Fake 'next' @{ Kind = 'Button'; Name = 'Next'; Box = @(100, 300, 200, 340); Invokable = $true }
+  [World]::Focus = $search; [World]::Under = $next
+  $target = $null
+}.ToString()
+$stamps = {
+  $hwnd = [IntPtr]::new(1); $root = [World]::Root; $rootId = $root.GetRuntimeId() -join ','
+  function Get-FakeStamp($element) { if (!$element) { return 'none' } return (Get-StampNow (Read-Again $element)) }
+  $env:YAPYAP_AGENT_TARGET = if ($target) { Get-FakeStamp $target } else { '' }
+  $env:YAPYAP_AGENT_FOCUS = Get-FakeStamp ([World]::Focus)
+  [Console]::SetOut([World]::Said)
+  [World]::Start()
+}.ToString()
+$out = [Console]::Out
+$results = foreach ($case in $cases) {
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
+  foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
+  $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
+  $problem = ''
+  try { [void]$shell.AddScript((@('$ErrorActionPreference = "Stop"', $world, $rules, $case.before, $stamps, $case.then, $main) -join [Environment]::NewLine)).Invoke() } catch { $problem = [string]$_ }
+  [Console]::SetOut($out)
+  @{ said = @([World]::Said.ToString() -split '\r?\n' | Where-Object { $_ }); sent = @([World]::Sent); trace = @([World]::Trace); problem = $problem }
+  $shell.Dispose()
+}
+[Console]::Out.WriteLine((ConvertTo-Json -InputObject @($results) -Depth 4 -Compress))
+`;
+
+type Case = {
+  name: string; mode: string; env?: Record<string, string>;
+  /** PowerShell: the window as it is when it is observed. */
+  before?: string;
+  /** PowerShell: what changes after that, at once or at a later step. */
+  then?: string;
+  said: string | string[] | RegExp; sent: string[];
+  /** The last steps before the last thing sent. */
+  tail?: string[];
+};
+const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
+const type = (text: string) => ({ TEXT: b64(text) });
+const on = (event: string, nth: number, action: string) => `[World]::On('${event}', ${nth}, { ${action} })`;
+const all = (...steps: string[]) => steps.join('; ');
+const CLICK = ['button:2', 'button:4'];
+const click = { mode: 'click', before: '$target = $next' };
+const keys = { mode: 'keys', env: { KEYS: '13' } };
+const clickAt = { mode: 'click_at', env: { POINT: '150,320' } };
+const scroll = { mode: 'scroll', env: { DIRECTION: 'up' } };
+const GO = on('sleep', 1, "[World]::Input.Say('G')");
+const COVER = on('move', 10, '[World]::Under = $search');
+const PAY = "$next.Name = 'Pay'";
+const DIALOG = "$box = New-Fake 'box' @{ Kind = 'Pane'; Name = 'Delete this?'; Dialog = $true }; $next.Parent = $box";
+const CODE = "[World]::Path = 'C:\\apps\\Code.exe'";
+const PAGE = "[World]::Focus = New-Fake 'RootWebArea' @{ Kind = 'Document'; Name = 'README.md - my-app'; HasText = $true; HasValue = $true; ReadOnly = $true }";
+const focus = (kind: string, more = '', id = 'w') => `[World]::Focus = New-Fake '${id}' @{ Kind = '${kind}'; Name = 'README.md'${more} }`;
+const clicked = ['DOWN', 'UP', 'OK 150,320'];
+
+const cases: Case[] = [
+  // Click
+  { name: 'clicks the judged button', ...click, said: clicked, sent: CLICK, tail: ['read:next', 'point', 'held', 'front', 'cursor'] },
+  { name: 'swapped mouse buttons press the other one and say so', ...click, before: '$target = $next; [World]::Swapped = $true; $yapYapMouseDown = 8; $yapYapMouseUp = 16', said: ['DOWN right', 'UP', 'OK 150,320'], sent: ['button:8', 'button:16'] },
+  { name: 'renamed before the glide', ...click, then: PAY, said: 'STALE', sent: [] },
+  { name: 'renamed during the glide', ...click, then: on('move', 10, PAY), said: 'STALE 150,320', sent: [] },
+  { name: 'renamed while its surroundings are read again', ...click, then: on('read:root', 2, PAY), said: 'STALE 150,320', sent: [] },
+  { name: 'disabled while its surroundings are read again', ...click, then: on('read:root', 2, '$next.IsEnabled = $false'), said: 'STALE 150,320', sent: [] },
+  { name: 'moved while its surroundings are read again', ...click, then: on('read:root', 2, '$next.Box = @(100, 340, 200, 380)'), said: 'STALE 150,320', sent: [] },
+  { name: 'put into a dialog during the glide', ...click, then: on('move', 10, DIALOG), said: 'STALE 150,320', sent: [] },
+  { name: 'gone during the glide', ...click, then: on('move', 10, '$next.Gone = $true'), said: 'STALE 150,320', sent: [] },
+  { name: 'the mouse moved during the glide', ...click, then: on('sleep', 10, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
+  { name: 'the mouse moved at the last look', ...click, then: on('point', 2, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
+  { name: 'the mouse moved before the script started', ...click, then: '[World]::Cursor = @(1, 1)', said: 'MOVED', sent: [] },
+  { name: 'another window came forward during the glide', ...click, then: on('move', 10, '[World]::FrontWindow = [IntPtr]::new(2)'), said: 'WINDOW 150,320', sent: [] },
+  { name: 'another window was in front from the start', ...click, then: '[World]::FrontWindow = [IntPtr]::new(2)', said: 'WINDOW', sent: [] },
+  { name: 'a modifier pressed during the glide', ...click, then: on('move', 10, '[World]::HeldDown = $true'), said: 'HELD 150,320', sent: [] },
+  { name: 'stopped during the glide', ...click, then: on('move', 10, '[World]::Input.Close()'), said: 'CANCELLED 150,320', sent: [] },
+  { name: 'a disabled button', ...click, before: '$target = $next; $next.IsEnabled = $false', said: 'DISABLED', sent: [] },
+  { name: 'a button that is off screen', ...click, before: '$target = $next; $next.IsOffscreen = $true', said: 'HIDDEN', sent: [] },
+  { name: 'a program with more rights', ...click, then: '[World]::Higher = $true', said: 'ADMIN', sent: [] },
+  { name: 'positions that are not physical pixels', ...click, then: '[World]::Physical = $false', said: 'SCALED', sent: [] },
+
+  // The fallback for a covered control
+  { name: 'a covered button is activated without the mouse', ...click, then: COVER, said: 'OK 150,320', sent: ['invoke:Next'], tail: ['read:next', 'held', 'front', 'cursor'] },
+  { name: 'a covered button that was renamed just before the fallback', ...click, then: all(COVER, on('point', 2, PAY)), said: 'STALE 150,320', sent: [] },
+  { name: 'a covered button renamed during the last walk of the fallback', ...click, then: all(COVER, on('read:root', 3, PAY)), said: 'STALE 150,320', sent: [] },
+  { name: 'a covered button in a dialog that appeared before the fallback', ...click, then: all(COVER, on('point', 2, DIALOG)), said: 'STALE 150,320', sent: [] },
+  { name: 'a covered button and the mouse moved before the fallback', ...click, then: all(COVER, on('read:root', 3, '[World]::Cursor = @(1, 1)')), said: 'MOVED', sent: [] },
+  { name: 'a covered button and another window before the fallback', ...click, then: all(COVER, on('read:root', 3, '[World]::FrontWindow = [IntPtr]::new(2)')), said: 'WINDOW 150,320', sent: [] },
+  { name: 'a covered button and a stop before the fallback', ...click, then: all(COVER, on('read:root', 3, '[World]::Input.Close()')), said: 'CANCELLED 150,320', sent: [] },
+  { name: 'a covered control that cannot be activated', ...click, before: '$target = $next; $next.Invokable = $false', then: COVER, said: 'COVERED 150,320', sent: [] },
+
+  // A click on a point
+  { name: 'clicks a point once the picture was compared', ...clickAt, then: GO, said: ['READY', ...clicked], sent: CLICK, tail: ['frame', 'top', 'held', 'front', 'cursor'] },
+  { name: 'a point without the go-ahead', ...clickAt, said: ['READY', 'LATE'], sent: [] },
+  { name: 'a point when the answer is no', ...clickAt, then: on('sleep', 1, '[World]::Input.Close()'), said: ['READY', 'CANCELLED'], sent: [] },
+  { name: 'another letter is not the go-ahead', ...clickAt, then: on('sleep', 1, "[World]::Input.Say('x')"), said: ['READY', 'CANCELLED'], sent: [] },
+  { name: 'stopped after the go-ahead', ...clickAt, then: all(GO, on('move', 10, '[World]::Input.Close()')), said: ['READY', 'CANCELLED 150,320'], sent: [] },
+  { name: 'the window moved before the click on a point', ...clickAt, then: all(GO, on('move', 10, "[World]::FrameNow = '5,0,1005,800'")), said: ['READY', 'STALE 150,320'], sent: [] },
+  { name: 'another window covers the point', ...clickAt, then: all(GO, on('move', 10, '[World]::TopAtPoint = [IntPtr]::new(2)')), said: ['READY', 'STALE 150,320'], sent: [] },
+  { name: 'the mouse moved on the way to the point', ...clickAt, then: all(GO, on('sleep', 10, '[World]::Cursor = @(1, 1)')), said: ['READY', 'MOVED'], sent: [] },
+
+  // Keys
+  { name: 'presses the key in the judged field', ...keys, said: 'OK', sent: ['combo:13'], tail: ['focused', 'cursor', 'held', 'front'] },
+  { name: 'the focus moved before the key', ...keys, then: '[World]::Focus = $message', said: 'STALE', sent: [] },
+  { name: 'the focus moved during the last walk before the key', ...keys, then: on('read:root', 1, '[World]::Focus = $message'), said: 'STALE', sent: [] },
+  { name: 'the focused button was put into a dialog before the key', ...keys, before: '[World]::Focus = $next', then: DIALOG, said: 'STALE', sent: [] },
+  { name: 'the focused button was renamed during the last walk', ...keys, before: '[World]::Focus = $next', then: on('read:root', 1, PAY), said: 'STALE', sent: [] },
+  { name: 'something got the focus where nothing had it', ...keys, before: '[World]::Focus = $null', then: '[World]::Focus = $message', said: 'STALE', sent: [] },
+  { name: 'nothing focused, as observed', ...keys, before: '[World]::Focus = $null', said: 'OK', sent: ['combo:13'] },
+  { name: 'nothing focused, then something at the last moment', ...keys, before: '[World]::Focus = $null', then: on('focused', 1, '[World]::Focus = $message'), said: 'STALE', sent: [] },
+  { name: 'an unreadable focus', ...keys, then: '[World]::FocusThrows = $true', said: 'ERROR', sent: [] },
+  { name: 'an unreadable focus where nothing was focused', ...keys, before: '[World]::Focus = $null', then: '[World]::FocusThrows = $true', said: 'ERROR', sent: [] },
+  { name: 'a held modifier', ...keys, then: '[World]::HeldDown = $true', said: 'HELD', sent: [] },
+  { name: 'stopped before the key', ...keys, then: on('read:root', 1, '[World]::Input.Close()'), said: 'CANCELLED', sent: [] },
+  { name: 'the mouse moved before the key', ...keys, then: on('read:root', 1, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
+  { name: 'another window before the key', ...keys, then: on('read:root', 1, '[World]::FrontWindow = [IntPtr]::new(2)'), said: 'WINDOW', sent: [] },
+  { name: 'a key in a password field', ...keys, before: '$search.IsPassword = $true', said: 'SECRET', sent: [] },
+  { name: 'Tab leaves a password field', mode: 'keys', env: { KEYS: '9' }, before: '$search.IsPassword = $true', said: 'OK', sent: ['combo:9'] },
+  { name: 'a key in a terminal, by id', ...keys, before: "$search.AutomationId = 'my-Console'", said: 'BLOCKED', sent: [] },
+  { name: 'a key in a terminal, by the name of a parent', ...keys, before: "$search.Parent = New-Fake 'p' @{ Kind = 'Group'; Name = 'Terminal 1' }", said: 'BLOCKED', sent: [] },
+  { name: 'nothing focused in a terminal window', ...keys, before: "[World]::Focus = $null; $window.ClassName = 'ConsoleWindowClass'", said: 'BLOCKED', sent: [] },
+  { name: 'Esc waits until its shortcut is off', mode: 'keys', env: { KEYS: '27', WAIT: '1' }, then: GO, said: ['READY', 'OK'], sent: ['combo:27'], tail: ['focused', 'cursor', 'held', 'front'] },
+  { name: 'Esc without the go-ahead', mode: 'keys', env: { KEYS: '27', WAIT: '1' }, said: ['READY', 'LATE'], sent: [] },
+  { name: 'Esc when the focus moved while waiting', mode: 'keys', env: { KEYS: '27', WAIT: '1' }, then: on('sleep', 1, "[World]::Input.Say('G'); [World]::Focus = $message"), said: ['READY', 'STALE'], sent: [] },
+
+  // Where nobody can tell what has the focus
+  { name: 'the window itself has the focus', ...keys, before: '[World]::Focus = $window', said: 'FRAME', sent: [] },
+  { name: 'the window itself, even when it has text', ...keys, before: '[World]::Focus = $window; $window.HasText = $true', said: 'FRAME', sent: [] },
+  { name: 'a titled JetBrains window inside the frame', ...keys, before: `[World]::Path = 'C:\\apps\\idea64.exe'; ${focus('Window')}`, said: 'FRAME', sent: [] },
+  { name: 'a pane without text', ...keys, before: focus('Pane'), said: 'FRAME', sent: [] },
+  { name: 'typing into a pane without text', mode: 'type', env: type('ls'), before: focus('Pane'), said: 'FRAME', sent: [] },
+  { name: 'a pane with text', ...keys, before: focus('Pane', '; HasText = $true'), said: 'OK', sent: ['combo:13'] },
+  { name: 'a native edit control that says it is a pane', ...keys, before: focus('Pane', "; ClassName = 'Scintilla'; NativeWindowHandle = 9"), said: 'OK', sent: ['combo:13'] },
+  { name: 'only the page of a code editor', ...keys, before: all(CODE, PAGE), said: 'FRAME', sent: [] },
+  { name: 'typing into only the page of a code editor', mode: 'type', env: type('ls'), before: all(CODE, PAGE), said: 'FRAME', sent: [] },
+  { name: 'nothing focused in a code editor', ...keys, before: all(CODE, '[World]::Focus = $null'), said: 'FRAME', sent: [] },
+  { name: 'the text area of a code editor', ...keys, before: CODE, said: 'OK', sent: ['combo:13'] },
+  { name: 'typing into the text area of a code editor', mode: 'type', env: type('let a'), before: CODE, said: ['TYPED', 'OK'], sent: ['text:let a'] },
+  { name: 'a named editor pane of a code editor', ...keys, before: all("[World]::Path = 'C:\\apps\\devenv.exe'", focus('Document', '; HasText = $true', 'WpfTextView')), said: 'OK', sent: ['combo:13'] },
+  { name: "a browser's page", mode: 'keys', env: { KEYS: '17,87' }, before: all("[World]::Path = 'C:\\apps\\chrome.exe'", PAGE), said: 'OK', sent: ['combo:17,87'] },
+
+  // Typing
+  { name: 'types in pieces, breaks as Shift+Enter', mode: 'type', env: type('12345678901234567890ab\r\nc\td'), said: ['TYPED', 'OK'], sent: ['text:12345678901234567890', 'text:ab', 'combo:16,13', 'text:c', 'combo:9', 'text:d'], tail: ['focused', 'cursor', 'held', 'front'] },
+  { name: 'focuses the field first', mode: 'type', env: type('hi'), before: '$target = $message', said: ['TYPED', 'OK'], sent: ['focus:message', 'text:hi'] },
+  { name: 'the field was renamed just before it got the focus', mode: 'type', env: type('hi'), before: '$target = $message', then: on('read:root', 1, "$message.Name = 'Password'"), said: 'STALE', sent: [] },
+  { name: 'the focus did not stay in the field', mode: 'type', env: type('hi'), before: '$target = $message', then: on('!focus:message', 1, '[World]::Focus = $search'), said: 'STALE', sent: ['focus:message'] },
+  { name: 'the focus moved before the first piece', mode: 'type', env: type('hi'), then: on('read:root', 1, '[World]::Focus = $message'), said: 'STALE', sent: [] },
+  { name: 'the focused field was renamed during the last walk before typing', mode: 'type', env: type('hi'), then: on('read:root', 1, "$search.Name = 'Run command'"), said: 'STALE', sent: [] },
+  { name: 'the focus moved between pieces', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, '[World]::Focus = $message'), said: ['TYPED', 'STALE'], sent: ['text:a'] },
+  { name: 'the focus moved during the walk between pieces', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, "[World]::On('walk', 2, { [World]::Focus = $message })"), said: ['TYPED', 'STALE'], sent: ['text:a'] },
+  { name: 'the field became a password field between pieces', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, '$search.IsPassword = $true'), said: ['TYPED', 'SECRET'], sent: ['text:a'] },
+  { name: 'the field became a terminal between pieces', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, "$search.Name = 'Terminal'"), said: ['TYPED', 'BLOCKED'], sent: ['text:a'] },
+  { name: 'a growing, renamed field keeps its text coming', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, "$search.Name = 'Draft'; $search.Box = @(100, 100, 300, 200)"), said: ['TYPED', 'OK'], sent: ['text:a', 'combo:16,13', 'text:b'] },
+  { name: 'a modifier pressed between pieces', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, '[World]::HeldDown = $true'), said: ['TYPED', 'HELD'], sent: ['text:a'] },
+  { name: 'another window between pieces', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, '[World]::FrontWindow = [IntPtr]::new(2)'), said: ['TYPED', 'WINDOW'], sent: ['text:a'] },
+  { name: 'the mouse moved between pieces', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, '[World]::Cursor = @(1, 1)'), said: ['TYPED', 'MOVED'], sent: ['text:a'] },
+  { name: 'an unreadable focus between pieces', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, '[World]::FocusThrows = $true'), said: ['TYPED', 'ERROR'], sent: ['text:a'] },
+  { name: 'stopped while typing', mode: 'type', env: type('a\nb'), then: on('!text:a', 1, '[World]::Input.Close()'), said: ['TYPED', 'CANCELLED'], sent: ['text:a'] },
+  { name: 'says that it typed before it does', mode: 'type', env: type('a'), then: on('!text:a', 1, "[Console]::Out.WriteLine('SENT')"), said: ['TYPED', 'SENT', 'OK'], sent: ['text:a'] },
+  { name: 'typing into a password field', mode: 'type', env: type('a'), before: '$target = $message; $message.IsPassword = $true', said: 'SECRET', sent: [] },
+  { name: 'typing into a focused password field', mode: 'type', env: type('a'), before: '$search.IsPassword = $true', said: 'SECRET', sent: [] },
+  { name: 'typing into a terminal', mode: 'type', env: type('a'), before: "$target = $search; $search.ClassName = 'xterm-helper'", said: 'BLOCKED', sent: [] },
+  { name: 'typing with nothing focused', mode: 'type', env: type('a'), before: '[World]::Focus = $null', said: 'NOFOCUS', sent: [] },
+
+  // Scrolling
+  { name: 'scrolls over the judged control', mode: 'scroll', env: { DIRECTION: 'down' }, before: '$target = $next', said: 'OK 150,320', sent: ['wheel:-600'], tail: ['read:next', 'top', 'held', 'front', 'cursor'] },
+  { name: 'renamed while its surroundings are read before scrolling', ...scroll, before: '$target = $next', then: on('read:root', 2, PAY), said: 'STALE 150,320', sent: [] },
+  { name: 'scrolling with another window over the point', ...scroll, then: '[World]::TopAtPoint = [IntPtr]::new(2)', said: 'COVERED 500,400', sent: [] },
+  { name: 'the mouse moved before the wheel turns', ...scroll, then: on('focused', 1, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
+  { name: 'scrolling over a box inside a spinner', ...scroll, before: "$spin = New-Fake 'spin' @{ Kind = 'Spinner' }; [World]::Under = New-Fake 'inner' @{ Parent = $spin }", said: 'VALUE 500,400', sent: [] },
+  { name: 'scrolling with the focus in a box inside a list', ...scroll, before: "$combo = New-Fake 'combo' @{ Kind = 'ComboBox' }; [World]::Focus = New-Fake 'inner' @{ Parent = $combo }", said: 'VALUE 500,400', sent: [] },
+
+  // Looking: `complete` decides whether the window may be captured.
+  { name: 'reads the whole window', mode: 'observe', said: /"complete":true/, sent: [] },
+  { name: 'a part that cannot be read', mode: 'observe', before: "$broken = New-Fake 'g' @{ Kind = 'Group' }", then: '$broken.Gone = $true', said: /"complete":false/, sent: [] },
+  { name: 'a focus that cannot be read', mode: 'observe', then: '[World]::FocusThrows = $true', said: /"complete":false/, sent: [] },
+  { name: 'a password field, whose text is never asked for', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; HasValue = $true }", said: /"password":true/, sent: [] },
+  { name: 'a native password box that offers its text as its name', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; Name = 'swordfish7'; NativeWindowHandle = 9; ClassName = 'Edit' }; [World]::Focus = $secret", said: /^(?!.*swordfish7).*"password":true/, sent: [] },
+  { name: 'a password box in a page keeps its label', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; Name = 'Your password' }", said: /Your password/, sent: [] },
+];
+
+type Result = { said: string[]; sent: string[]; trace: string[]; problem: string };
+
+describe.skipIf(process.platform !== 'win32')('the agent script over a pretend window', () => {
+  const results = new Map<string, Result>();
+  beforeAll(async () => {
+    const literal = (text: string) => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64(text)}'))`;
+    const given = cases.map(({ mode, env = {}, before = '', then = '' }) => ({ mode, env, before, then }));
+    const source = `${PRETEND}$rules = ${literal(AGENT_RULES)}\n$main = ${literal(AGENT_MAIN)}\n$cases = ConvertFrom-Json (${literal(JSON.stringify(given))})\n${EACH}`;
+    const child = spawn(desktopAssistantPowerShell()!, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(AGENT_BOOTSTRAP, 'utf16le').toString('base64')], { windowsHide: true });
+    let out = '';
+    let problem = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { problem += chunk; });
+    const closed = new Promise((resolve) => child.once('close', resolve));
+    child.stdin.end(String(source.length).padStart(10, '0') + source);
+    await closed;
+    if (!out) throw new Error(`The pretend window did not run: ${problem.slice(0, 2_000)}`);
+    (JSON.parse(out.replace(/^\uFEFF/, '')) as Result[]).forEach((result, i) => results.set(cases[i].name, result));
+  }, 60_000);
+
+  it('runs the same rules as the real script', () => {
+    expect(AGENT_SCRIPT.endsWith(AGENT_RULES + AGENT_MAIN)).toBe(true);
+    expect(new Set(cases.map((c) => c.name)).size).toBe(cases.length);
+  });
+
+  it.each(cases)('$mode: $name', ({ name, said, sent, tail }) => {
+    const result = results.get(name)!;
+    expect(result.problem).toBe('');
+    if (said instanceof RegExp) expect(result.said.join('\n')).toMatch(said);
+    else expect(result.said).toEqual([said].flat());
+    expect(result.sent).toEqual(sent);
+    expect(result.trace).not.toContain('value:secret');
+    if (tail) {
+      // Nothing slow may come between the last look at the control and the input.
+      const last = result.trace.lastIndexOf(`!${sent[0].startsWith('button') ? sent[0] : sent.at(-1)}`);
+      expect(result.trace.slice(last - tail.length, last)).toEqual(tail);
+    }
+  });
+});

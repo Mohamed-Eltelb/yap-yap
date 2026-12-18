@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { createWindowsAgentDriver, parseAgentObservation, type WindowsAgentDriverDeps } from '../../electron/desktopAssistantAgentDriver';
-import type { AgentObservation, AgentScreenshot } from '../../electron/desktopAssistantAgentActions';
+import { agentActionRisk, type AgentObservation, type AgentScreenshot } from '../../electron/desktopAssistantAgentActions';
 import { AGENT_BOOTSTRAP, AGENT_SCRIPT, AGENT_TERMINAL_RULE } from '../../electron/desktopAssistantAgentScript';
 import { GLIDE_SCRIPT } from '../../electron/desktopAssistantGlideScript';
 
@@ -18,7 +18,11 @@ const signal = new AbortController().signal;
 
 function setup(output: string | ((mode: string) => string), more: Partial<WindowsAgentDriverDeps> = {}) {
   let at: { x: number; y: number } | undefined = { x: 500, y: 400 };
-  const runScript = vi.fn(async (mode: string, _env: Record<string, string>, _signal: AbortSignal) => (typeof output === 'string' ? output : output(mode)));
+  const runScript = vi.fn(async (mode: string, env: Record<string, string>, _signal: AbortSignal, onReady?: () => boolean | Promise<boolean>) => {
+    // Like the real script: it asks before a click on a point and before Esc, and a "no" ends it.
+    if ((mode === 'click_at' || env.YAPYAP_AGENT_WAIT) && !(await onReady?.())) return 'READY\nCANCELLED';
+    return typeof output === 'string' ? output : output(mode);
+  });
   const deps = {
     openApp: vi.fn(async () => true),
     ownWindow: () => false,
@@ -166,8 +170,24 @@ it('refuses a stale screenshot', async () => {
   for (const more of cases) {
     const { driver, runScript } = setup('OK', more);
     expect(await driver.act({ action: 'click_at', x: 480, y: 270 }, { ...seen([search]), screenshot: shot }, signal)).toMatchObject({ ok: false, kind: 'stale' });
-    expect(runScript).not.toHaveBeenCalled();
+    // The script was already waiting, was told no, and the answer says why.
+    expect(await runScript.mock.results[0].value).toBe('READY\nCANCELLED');
   }
+});
+
+it('compares the picture while the script is waiting, not before', async () => {
+  const order: string[] = [];
+  const { driver, runScript } = setup('OK', {
+    captureWindow: async () => { order.push('capture'); return shot; },
+    patchDifference: () => { order.push('compare'); return 0; },
+  });
+  runScript.mockImplementation(async (_mode, _env, _signal, onReady) => {
+    order.push('script started');
+    order.push(`go: ${await onReady?.()}`);
+    return 'READY\nDOWN\nUP\nOK 1060,590';
+  });
+  expect(await driver.act({ action: 'click_at', x: 480, y: 270 }, { ...seen([search]), screenshot: shot }, signal)).toEqual({ ok: true });
+  expect(order).toEqual(['script started', 'capture', 'compare', 'go: true']);
 });
 
 it('maps script results', async () => {
@@ -179,6 +199,7 @@ it('maps script results', async () => {
   expect(await click('BLOCKED')).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('terminal') });
   expect(await click('ADMIN')).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('administrator') });
   for (const odd of ['', 'ok', 'OK then', 'constructor', 'OK 1,2,3', 'Exception: OK']) expect(await click(odd)).toMatchObject({ ok: false, kind: 'failed' });
+  expect(await click('FRAME')).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('Click') });
   // Every word the script can end with is known here, so none of them turns into "may or may not have worked".
   for (const [, word] of AGENT_SCRIPT.matchAll(/(?:Stop-With|return) '([A-Z]{2,})'/g)) {
     expect((await click(word) as { reason?: string }).reason ?? '', word).not.toContain('may or may not');
@@ -191,6 +212,11 @@ it('says so when part of the text was already typed', async () => {
   expect(await type('TYPED')).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('part of the text was already typed') });
   expect(await type('TYPED\r\nOK')).toEqual({ ok: true });
   expect((await type('STALE') as { reason: string }).reason).not.toContain('already typed');
+  // It cannot say both.
+  for (const word of ['STALE', 'WINDOW', 'MOVED', 'HELD', 'LOST', 'ERROR', 'CANCELLED', '']) {
+    expect((await type(`TYPED\n${word}`) as { reason: string }).reason.toLowerCase(), word).not.toContain('nothing');
+  }
+  expect((await type('STALE') as { reason: string }).reason).toContain('othing was sent');
 });
 
 it('keeps the terminal rule in step with the native one', () => {
@@ -231,7 +257,7 @@ it('types text exactly', async () => {
   expect(sent).toBe(Buffer.from('مرحبا 👋', 'utf8').toString('base64'));
   expect(Buffer.from(sent, 'base64').toString('utf8')).toBe('مرحبا 👋');
   // A line break is Shift+Enter; the script never presses Enter alone while typing.
-  const typing = AGENT_SCRIPT.slice(AGENT_SCRIPT.indexOf('function Invoke-Type'), AGENT_SCRIPT.indexOf('function Invoke-Scroll'));
+  const typing = AGENT_SCRIPT.slice(AGENT_SCRIPT.indexOf('function Invoke-Type'), AGENT_SCRIPT.indexOf('function Test-HoldsValue'));
   expect(typing.match(/Combo\([^)]*\)/g)).toEqual(['Combo(@(0x10, 0x0D)', 'Combo(@(0x09)']);
   // It says that it typed before it does, so being stopped in between cannot hide it.
   expect(typing.indexOf("WriteLine('TYPED')")).toBeGreaterThan(0);
@@ -253,14 +279,65 @@ it('never types into protected fields or terminals, whatever the loop decided', 
   expect(runScript).not.toHaveBeenCalled();
 });
 
-it('pauses the Escape hotkey only while it presses esc', async () => {
+it('refuses keys and text where only the frame of the app has the focus', async () => {
+  const { driver, runScript } = setup('OK');
+  const press = (observation: AgentObservation) => driver.act({ action: 'keys', combo: 'up' }, observation, signal);
+  const type = (observation: AgentObservation) => driver.act({ action: 'type', text: 'ls' }, observation, signal);
+  const page = raw(1, { kind: 'Document', name: 'README.md - my-app', automationId: 'RootWebArea', focused: true });
+  const inside = (process: string, elements: Raw[]) => seen(elements, { window: { hwnd: HWND, title: 'README.md - my-app', process, dialog: false } });
+  const refused = [
+    inside('discord', [raw(1, { kind: 'Pane', focused: true, frame: true })]),
+    inside('idea64', [raw(1, { kind: 'Window', name: 'my-app - README.md', focused: true, frame: true })]),
+    // Without the script's mark, the driver judges code editors by itself.
+    inside('Code', [page]),
+    inside('Cursor.exe', [page]),
+    inside('Code', [raw(1)]),
+    inside('idea64', []),
+  ];
+  for (const observation of refused) {
+    expect(await press(observation)).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('Click') });
+    expect(await type(observation)).toMatchObject({ ok: false, kind: 'failed' });
+  }
+  expect(runScript).not.toHaveBeenCalled();
+  const allowed = [
+    inside('Code', [raw(1, { kind: 'Edit', name: 'Editor content', editable: true, focused: true })]),
+    inside('devenv', [raw(1, { kind: 'Document', name: 'a.cs', automationId: 'WpfTextView', focused: true })]),
+    inside('chrome', [page]),
+    inside('chrome', [raw(1)]),
+  ];
+  for (const observation of allowed) expect(await press(observation)).toEqual({ ok: true });
+  // A named field in an editor can be typed into, wherever the focus is now.
+  const field = inside('Code', [page, raw(2, { kind: 'Edit', name: 'Editor content', editable: true })]);
+  expect(await driver.act({ action: 'type', element: 'e2', text: 'let a' }, field, signal)).toEqual({ ok: true });
+});
+
+it("lets a browser's page have the keys that are safe there", async () => {
+  const { driver, runScript } = setup('OK');
+  const page = seen([raw(1, { kind: 'Document', name: 'News', automationId: 'RootWebArea', focused: true })], { window: { hwnd: HWND, title: 'News', process: 'chrome', dialog: false } });
+  for (const combo of ['ctrl+w', 'ctrl+t', 'ctrl+l', 'alt+left', 'alt+right', 'ctrl+tab', 'pageup', 'pagedown', 'up', 'down', 'left', 'right', 'esc', 'tab']) {
+    expect(agentActionRisk({ action: 'keys', combo }, page), combo).toBe('safe');
+    expect(await driver.act({ action: 'keys', combo }, page, signal), combo).toEqual({ ok: true });
+  }
+  expect(runScript).toHaveBeenCalledTimes(14);
+});
+
+it('pauses the Escape hotkey only from the moment the script is ready until it has pressed esc', async () => {
   const order: string[] = [];
   const pauseEscape = vi.fn((paused: boolean) => { order.push(`pause ${paused}`); });
-  const working = setup(() => { order.push('run'); return 'OK'; }, { pauseEscape });
+  const working = setup('OK', { pauseEscape });
+  working.runScript.mockImplementation(async (_mode, env, _signal, onReady) => {
+    order.push(`started, waits: ${env.YAPYAP_AGENT_WAIT === '1'}`);
+    order.push(`go: ${await onReady?.()}`);
+    return 'READY\nOK';
+  });
   await working.driver.act({ action: 'keys', combo: 'esc' }, seen([search]), signal);
-  expect(order).toEqual(['pause true', 'run', 'pause false']);
+  expect(order).toEqual(['started, waits: true', 'pause true', 'go: true', 'pause false']);
   pauseEscape.mockClear();
-  await working.driver.act({ action: 'keys', combo: 'tab' }, seen([search]), signal);
+  await setup('OK', { pauseEscape }).driver.act({ action: 'keys', combo: 'tab' }, seen([search]), signal);
+  // A script that never gets ready never switches it off.
+  const early = setup('OK', { pauseEscape });
+  early.runScript.mockResolvedValue('STALE');
+  await early.driver.act({ action: 'keys', combo: 'esc' }, seen([search]), signal);
   expect(pauseEscape).not.toHaveBeenCalled();
   const broken = setup(() => { throw new Error('gone'); }, { pauseEscape });
   expect(await broken.driver.act({ action: 'keys', combo: 'esc' }, seen([search]), signal)).toMatchObject({ ok: false, kind: 'failed' });
@@ -298,17 +375,22 @@ it('does not act without knowing where the mouse is, and tells the script where 
   expect(runScript).not.toHaveBeenCalled();
 });
 
-it('lets go of keys and buttons only when the script broke off', async () => {
-  const run = async (output: string, action: Parameters<ReturnType<typeof setup>['driver']['act']>[0]) => {
+it('lets go of the mouse button only when the script pressed it and did not say it let go', async () => {
+  const run = async (output: string, action: Parameters<ReturnType<typeof setup>['driver']['act']>[0] = { action: 'click', element: 'e1' }) => {
     const { driver, deps } = setup(output);
     await driver.act(action, seen([search]), signal);
     return vi.mocked(deps.release!).mock.calls;
   };
-  expect(await run('OK', { action: 'keys', combo: 'ctrl+a' })).toEqual([]);
-  expect(await run('STALE', { action: 'click', element: 'e1' })).toEqual([]);
-  expect(await run('', { action: 'keys', combo: 'ctrl+a' })).toEqual([[[0x11, 0x41], false]]);
-  expect(await run('', { action: 'click', element: 'e1' })).toEqual([[[], true]]);
-  expect(await run('TYPED', { action: 'type', text: 'a' })).toEqual([[[0x10], false]]);
+  expect(await run('DOWN')).toEqual([['left']]);
+  expect(await run('DOWN right')).toEqual([['right']]);
+  // Stopped before it pressed anything: a button that is down now is the user's own.
+  expect(await run('')).toEqual([]);
+  expect(await run('STALE')).toEqual([]);
+  expect(await run('DOWN\nUP')).toEqual([]);
+  expect(await run('DOWN\nUP\nOK 60,35')).toEqual([]);
+  // Keys go down and up in one call, so there is never one to let go of.
+  expect(await run('', { action: 'keys', combo: 'ctrl+a' })).toEqual([]);
+  expect(await run('TYPED', { action: 'type', text: 'a' })).toEqual([]);
 });
 
 it('opens apps only through openApp and switches only to listed windows', async () => {

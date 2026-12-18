@@ -17,7 +17,6 @@ type User32 = {
   GetAsyncKeyState: (key: number) => number;
   GetClipboardSequenceNumber: () => number;
   GetPhysicalCursorPos: (point: Buffer) => number;
-  keybd_event: (key: number, scan: number, flags: number, extra: number) => void;
   mouse_event: (flags: number, x: number, y: number, data: number, extra: number) => void;
   DwmGetWindowAttribute: (hwnd: bigint, attribute: number, value: Buffer, size: number) => number;
 };
@@ -49,7 +48,6 @@ function load(): User32 | null {
       GetAsyncKeyState: lib.func('int16_t __stdcall GetAsyncKeyState(int vKey)'),
       GetClipboardSequenceNumber: lib.func('uint32_t __stdcall GetClipboardSequenceNumber()'),
       GetPhysicalCursorPos: lib.func('int __stdcall GetPhysicalCursorPos(void *point)'),
-      keybd_event: lib.func('void __stdcall keybd_event(uint8_t key, uint8_t scan, uint32_t flags, uintptr_t extra)'),
       mouse_event: lib.func('void __stdcall mouse_event(uint32_t flags, uint32_t x, uint32_t y, uint32_t data, uintptr_t extra)'),
       DwmGetWindowAttribute: koffi.load('dwmapi.dll')
         .func('int32_t __stdcall DwmGetWindowAttribute(intptr_t hWnd, uint32_t attribute, void *value, uint32_t size)'),
@@ -177,15 +175,10 @@ export function windowFrame(windowId: string): { left: number; top: number; righ
   return right > left && bottom > top ? { left, top, right, bottom } : undefined;
 }
 
-/** Lets go of these keys, and of the mouse buttons when asked, but only those Windows sees as held. */
-export function releaseHeldInput(keys: readonly number[], mouse: boolean): void {
-  const api = load();
-  if (!api) return;
-  const held = (key: number) => (api.GetAsyncKeyState(key) & 0x8000) !== 0;
-  for (const key of keys) if (held(key)) api.keybd_event(key, 0, 0x0002, 0);
-  if (!mouse) return;
-  if (held(0x01)) api.mouse_event(0x0004, 0, 0, 0, 0);
-  if (held(0x02)) api.mouse_event(0x0010, 0, 0, 0, 0);
+/** Lets go of a mouse button, if Windows sees it as held. */
+export function releaseMouseButton(button: 'left' | 'right'): void {
+  const [key, up] = button === 'left' ? [0x01, 0x0004] : [0x02, 0x0010];
+  if (((load()?.GetAsyncKeyState(key) ?? 0) & 0x8000) !== 0) load()?.mouse_event(up, 0, 0, 0, 0);
 }
 
 /** Changes each time anything is put on the clipboard. */

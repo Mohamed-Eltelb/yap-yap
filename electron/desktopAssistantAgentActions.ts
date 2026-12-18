@@ -19,6 +19,8 @@ export type AgentElement = {
   secret?: true;
   /** The element, or a near ancestor, looks like a terminal. */
   terminal?: true;
+  /** Has the focus, but is only the frame of the app: which part of it would get the keys is unknown. */
+  frame?: true;
   automationId?: string;
   /** Name of the nearest dialog around the element. */
   context?: string;

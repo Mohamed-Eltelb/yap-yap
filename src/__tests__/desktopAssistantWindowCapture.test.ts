@@ -1,9 +1,13 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const frame = { left: -1920, top: 0, right: 0, bottom: 1080 };
 const mocks = vi.hoisted(() => ({ getSources: vi.fn(), createFromDataURL: vi.fn(), windowFrame: vi.fn() }));
 vi.mock('electron', () => ({ desktopCapturer: { getSources: mocks.getSources }, nativeImage: { createFromDataURL: mocks.createFromDataURL } }));
-vi.mock('../../electron/win32', () => ({ windowFrame: mocks.windowFrame }));
+vi.mock('../../electron/win32', () => ({ windowFrame: mocks.windowFrame, foregroundWindow: () => '', releaseMouseButton: () => {} }));
+import { MAX_PATCH_DIFFERENCE } from '../../electron/desktopAssistantAgentDriver';
+import { desktopAssistantPowerShell } from '../../electron/desktopAssistantWindowsInventory';
 import { captureWindow, patchDifference } from '../../electron/desktopAssistantWindowCapture';
 
 const picture = (width: number, height: number, empty = false) => ({ isEmpty: () => empty, getSize: () => ({ width, height }), toPNG: () => Buffer.from('png') });
@@ -40,23 +44,47 @@ it('gives no picture when it would not line up with the screen', async () => {
   expect(await captureWindow('42')).toBeUndefined();
 });
 
-it('compares the patch around the point', () => {
-  const bitmap = (width: number, height: number, change?: (x: number, y: number) => number) => {
-    const data = Buffer.alloc(width * height * 4);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) data.fill(change?.(x, y) ?? 0, (y * width + x) * 4, (y * width + x) * 4 + 3);
-    return { getSize: () => ({ width, height }), toBitmap: () => data };
-  };
-  const shot = { pngDataUrl: 'x', width: 200, height: 100, window: frame };
-  const compare = (other: ReturnType<typeof bitmap>, x: number, y: number) => {
-    mocks.createFromDataURL.mockReturnValueOnce(bitmap(200, 100)).mockReturnValueOnce(other);
-    return patchDifference(shot, shot, x, y);
-  };
-  expect(compare(bitmap(200, 100), 100, 50)).toBe(0);
-  expect(compare(bitmap(200, 100, () => 20), 100, 50)).toBe(20);
-  // A change elsewhere in the window does not matter, one in half of the patch does.
-  expect(compare(bitmap(200, 100, (x) => (x < 60 ? 255 : 0)), 100, 50)).toBe(0);
-  expect(compare(bitmap(200, 100, (x) => (x < 100 ? 40 : 0)), 100, 50)).toBe(20);
-  // At a corner only the part inside the picture counts.
-  expect(compare(bitmap(200, 100, (x, y) => (x < 32 && y < 32 ? 10 : 0)), 0, 0)).toBeCloseTo(10 * (32 * 32) / (64 * 64));
-  expect(compare(bitmap(100, 100), 50, 50)).toBeUndefined();
+const bitmap = (width: number, height: number, change?: (x: number, y: number) => number) => {
+  const data = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) data.fill(change?.(x, y) ?? 0, (y * width + x) * 4, (y * width + x) * 4 + 3);
+  return { getSize: () => ({ width, height }), toBitmap: () => data };
+};
+const shot = { pngDataUrl: 'x', width: 200, height: 100, window: frame };
+const compare = (before: ReturnType<typeof bitmap>, after: ReturnType<typeof bitmap>, x: number, y: number) => {
+  mocks.createFromDataURL.mockReturnValueOnce(before).mockReturnValueOnce(after);
+  return patchDifference(shot, shot, x, y);
+};
+
+it('gives the difference of the most changed tile around the point', () => {
+  const plain = bitmap(200, 100);
+  expect(compare(plain, bitmap(200, 100), 100, 50)).toBe(0);
+  expect(compare(plain, bitmap(200, 100, () => 20), 100, 50)).toBe(20);
+  // One changed tile is enough, however quiet the rest is. A change outside the patch does not matter.
+  expect(compare(plain, bitmap(200, 100, (x, y) => (x >= 100 && x < 108 && y >= 50 && y < 58 ? 90 : 0)), 100, 50)).toBe(90);
+  expect(compare(plain, bitmap(200, 100, (x) => (x < 60 ? 255 : 0)), 100, 50)).toBe(0);
+  expect(compare(plain, bitmap(200, 100, (x, y) => (x < 8 && y < 8 ? 10 : 0)), 0, 0)).toBe(10);
+  expect(compare(plain, bitmap(100, 100), 50, 50)).toBeUndefined();
 });
+
+it.skipIf(process.platform !== 'win32')('notices that a button got another label', async () => {
+  // Labels as Windows draws them, 64x64, black on white and grey on grey.
+  const script = String.raw`
+Add-Type -AssemblyName System.Drawing
+foreach ($colors in @(@(255, 0), @(243, 110))) { foreach ($size in 10, 12, 14) { foreach ($label in 'Next', 'Pay', 'Cancel', 'Delete') {
+  $picture = [Drawing.Bitmap]::new(64, 64, [Drawing.Imaging.PixelFormat]::Format32bppRgb)
+  $paint = [Drawing.Graphics]::FromImage($picture)
+  $paint.Clear([Drawing.Color]::FromArgb($colors[0], $colors[0], $colors[0])); $paint.TextRenderingHint = 'ClearTypeGridFit'
+  $format = [Drawing.StringFormat]::new([Drawing.StringFormat]::GenericTypographic); $format.Alignment = 'Center'; $format.LineAlignment = 'Center'
+  $ink = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb($colors[1], $colors[1], $colors[1]))
+  $paint.DrawString($label, [Drawing.Font]::new('Segoe UI', $size, [Drawing.GraphicsUnit]::Pixel), $ink, [Drawing.RectangleF]::new(-100, 0, 264, 64), $format)
+  $file = [IO.MemoryStream]::new(); $picture.Save($file, [Drawing.Imaging.ImageFormat]::Bmp)
+  $bytes = $file.ToArray(); [Convert]::ToBase64String($bytes, $bytes.Length - 16384, 16384)
+} } }`;
+  const { stdout } = await promisify(execFile)(desktopAssistantPowerShell()!, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, maxBuffer: 4_000_000 });
+  const labels = stdout.trim().split(/\r?\n/).map((line) => ({ getSize: () => ({ width: 64, height: 64 }), toBitmap: () => Buffer.from(line, 'base64') }));
+  expect(labels).toHaveLength(24);
+  for (let i = 0; i < labels.length; i += 2) {
+    expect(compare(labels[i], labels[i], 32, 32)).toBe(0);
+    expect(compare(labels[i], labels[i + 1], 32, 32), `pair ${i / 2}`).toBeGreaterThan(MAX_PATCH_DIFFERENCE * 2);
+  }
+}, 20_000);

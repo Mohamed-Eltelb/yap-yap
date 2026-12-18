@@ -39,6 +39,8 @@ function Test-YapYapPointer($wanted) {
   $at = [YapYapDesk]::Position()
   return ($null -ne $at -and $null -ne $wanted -and [Math]::Abs($at[0] - $wanted[0]) -le 3 -and [Math]::Abs($at[1] - $wanted[1]) -le 3)
 }
+# Agent mode replaces this to tell Yap Yap when the button is down.
+function Write-YapYapMark([string]$mark) { }
 # Glides, so the user sees where the click goes. False as soon as someone else moves the mouse.
 function Move-YapYapPointer([int]$x, [int]$y) {
   $from = [YapYapDesk]::Position()
@@ -63,11 +65,13 @@ function Invoke-YapYapGlideClick([int]$x, [int]$y, [scriptblock]$check) {
   if (!(Test-YapYapPointer $script:yapYapLeftAt)) { return 'MOVED' }
   if ($refusal) { return $refusal }
   # The point lies outside every display, so the mouse could not reach it.
-  if (!(Test-YapYapPointer @($x, $y))) { return 'covered' }
+  if ([Math]::Abs($script:yapYapLeftAt[0] - $x) -gt 3 -or [Math]::Abs($script:yapYapLeftAt[1] - $y) -gt 3) { return 'covered' }
+  Write-YapYapMark 'DOWN'
   try {
     [YapYapDesk]::Button($yapYapMouseDown)
     Start-Sleep -Milliseconds 40
   } finally { [YapYapDesk]::Button($yapYapMouseUp) }
+  Write-YapYapMark 'UP'
   return 'clicked'
 }
 `;

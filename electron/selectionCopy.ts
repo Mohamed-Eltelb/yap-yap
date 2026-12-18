@@ -36,7 +36,7 @@ const JETBRAINS_IDES = [
   'datagrip64', 'rustrover64', 'studio64', 'aqua64', 'dataspell64', 'writerside64', 'mps64',
 ];
 
-const CODE_EDITORS = [
+export const CODE_EDITORS = [
   'code', 'code - insiders', 'cursor', 'windsurf', 'antigravity', 'kiro', 'trae', 'void', 'positron',
   ...JETBRAINS_IDES, 'fleet', 'devenv', 'sublime_text', 'zed',
 ];
