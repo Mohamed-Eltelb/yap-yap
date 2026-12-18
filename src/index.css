@@ -809,7 +809,7 @@ textarea,
   font-weight: 400;
 }
 
-/* Sidebar: the assistant's entry point, a card like "Your setup" with the orb in the accent color. */
+/* Sidebar: the assistant's entry point, a card like "Your setup" with the orb in the text color. */
 .yy-ask-assistant {
   display: flex;
   align-items: center;
@@ -842,7 +842,7 @@ textarea,
   display: grid;
   flex-shrink: 0;
   place-items: center;
-  color: var(--accent-blue);
+  color: var(--text-primary);
 }
 
 .yy-ask-assistant-text {
@@ -868,6 +868,8 @@ textarea,
 .yy-ask-assistant-keys {
   display: flex;
   gap: 3px;
+  /* Nudge the keycaps left so they sit in line with the title. */
+  margin-left: -2px;
 }
 
 .yy-ask-assistant-keys kbd {
