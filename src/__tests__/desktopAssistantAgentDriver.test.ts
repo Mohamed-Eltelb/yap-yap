@@ -1,0 +1,343 @@
+import { readFileSync } from 'node:fs';
+import { expect, it, vi } from 'vitest';
+import { createWindowsAgentDriver, parseAgentObservation, type WindowsAgentDriverDeps } from '../../electron/desktopAssistantAgentDriver';
+import type { AgentObservation, AgentScreenshot } from '../../electron/desktopAssistantAgentActions';
+import { AGENT_BOOTSTRAP, AGENT_SCRIPT, AGENT_TERMINAL_RULE } from '../../electron/desktopAssistantAgentScript';
+import { GLIDE_SCRIPT } from '../../electron/desktopAssistantGlideScript';
+
+type Raw = Record<string, unknown>;
+const HWND = '4242';
+const stamp = (n: number) => `42,${n}|10,20,110,50|${n.toString(16).padStart(64, '0')}`;
+const raw = (n: number, more: Raw = {}): Raw => ({ stamp: stamp(n), kind: 'Button', name: `Item ${n}`, automationId: '', context: '', box: [10, 20, 110, 50], ...more });
+const printed = (elements: Raw[], more: Raw = {}) =>
+  JSON.stringify({ window: { hwnd: HWND, title: 'Chat', process: 'discord', dialog: false }, complete: true, password: false, elements, windows: [], ...more });
+const search = raw(1, { kind: 'Edit', name: 'Search', editable: true, focused: true, value: 'cats' });
+const message = raw(2, { kind: 'Edit', name: 'Message', editable: true, multiline: true });
+const shot: AgentScreenshot = { pngDataUrl: 'data:image/png;base64,AA==', width: 960, height: 540, window: { left: 100, top: 50, right: 2020, bottom: 1130 } };
+const signal = new AbortController().signal;
+
+function setup(output: string | ((mode: string) => string), more: Partial<WindowsAgentDriverDeps> = {}) {
+  let at: { x: number; y: number } | undefined = { x: 500, y: 400 };
+  const runScript = vi.fn(async (mode: string, _env: Record<string, string>, _signal: AbortSignal) => (typeof output === 'string' ? output : output(mode)));
+  const deps = {
+    openApp: vi.fn(async () => true),
+    ownWindow: () => false,
+    captureWindow: vi.fn(async (): Promise<AgentScreenshot | undefined> => shot),
+    patchDifference: vi.fn((): number | undefined => 0),
+    supportsImages: () => true,
+    pauseEscape: vi.fn(),
+    cursor: () => at,
+    foreground: () => HWND,
+    release: vi.fn(),
+    ...more,
+    runScript,
+  };
+  return { deps, runScript, driver: createWindowsAgentDriver(deps), moveMouse: (to: typeof at) => { at = to; } };
+}
+const seen = (elements: Raw[], more?: Raw): AgentObservation => parseAgentObservation(printed(elements, more))!;
+
+// --- Observing ----------------------------------------------------------------------------------------------------------
+
+it('caps the observation at 150 elements, on-screen first, keeping the focused one', () => {
+  const many = Array.from({ length: 2000 }, (_, i) => raw(i + 1, { ...(i < 100 ? { offscreen: true } : {}) }));
+  many[1999] = raw(2000, { offscreen: true, focused: true });
+  const { elements } = seen(many);
+  expect(elements).toHaveLength(150);
+  expect(elements.filter((e) => e.focused).map((e) => e.name)).toEqual(['Item 2000']);
+  // The first hundred are off screen, so the visible ones after them win.
+  expect(elements.some((e) => e.name === 'Item 1')).toBe(false);
+  expect(elements.some((e) => e.name === 'Item 101')).toBe(true);
+  expect(new Set(elements.map((e) => e.id)).size).toBe(150);
+});
+
+it('never reads a secret value', () => {
+  const { elements } = seen([
+    raw(1, { kind: 'Edit', editable: true, password: true, value: 'hunter2' }),
+    raw(2, { kind: 'Edit', name: 'Card number', editable: true, value: '4111' }),
+    raw(3, { kind: 'Edit', name: 'Code', automationId: 'txtCvv', editable: true, value: '123' }),
+    raw(4, { kind: 'Edit', name: 'City', editable: true, value: 'Cairo' }),
+  ]);
+  expect(elements.map((e) => [e.secret, e.value])).toEqual([[true, undefined], [true, undefined], [true, undefined], [undefined, 'Cairo']]);
+  // In the script the text is read in one place only, in the branch for everything that is not a password field.
+  expect(AGENT_SCRIPT.match(/Get-Text \$node/g)).toHaveLength(1);
+  expect(AGENT_SCRIPT).toMatch(/if \(\$node\.Password\) \{ \$item\.password = \$true \}\s+elseif \([^\n]+\) \{\s+\$value = Get-Text \$node/);
+  expect(AGENT_SCRIPT).not.toContain('ValuePattern]::ValueProperty');
+});
+
+it('treats a name that was too long to send as unnamed, and such a field as protected', () => {
+  const { elements } = seen([
+    raw(1, { name: 'Next, then', context: 'Some dialog', cut: true }),
+    raw(2, { kind: 'Edit', name: 'Long', editable: true, value: 'x', cut: true }),
+    raw(3, { kind: 'Edit', name: 'City', automationId: 'x', cutId: true, editable: true, value: 'x' }),
+  ]);
+  expect(elements[0]).toMatchObject({ name: '' });
+  expect(elements[0].context).toBeUndefined();
+  expect(elements.slice(1).map((e) => [e.secret, e.value])).toEqual([[true, undefined], [true, undefined]]);
+});
+
+it('drops what it cannot trust and never throws', () => {
+  for (const bad of ['', 'null', '[]', '{', '{"window":1}', '{"window":{"hwnd":"1; calc","title":"","process":""},"elements":[]}', 5 as unknown as string]) {
+    expect(parseAgentObservation(bad)).toBeUndefined();
+  }
+  const { elements, windows } = seen(
+    [raw(1), raw(2, { stamp: '$(calc)' }), raw(3, { name: 7 }), raw(4, { box: [1, 2, 3] }), raw(5, { box: [0, 0, 1e300, 4] }), raw(6, { kind: 'Bad kind' }), null as unknown as Raw],
+    { windows: [{ hwnd: '77', app: 'Notepad' }, { hwnd: 'x', app: 'Bad' }, { hwnd: HWND, app: 'Itself' }, { hwnd: '78' }, null] },
+  );
+  expect(elements.map((e) => e.name)).toEqual(['Item 1']);
+  expect(windows).toEqual([{ id: 'w1', hwnd: '77', app: 'Notepad' }]);
+});
+
+it('keeps quotes, dollars, backticks and line breaks in names, and negative positions', () => {
+  const name = 'a "b" \'c\' $env:PATH `n $(x)\r\nd';
+  expect(seen([raw(1, { name, box: [-1900, -40, -1800, 10] })]).elements[0]).toMatchObject({ name, bounds: { left: -1900, top: -40, right: -1800, bottom: 10 } });
+});
+
+it("refuses Yap Yap's own windows", async () => {
+  const own = setup(printed([search]), { ownWindow: () => true });
+  expect(await own.driver.observe(signal)).toBeUndefined();
+  expect(own.runScript).not.toHaveBeenCalled();
+  // Nor does it offer them to switch to.
+  const other = setup(printed([search], { windows: [{ hwnd: '7', app: 'Yap Yap' }, { hwnd: '8', app: 'Notepad' }] }), { ownWindow: (hwnd) => hwnd === '7' });
+  expect((await other.driver.observe(signal))!.windows.map((w) => w.app)).toEqual(['Notepad']);
+});
+
+it('observes nothing when the script answers for another window, prints nothing or fails, and returns a new object each time', async () => {
+  expect(await setup(printed([search]), { foreground: () => '9' }).driver.observe(signal)).toBeUndefined();
+  expect(await setup('').driver.observe(signal)).toBeUndefined();
+  expect(await setup(() => { throw new Error('gone'); }).driver.observe(signal)).toBeUndefined();
+  const { driver } = setup(printed([search]));
+  const first = await driver.observe(signal);
+  expect(await driver.observe(signal)).not.toBe(first);
+});
+
+it('takes a screenshot only when needed', async () => {
+  const look = async (elements: Raw[], more: Partial<WindowsAgentDriverDeps> = {}, output: Raw = {}) => {
+    const { driver, deps } = setup(printed(elements, output), more);
+    const observation = await driver.observe(signal);
+    if (!observation!.screenshot && !more.foreground) expect(deps.captureWindow).not.toHaveBeenCalled();
+    return observation!.screenshot;
+  };
+  const two = [raw(1), raw(2)];
+  expect(await look(two)).toEqual(shot);
+  expect(await look(two, { supportsImages: () => false })).toBeUndefined();
+  expect(await look(Array.from({ length: 20 }, (_, i) => raw(i + 1)))).toBeUndefined();
+  expect(await look([raw(1), raw(2, { kind: 'Edit', password: true })])).toBeUndefined();
+  expect(await look([raw(1), raw(2, { kind: 'Edit', name: 'CVV', offscreen: true })])).toBeUndefined();
+  // The script saw a password field that is not on the list, or could not read the whole window.
+  expect(await look(two, {}, { password: true })).toBeUndefined();
+  expect(await look(two, {}, { complete: false })).toBeUndefined();
+  expect(await look(two, {}, { password: undefined })).toBeUndefined();
+  expect(await look([...two, { broken: true }])).toBeUndefined();
+  // The window's own buttons and plain text do not make it usable.
+  const caption = ['Minimize', 'Maximize', 'Close'].map((id, i) => raw(i + 10, { name: id, automationId: id }));
+  expect(await look([...two, ...caption, raw(20, { kind: 'Text' }), raw(21, { kind: 'Text' })])).toEqual(shot);
+  // Another window came forward while it was captured.
+  const fronts = [HWND, '9'];
+  expect(await look(two, { foreground: () => fronts.shift()! })).toBeUndefined();
+});
+
+// --- Acting --------------------------------------------------------------------------------------------------------------
+
+it('maps screenshot coordinates to physical pixels', async () => {
+  const at = async (x: number, y: number, window = shot.window) => {
+    const screenshot = { ...shot, window };
+    const { driver, runScript } = setup('OK 1060,590', { captureWindow: async () => screenshot });
+    expect(await driver.act({ action: 'click_at', x, y }, { ...seen([search]), screenshot }, signal)).toEqual({ ok: true });
+    return runScript.mock.calls[0];
+  };
+  const [mode, env] = await at(480, 270);
+  expect(mode).toBe('click_at');
+  expect(env).toMatchObject({ YAPYAP_AGENT_POINT: '1060,590', YAPYAP_AGENT_FRAME: '100,50,2020,1130', YAPYAP_AGENT_WINDOW: HWND });
+  // A display to the left of and above the main one.
+  expect((await at(480, 270, { left: -1920, top: -1080, right: 0, bottom: 0 }))[1].YAPYAP_AGENT_POINT).toBe('-960,-540');
+  // The last pixel stays inside the window.
+  expect((await at(959.9, 539.9))[1].YAPYAP_AGENT_POINT).toBe('2019,1129');
+});
+
+it('refuses a stale screenshot', async () => {
+  const cases: Partial<WindowsAgentDriverDeps>[] = [
+    { patchDifference: () => 8.1 },
+    { patchDifference: () => undefined },
+    { patchDifference: () => NaN },
+    { captureWindow: async () => undefined },
+    { captureWindow: async () => { throw new Error('gone'); } },
+    { captureWindow: async () => ({ ...shot, window: { ...shot.window, left: 101 } }) },
+  ];
+  for (const more of cases) {
+    const { driver, runScript } = setup('OK', more);
+    expect(await driver.act({ action: 'click_at', x: 480, y: 270 }, { ...seen([search]), screenshot: shot }, signal)).toMatchObject({ ok: false, kind: 'stale' });
+    expect(runScript).not.toHaveBeenCalled();
+  }
+});
+
+it('maps script results', async () => {
+  const click = (output: string) => setup(output).driver.act({ action: 'click', element: 'e1' }, seen([raw(1)]), signal);
+  expect(await click('OK 60,35')).toEqual({ ok: true });
+  expect(await click('STALE 60,35')).toMatchObject({ ok: false, kind: 'stale' });
+  expect(await click('WINDOW')).toMatchObject({ ok: false, kind: 'window' });
+  expect(await click('MOVED')).toMatchObject({ ok: false, kind: 'moved' });
+  expect(await click('BLOCKED')).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('terminal') });
+  expect(await click('ADMIN')).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('administrator') });
+  for (const odd of ['', 'ok', 'OK then', 'constructor', 'OK 1,2,3', 'Exception: OK']) expect(await click(odd)).toMatchObject({ ok: false, kind: 'failed' });
+  // Every word the script can end with is known here, so none of them turns into "may or may not have worked".
+  for (const [, word] of AGENT_SCRIPT.matchAll(/(?:Stop-With|return) '([A-Z]{2,})'/g)) {
+    expect((await click(word) as { reason?: string }).reason ?? '', word).not.toContain('may or may not');
+  }
+});
+
+it('says so when part of the text was already typed', async () => {
+  const type = (output: string) => setup(output).driver.act({ action: 'type', text: 'hello' }, seen([search]), signal);
+  expect(await type('TYPED\r\nSTALE')).toMatchObject({ ok: false, kind: 'stale', reason: expect.stringContaining('part of the text was already typed') });
+  expect(await type('TYPED')).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('part of the text was already typed') });
+  expect(await type('TYPED\r\nOK')).toEqual({ ok: true });
+  expect((await type('STALE') as { reason: string }).reason).not.toContain('already typed');
+});
+
+it('keeps the terminal rule in step with the native one', () => {
+  const source = readFileSync('native/windows/selection.cpp', 'utf8');
+  const start = source.indexOf('bool LooksLikeTerminalElement(');
+  const rule = source.slice(start, source.indexOf('\n}', start));
+  const words = (variable: string) => [...rule.matchAll(new RegExp(`ContainsInsensitive\\(${variable}, L"([^"]+)"\\)`, 'g'))].map((m) => m[1]);
+  expect(AGENT_TERMINAL_RULE.nameWords).toEqual(words('sName'));
+  expect(AGENT_TERMINAL_RULE.idWords).toEqual(words('sId'));
+  expect(AGENT_TERMINAL_RULE.idWords).toEqual(words('sCls'));
+  expect(AGENT_TERMINAL_RULE.depth).toBe(Number(/depth < (\d+)/.exec(rule)![1]));
+  // And the script uses exactly these.
+  expect(AGENT_SCRIPT).toContain("$terminalNames = @('terminal', 'xterm')");
+  expect(AGENT_SCRIPT).toContain("$terminalIds = @('terminal', 'xterm', 'console')");
+  expect(AGENT_SCRIPT).toContain('for ($depth = 0; $node -and $depth -lt 5; $depth++)');
+});
+
+it('sends the target and focus stamps with type and keys', async () => {
+  const { driver, runScript } = setup('OK');
+  await driver.act({ action: 'keys', combo: 'ctrl+shift+enter' }, seen([search]), signal);
+  expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_FOCUS: stamp(1), YAPYAP_AGENT_KEYS: '17,16,13', YAPYAP_AGENT_CURSOR: '500,400' });
+  await driver.act({ action: 'keys', combo: 'enter' }, seen([message]), signal);
+  expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_FOCUS: 'none', YAPYAP_AGENT_KEYS: '13' });
+  await driver.act({ action: 'type', element: 'e2', text: 'hi' }, seen([search, message]), signal);
+  expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_TARGET: stamp(2), YAPYAP_AGENT_FOCUS: stamp(1) });
+  await driver.act({ action: 'type', text: 'hi' }, seen([search, message]), signal);
+  expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_TARGET: '', YAPYAP_AGENT_FOCUS: stamp(1) });
+  // Without any focus there is no telling where the text would go.
+  runScript.mockClear();
+  expect(await driver.act({ action: 'type', text: 'hi' }, seen([message]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  expect(runScript).not.toHaveBeenCalled();
+});
+
+it('types text exactly', async () => {
+  const { driver, runScript } = setup('OK');
+  await driver.act({ action: 'type', text: 'مرحبا 👋' }, seen([search]), signal);
+  const sent = runScript.mock.lastCall![1].YAPYAP_AGENT_TEXT;
+  expect(sent).toBe(Buffer.from('مرحبا 👋', 'utf8').toString('base64'));
+  expect(Buffer.from(sent, 'base64').toString('utf8')).toBe('مرحبا 👋');
+  // A line break is Shift+Enter; the script never presses Enter alone while typing.
+  const typing = AGENT_SCRIPT.slice(AGENT_SCRIPT.indexOf('function Invoke-Type'), AGENT_SCRIPT.indexOf('function Invoke-Scroll'));
+  expect(typing.match(/Combo\([^)]*\)/g)).toEqual(['Combo(@(0x10, 0x0D)', 'Combo(@(0x09)']);
+  // The longest text still fits in an environment variable; more than that is refused before anything starts.
+  await driver.act({ action: 'type', text: 'م'.repeat(4000) }, seen([search]), signal);
+  expect(runScript.mock.lastCall![1].YAPYAP_AGENT_TEXT.length).toBeLessThan(32_767);
+  runScript.mockClear();
+  expect(await driver.act({ action: 'type', text: 'م'.repeat(20_000) }, seen([search]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  expect(runScript).not.toHaveBeenCalled();
+});
+
+it('never types into protected fields or terminals, whatever the loop decided', async () => {
+  const { driver, runScript } = setup('OK');
+  const pin = raw(1, { kind: 'Edit', name: 'PIN', editable: true, focused: true });
+  const shell = raw(1, { kind: 'Edit', name: 'Input', editable: true, focused: true, terminal: true });
+  expect(await driver.act({ action: 'type', text: '1234' }, seen([pin]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  expect(await driver.act({ action: 'keys', combo: 'a' }, seen([shell]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  expect(runScript).not.toHaveBeenCalled();
+});
+
+it('pauses the Escape hotkey only while it presses esc', async () => {
+  const order: string[] = [];
+  const pauseEscape = vi.fn((paused: boolean) => { order.push(`pause ${paused}`); });
+  const working = setup(() => { order.push('run'); return 'OK'; }, { pauseEscape });
+  await working.driver.act({ action: 'keys', combo: 'esc' }, seen([search]), signal);
+  expect(order).toEqual(['pause true', 'run', 'pause false']);
+  pauseEscape.mockClear();
+  await working.driver.act({ action: 'keys', combo: 'tab' }, seen([search]), signal);
+  expect(pauseEscape).not.toHaveBeenCalled();
+  const broken = setup(() => { throw new Error('gone'); }, { pauseEscape });
+  expect(await broken.driver.act({ action: 'keys', combo: 'esc' }, seen([search]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  expect(pauseEscape.mock.calls).toEqual([[true], [false]]);
+});
+
+it('userMovedMouse compares physical positions', async () => {
+  const { driver, moveMouse } = setup('OK -60,35');
+  driver.resetMouse();
+  expect(driver.userMovedMouse()).toBe(false);
+  moveMouse({ x: 503, y: 397 });
+  expect(driver.userMovedMouse()).toBe(false);
+  moveMouse({ x: 504, y: 400 });
+  expect(driver.userMovedMouse()).toBe(true);
+  driver.resetMouse();
+  expect(driver.userMovedMouse()).toBe(false);
+  // After a click the script says where it left the mouse, so a move right after the click is still noticed.
+  await driver.act({ action: 'click', element: 'e1' }, seen([raw(1)]), signal);
+  expect(driver.userMovedMouse()).toBe(true);
+  moveMouse({ x: -60, y: 35 });
+  expect(driver.userMovedMouse()).toBe(false);
+  // Not knowing counts as moved.
+  moveMouse(undefined);
+  expect(driver.userMovedMouse()).toBe(true);
+});
+
+it('does not act without knowing where the mouse is, and tells the script where it should be', async () => {
+  const { driver, runScript, moveMouse } = setup('OK');
+  await driver.act({ action: 'scroll', direction: 'down' }, seen([search]), signal);
+  expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_CURSOR: '500,400', YAPYAP_AGENT_TARGET: '', YAPYAP_AGENT_DIRECTION: 'down' });
+  runScript.mockClear();
+  moveMouse(undefined);
+  driver.resetMouse();
+  expect(await driver.act({ action: 'click', element: 'e1' }, seen([raw(1)]), signal)).toMatchObject({ ok: false, kind: 'moved' });
+  expect(runScript).not.toHaveBeenCalled();
+});
+
+it('lets go of keys and buttons only when the script broke off', async () => {
+  const run = async (output: string, action: Parameters<ReturnType<typeof setup>['driver']['act']>[0]) => {
+    const { driver, deps } = setup(output);
+    await driver.act(action, seen([search]), signal);
+    return vi.mocked(deps.release!).mock.calls;
+  };
+  expect(await run('OK', { action: 'keys', combo: 'ctrl+a' })).toEqual([]);
+  expect(await run('STALE', { action: 'click', element: 'e1' })).toEqual([]);
+  expect(await run('', { action: 'keys', combo: 'ctrl+a' })).toEqual([[[0x11, 0x41], false]]);
+  expect(await run('', { action: 'click', element: 'e1' })).toEqual([[[], true]]);
+  expect(await run('TYPED', { action: 'type', text: 'a' })).toEqual([[[0x10], false]]);
+});
+
+it('opens apps only through openApp and switches only to listed windows', async () => {
+  const { driver, deps, runScript } = setup('OK');
+  expect(await driver.act({ action: 'open_app', name: 'Notepad' }, seen([search]), signal)).toEqual({ ok: true });
+  expect(deps.openApp).toHaveBeenCalledWith('Notepad', signal);
+  expect(runScript).not.toHaveBeenCalled();
+  vi.mocked(deps.openApp).mockResolvedValue(false);
+  expect(await driver.act({ action: 'open_app', name: 'Notepad' }, seen([search]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  const observation = seen([search], { windows: [{ hwnd: '77', app: 'Bloc-notes é' }] });
+  expect(await driver.act({ action: 'switch_to', window: 'w1' }, observation, signal)).toEqual({ ok: true });
+  expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_TO: '77', YAPYAP_AGENT_APP: Buffer.from('Bloc-notes é').toString('base64') });
+  expect(await driver.act({ action: 'switch_to', window: 'w2' }, observation, signal)).toMatchObject({ ok: false, kind: 'failed' });
+});
+
+it('does nothing once stopped, and for actions that are not its own', async () => {
+  const { driver, runScript, deps } = setup('OK');
+  const stopped = AbortSignal.abort();
+  expect(await driver.act({ action: 'click', element: 'e1' }, seen([raw(1)]), stopped)).toMatchObject({ ok: false });
+  expect(await driver.act({ action: 'open_app', name: 'Notepad' }, seen([raw(1)]), stopped)).toMatchObject({ ok: false });
+  expect(await driver.observe(stopped)).toBeUndefined();
+  for (const action of [{ action: 'done', message: 'x' }, { action: 'wait', seconds: 1 }, { action: 'ask_user', question: 'x' }] as const) {
+    expect(await driver.act(action, seen([raw(1)]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  }
+  expect(await driver.act({ action: 'click', element: 'e9' }, seen([raw(1)]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  expect(runScript).not.toHaveBeenCalled();
+  expect(deps.openApp).not.toHaveBeenCalled();
+});
+
+it('keeps the script plain ASCII with the shared glide, and the starter short', () => {
+  expect(AGENT_SCRIPT).toMatch(/^[\x00-\x7f]*$/);
+  expect(AGENT_SCRIPT).toContain(GLIDE_SCRIPT);
+  expect(AGENT_SCRIPT).not.toContain('undefined');
+  expect(Buffer.from(AGENT_BOOTSTRAP, 'utf16le').toString('base64').length).toBeLessThan(4_000);
+});

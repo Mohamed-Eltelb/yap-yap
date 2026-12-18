@@ -16,6 +16,10 @@ type User32 = {
   SetFocus: (hwnd: bigint) => number | bigint;
   GetAsyncKeyState: (key: number) => number;
   GetClipboardSequenceNumber: () => number;
+  GetPhysicalCursorPos: (point: Buffer) => number;
+  keybd_event: (key: number, scan: number, flags: number, extra: number) => void;
+  mouse_event: (flags: number, x: number, y: number, data: number, extra: number) => void;
+  DwmGetWindowAttribute: (hwnd: bigint, attribute: number, value: Buffer, size: number) => number;
 };
 
 let user32: User32 | null | undefined;
@@ -44,6 +48,11 @@ function load(): User32 | null {
       SetFocus: lib.func('intptr_t __stdcall SetFocus(intptr_t hWnd)'),
       GetAsyncKeyState: lib.func('int16_t __stdcall GetAsyncKeyState(int vKey)'),
       GetClipboardSequenceNumber: lib.func('uint32_t __stdcall GetClipboardSequenceNumber()'),
+      GetPhysicalCursorPos: lib.func('int __stdcall GetPhysicalCursorPos(void *point)'),
+      keybd_event: lib.func('void __stdcall keybd_event(uint8_t key, uint8_t scan, uint32_t flags, uintptr_t extra)'),
+      mouse_event: lib.func('void __stdcall mouse_event(uint32_t flags, uint32_t x, uint32_t y, uint32_t data, uintptr_t extra)'),
+      DwmGetWindowAttribute: koffi.load('dwmapi.dll')
+        .func('int32_t __stdcall DwmGetWindowAttribute(intptr_t hWnd, uint32_t attribute, void *value, uint32_t size)'),
     };
   } catch (error) {
     console.warn('Yap Yap could not load user32.dll', error);
@@ -150,6 +159,34 @@ const MODIFIERS = [0x10, 0x11, 0x12, 0x5b, 0x5c];
 
 /** A modifier Windows sees as held, which would combine with a key Yap Yap sends. */
 export const modifiersDown = () => MODIFIERS.some((key) => ((load()?.GetAsyncKeyState(key) ?? 0) & 0x8000) !== 0);
+
+/** Where the mouse is, in physical pixels; undefined when Windows will not say (for example on the lock screen). */
+export function cursorPosition(): { x: number; y: number } | undefined {
+  const point = Buffer.alloc(8);
+  return load()?.GetPhysicalCursorPos(point) ? { x: point.readInt32LE(0), y: point.readInt32LE(4) } : undefined;
+}
+
+const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+
+/** The visible edges of a window in physical pixels, without its invisible resize border. */
+export function windowFrame(windowId: string): { left: number; top: number; right: number; bottom: number } | undefined {
+  const hwnd = parseHwnd(windowId);
+  const rect = Buffer.alloc(16);
+  if (hwnd === undefined || load()?.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, rect, 16) !== 0) return undefined;
+  const [left, top, right, bottom] = [0, 4, 8, 12].map((at) => rect.readInt32LE(at));
+  return right > left && bottom > top ? { left, top, right, bottom } : undefined;
+}
+
+/** Lets go of these keys, and of the mouse buttons when asked, but only those Windows sees as held. */
+export function releaseHeldInput(keys: readonly number[], mouse: boolean): void {
+  const api = load();
+  if (!api) return;
+  const held = (key: number) => (api.GetAsyncKeyState(key) & 0x8000) !== 0;
+  for (const key of keys) if (held(key)) api.keybd_event(key, 0, 0x0002, 0);
+  if (!mouse) return;
+  if (held(0x01)) api.mouse_event(0x0004, 0, 0, 0, 0);
+  if (held(0x02)) api.mouse_event(0x0010, 0, 0, 0, 0);
+}
 
 /** Changes each time anything is put on the clipboard. */
 export const clipboardSequence = () => load()?.GetClipboardSequenceNumber() ?? 0;

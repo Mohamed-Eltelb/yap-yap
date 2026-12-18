@@ -1,0 +1,670 @@
+// The PowerShell half of agent mode on Windows: it reads the front window through UI Automation and sends real mouse and
+// keyboard input. Every check that protects the user runs in the process that sends the input, right before sending, and
+// the same functions describe a control when it is observed and when it is acted on. Whenever something does not match or
+// cannot be read, it prints a word such as STALE and sends nothing.
+//
+// The source is ASCII, because it travels through stdin, and it never contains a value: those arrive in YAPYAP_AGENT_*.
+import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
+
+/** The same rule as `LooksLikeTerminalElement` in native/windows/selection.cpp; a test keeps the two in step. */
+export const AGENT_TERMINAL_RULE = {
+  nameWords: ['terminal', 'xterm'],
+  idWords: ['terminal', 'xterm', 'console'],
+  /** The element itself and its ancestors, together. */
+  depth: 5,
+} as const;
+
+/** Longer names are not sent whole, so the driver has to treat the element as unnamed. */
+const NAME_CAP = 2000;
+
+const list = (words: readonly string[]) => words.map((word) => `'${word}'`).join(', ');
+
+const AGENT_TYPE = String.raw`
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class YapYapAgent {
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort Vk, Scan; public uint Flags, Time; public IntPtr Extra; }
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int X, Y; public int Data; public uint Flags, Time; public IntPtr Extra; }
+  [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT Mouse; [FieldOffset(0)] public KEYBDINPUT Key; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint Type; public UNION Data; }
+  delegate bool Each(IntPtr window, IntPtr extra);
+  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint which);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
+  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr window);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr extra);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Each each, IntPtr extra);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out RECT value, int size);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint process);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref uint size);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+  [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int size, out int needed);
+  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+
+  static INPUT Key(ushort key, ushort scan, uint flags) {
+    INPUT input = new INPUT(); input.Type = 1;
+    input.Data.Key.Vk = key; input.Data.Key.Scan = scan; input.Data.Key.Flags = flags;
+    return input;
+  }
+  static INPUT Press(ushort key, bool up) {
+    // Arrows, Home, End, Page Up, Page Down and Delete are extended keys; without the flag they act as the number pad.
+    bool extended = (key >= 0x21 && key <= 0x28) || key == 0x2E;
+    return Key(key, (ushort)MapVirtualKey(key, 0), (extended ? 1u : 0u) | (up ? 2u : 0u));
+  }
+  static bool Send(INPUT[] inputs) { return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == inputs.Length; }
+
+  // Presses and releases in one call, so nothing can stop this process while a key is down.
+  public static bool Combo(int[] keys) {
+    List<INPUT> all = new List<INPUT>(), ups = new List<INPUT>();
+    foreach (int key in keys) all.Add(Press((ushort)key, false));
+    for (int i = keys.Length - 1; i >= 0; i--) ups.Add(Press((ushort)keys[i], true));
+    all.AddRange(ups);
+    bool sent = false;
+    try { sent = Send(all.ToArray()); } finally { if (!sent) Send(ups.ToArray()); }
+    return sent;
+  }
+  public static bool Text(string text) {
+    List<INPUT> all = new List<INPUT>();
+    foreach (char unit in text) { all.Add(Key(0, unit, 4)); all.Add(Key(0, unit, 4 | 2)); }
+    return Send(all.ToArray());
+  }
+  public static bool Wheel(int amount) {
+    INPUT input = new INPUT(); input.Data.Mouse.Flags = 0x0800; input.Data.Mouse.Data = amount;
+    return Send(new INPUT[] { input });
+  }
+  // Mouse buttons, Shift, Ctrl, Alt and both Windows keys: held by the user, they would change what the input means.
+  public static bool Held() {
+    foreach (int key in new int[] { 1, 2, 0x10, 0x11, 0x12, 0x5B, 0x5C }) if ((GetAsyncKeyState(key) & 0x8000) != 0) return true;
+    return false;
+  }
+  public static bool ButtonsSwapped() { return GetSystemMetrics(23) != 0; }
+
+  public static string ClassOf(IntPtr window) { StringBuilder text = new StringBuilder(256); GetClassName(window, text, 256); return text.ToString(); }
+  public static bool Owned(IntPtr window) { return GetWindow(window, 4) != IntPtr.Zero; }
+  public static int Style(IntPtr window) { return GetWindowLong(window, -16); }
+  public static IntPtr RootAt(int x, int y) { POINT at; at.X = x; at.Y = y; return GetAncestor(WindowFromPoint(at), 2); }
+  public static string Frame(IntPtr window) {
+    RECT r;
+    return DwmGetWindowAttribute(window, 9, out r, 16) == 0 ? r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom : "";
+  }
+  // Store apps live in a shared frame process; the app itself owns the window inside it.
+  public static uint ProcessOf(IntPtr window) {
+    uint process; GetWindowThreadProcessId(window, out process);
+    if (ClassOf(window) != "ApplicationFrameWindow") return process;
+    uint inner = process;
+    EnumChildWindows(window, delegate(IntPtr child, IntPtr extra) {
+      if (ClassOf(child) != "Windows.UI.Core.CoreWindow") return true;
+      GetWindowThreadProcessId(child, out inner); return false;
+    }, IntPtr.Zero);
+    return inner;
+  }
+  public static string PathOf(uint process) {
+    IntPtr handle = OpenProcess(0x1000, false, process);
+    if (handle == IntPtr.Zero) return "";
+    try { StringBuilder path = new StringBuilder(1024); uint size = 1024; return QueryFullProcessImageName(handle, 0, path, ref size) ? path.ToString() : ""; }
+    finally { CloseHandle(handle); }
+  }
+  // The integrity level of a process, or -1 when Windows will not say.
+  static int Level(uint process) {
+    IntPtr handle = OpenProcess(0x1000, false, process), token = IntPtr.Zero, data = IntPtr.Zero;
+    if (handle == IntPtr.Zero) return -1;
+    try {
+      int needed;
+      if (!OpenProcessToken(handle, 8, out token)) return -1;
+      GetTokenInformation(token, 25, IntPtr.Zero, 0, out needed);
+      if (needed <= 0) return -1;
+      data = Marshal.AllocHGlobal(needed);
+      if (!GetTokenInformation(token, 25, data, needed, out needed)) return -1;
+      IntPtr sid = Marshal.ReadIntPtr(data);
+      return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(Marshal.ReadByte(GetSidSubAuthorityCount(sid)) - 1)));
+    } finally { if (data != IntPtr.Zero) Marshal.FreeHGlobal(data); if (token != IntPtr.Zero) CloseHandle(token); CloseHandle(handle); }
+  }
+  // Windows drops input sent to a program that runs with more rights, and SendInput does not say so.
+  public static bool Above(uint process) { int level = Level(process); return level < 0 || level > Level(GetCurrentProcessId()); }
+
+  // Open windows a person would see in the taskbar, front to back.
+  public static IntPtr[] Windows() {
+    List<IntPtr> found = new List<IntPtr>();
+    EnumWindows(delegate(IntPtr window, IntPtr extra) {
+      if (Listed(window)) found.Add(window);
+      return found.Count < 60;
+    }, IntPtr.Zero);
+    return found.ToArray();
+  }
+  public static bool Listed(IntPtr window) {
+    if (!IsWindowVisible(window) || GetWindowTextLength(window) == 0) return false;
+    int cloaked; if (DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+    int extended = GetWindowLong(window, -20);
+    if ((extended & 0x80) != 0 || ClassOf(window) == "Progman") return false;
+    return !Owned(window) || (extended & 0x40000) != 0;
+  }
+  public static void BringToFront(IntPtr window) { if (IsIconic(window)) ShowWindow(window, 9); SetForegroundWindow(window); }
+}
+'@
+`;
+
+// Reading controls: shared by observe and by every action.
+const READING = String.raw`
+$auto = [Windows.Automation.AutomationElement]
+# Without these, plain Windows controls are only nameless panes and a password box does not say it is one. The first line
+# has to come before the second, and a failure here must end the script.
+[void]$auto::RootElement
+$proxies = [Reflection.AssemblyName]::new(($auto.Assembly.FullName -replace '^UIAutomationClient', 'UIAutomationClientsideProviders'))
+[Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($proxies)
+
+$request = [Windows.Automation.CacheRequest]::new()
+foreach ($property in @(
+  $auto::RuntimeIdProperty, $auto::ControlTypeProperty, $auto::NameProperty, $auto::AutomationIdProperty, $auto::ClassNameProperty,
+  $auto::IsPasswordProperty, $auto::IsEnabledProperty, $auto::IsOffscreenProperty, $auto::BoundingRectangleProperty,
+  $auto::IsKeyboardFocusableProperty, $auto::NativeWindowHandleProperty, $auto::IsDialogProperty, $auto::IsValuePatternAvailableProperty,
+  [Windows.Automation.ValuePattern]::IsReadOnlyProperty, [Windows.Automation.WindowPattern]::IsModalProperty
+)) { $request.Add($property) }
+$walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+$hasher = [Security.Cryptography.SHA256]::Create()
+$nodes = @{}
+
+# One control and everything that is judged about it, from one cached read.
+function Get-Node($element) {
+  $state = $element.Cached
+  $id = $element.GetCachedPropertyValue($auto::RuntimeIdProperty) -join ','
+  if (!$id) { throw 'no runtime id' }
+  if ($nodes.ContainsKey($id)) { return $nodes[$id] }
+  $box = $state.BoundingRectangle
+  $kind = $state.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+  $window = [IntPtr]::new($state.NativeWindowHandle)
+  $isEditWindow = $window -ne [IntPtr]::Zero -and $state.ClassName -match 'edit'
+  $style = if ($isEditWindow) { [YapYapAgent]::Style($window) } else { 0 }
+  # A password box that UI Automation does not recognise still has the password style.
+  $password = $state.IsPassword -or ($style -band 0x20) -ne 0
+  $node = @{
+    Element = $element; Id = $id; Kind = $kind; Name = [string]$state.Name; AutomationId = [string]$state.AutomationId
+    ClassName = [string]$state.ClassName; Password = $password; Enabled = $state.IsEnabled; Offscreen = $state.IsOffscreen
+    Dialog = $element.GetCachedPropertyValue($auto::IsDialogProperty) -eq $true
+    Focusable = $state.IsKeyboardFocusable; EditWindow = $isEditWindow; Style = $style
+    HasValue = $element.GetCachedPropertyValue($auto::IsValuePatternAvailableProperty) -eq $true
+    ReadOnly = $element.GetCachedPropertyValue([Windows.Automation.ValuePattern]::IsReadOnlyProperty) -ne $false
+    Box = if ($box.IsEmpty) { @(0, 0, 0, 0) } else { @([int]$box.Left, [int]$box.Top, [int]$box.Right, [int]$box.Bottom) }
+  }
+  # An unrecognised control is named after its text, which here would be the password.
+  if ($password -and $kind -ne 'Edit') { $node.Name = '' }
+  $nodes[$id] = $node
+  return $node
+}
+# The same control again, as it is now and not as it was remembered.
+function Read-Again($element) {
+  $nodes.Clear()
+  return (Get-Node ($element.GetUpdatedCache($request)))
+}
+function Get-Up($node) {
+  if ($node.ContainsKey('Up')) { return $node.Up }
+  # Asking for a parent is slow in windows with many controls. When observe came down from a control and one of its
+  # children names it as the parent, its other children are taken to have the same one.
+  $from = $node.From
+  if ($from -and $from.Agreed) { $node.Up = $from; return $from }
+  $parent = $walker.GetParent($node.Element, $request)
+  $node.Up = if ($parent) { Get-Node $parent } else { $null }
+  if ($from -and $node.Up -and $node.Up.Id -eq $from.Id) { $from.Agreed = $true }
+  return $node.Up
+}
+# Name of the nearest dialog or window around the control, below the front window itself. $null when it cannot be told.
+function Get-Context($node) {
+  $up = Get-Up $node
+  for ($depth = 0; $up -and $up.Id -ne $rootId; $depth++) {
+    if ($depth -ge 80) { return $null }
+    if ($up.Kind -eq 'Window' -or $up.Dialog) { return $up.Name }
+    $up = Get-Up $up
+  }
+  return ''
+}
+$terminalNames = @(${list(AGENT_TERMINAL_RULE.nameWords)})
+$terminalIds = @(${list(AGENT_TERMINAL_RULE.idWords)})
+function Test-Word([string]$text, $words) {
+  foreach ($word in $words) { if ($text.IndexOf($word, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true } }
+  return $false
+}
+function Test-Terminal($node) {
+  for ($depth = 0; $node -and $depth -lt ${AGENT_TERMINAL_RULE.depth}; $depth++) {
+    if ((Test-Word $node.Name $terminalNames) -or (Test-Word $node.AutomationId $terminalIds) -or (Test-Word $node.ClassName $terminalIds)) { return $true }
+    $node = Get-Up $node
+  }
+  return $false
+}
+# '' for an ordinary window, otherwise its title after a mark.
+function Get-DialogTitle {
+  $state = $root.GetUpdatedCache($request)
+  $modal = $state.GetCachedPropertyValue([Windows.Automation.WindowPattern]::IsModalProperty) -eq $true
+  if ($modal -or [YapYapAgent]::Owned($hwnd) -or [YapYapAgent]::ClassOf($hwnd) -eq '#32770') { return 'dialog:' + $state.Cached.Name }
+  return ''
+}
+# Equal stamps mean that the risk decision and the approved card still describe this control.
+function Get-Stamp($node, $context, $dialog) {
+  if ($null -eq $context) { $context = '?' }
+  $parts = foreach ($part in @($node.Kind, $node.Name, $node.AutomationId, $context, $node.Password, $node.Enabled, $dialog)) {
+    $text = [string]$part
+    # With its length in front, no text can pass for the end of one part and the start of the next.
+    '{0}:{1}' -f $text.Length, $text
+  }
+  $hash = $hasher.ComputeHash([Text.Encoding]::Unicode.GetBytes($parts -join ''))
+  return '{0}|{1}|{2}' -f $node.Id, ($node.Box -join ','), ([BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+}
+function Get-StampNow($node) { return (Get-Stamp $node (Get-Context $node) (Get-DialogTitle)) }
+function Get-Focused {
+  $nodes.Clear()
+  $element = $auto::FocusedElement
+  if (!$element) { return $null }
+  return (Get-Node ($element.GetUpdatedCache($request)))
+}
+function Get-Short([string]$text, [int]$max) { if ($text.Length -gt $max) { return $text.Substring(0, $max) } return $text }
+function Get-AppOf([uint32]$process) {
+  $file = [YapYapAgent]::PathOf($process)
+  if (!$file) { try { return (Get-Process -Id $process).ProcessName } catch { return '' } }
+  try { $label = ([string][Diagnostics.FileVersionInfo]::GetVersionInfo($file).FileDescription).Trim() } catch { $label = '' }
+  if ($label) { return (Get-Short $label 100) }
+  return [IO.Path]::GetFileNameWithoutExtension($file)
+}
+`;
+
+const OBSERVE = String.raw`
+function Test-Editable($node) {
+  if (!$node.Enabled -or @('Edit', 'Document', 'Group', 'Custom', 'Pane') -notcontains $node.Kind) { return $false }
+  if ($node.HasValue) { return !$node.ReadOnly }
+  if ($node.EditWindow) { return ($node.Style -band 0x800) -eq 0 }
+  return $node.Kind -eq 'Edit' -and $node.Focusable
+}
+# Never called for a password field.
+function Get-Text($node) {
+  try {
+    if ($node.Kind -eq 'Document') {
+      return $node.Element.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(1000)
+    }
+    if ($node.HasValue) { return $node.Element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
+  } catch {}
+  return $null
+}
+function Show-Observation {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $always = @('Button', 'Hyperlink', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem', 'ListItem', 'SplitButton', 'TreeItem', 'ComboBox', 'Edit', 'Slider', 'Spinner', 'DataItem', 'HeaderItem')
+  # What is inside these only repeats them.
+  $leaves = @('Button', 'Hyperlink', 'CheckBox', 'RadioButton', 'Edit', 'Text', 'Image', 'Slider', 'ScrollBar', 'ProgressBar', 'Separator', 'Thumb')
+  # False as soon as a part of the window could not be read: then nobody knows whether it shows a password field.
+  $complete = $true
+  $focused = $null
+  try { $focused = Get-Focused } catch { $complete = $false }
+  $title = Get-DialogTitle
+  $top = Get-Node ($root.GetUpdatedCache($request))
+  $seen = @{}
+  $front = [Collections.Generic.List[object]]::new()
+  $texts = [Collections.Generic.List[object]]::new()
+  $hidden = [Collections.Generic.List[object]]::new()
+  $anyPassword = $focused -and $focused.Password
+  $stack = [Collections.Generic.Stack[object]]::new()
+  $later = [Collections.Generic.Queue[object]]::new()
+  $stack.Push($top)
+  while ($stack.Count -or $later.Count) {
+    if ($seen.Count -ge 2000 -or (Test-Cancelled)) { $complete = $false; break }
+    $node = if ($stack.Count) { $stack.Pop() } else { $later.Dequeue() }
+    if ($seen.ContainsKey($node.Id)) { continue }
+    $seen[$node.Id] = $true
+    if ($node.Password) { $anyPassword = $true }
+    if ($node.Id -ne $top.Id -and (!$focused -or $node.Id -ne $focused.Id)) {
+      $wanted = $always -contains $node.Kind -or ($node.Name.Trim() -and ($node.Kind -eq 'Text' -or $node.Kind -eq 'Document' -or $node.Focusable)) -or (Test-Editable $node)
+      if ($wanted) {
+        if ($node.Offscreen -or $node.Box[2] -le $node.Box[0]) { $hidden.Add($node) }
+        elseif ($node.Kind -eq 'Text') { $texts.Add($node) }
+        else { $front.Add($node) }
+      }
+    }
+    if ($node.Id -ne $top.Id -and $leaves -contains $node.Kind) { continue }
+    # Out of time: what was already read still counts, but nothing more is asked of the window.
+    if ($clock.ElapsedMilliseconds -gt 1200) { $complete = $false; continue }
+    try {
+      $children = $node.Element.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)
+      for ($i = $children.Count - 1; $i -ge 0; $i--) {
+        $child = Get-Node $children[$i]
+        $child.From = $node
+        if ($child.Offscreen) { $later.Enqueue($child) } else { $stack.Push($child) }
+      }
+    } catch { $complete = $false }
+  }
+  $chosen = [Collections.Generic.List[object]]::new()
+  if ($focused) { $chosen.Add($focused) }
+  foreach ($group in @($front, $texts, $hidden)) {
+    foreach ($node in $group) { if ($chosen.Count -lt 150) { $chosen.Add($node) } else { $complete = $false } }
+  }
+  $elements = foreach ($node in $chosen) {
+    try {
+      $context = Get-Context $node
+      $item = @{
+        stamp = Get-Stamp $node $context $title; kind = $node.Kind; box = $node.Box
+        name = Get-Short $node.Name ${NAME_CAP}; context = Get-Short ([string]$context) ${NAME_CAP}; automationId = Get-Short $node.AutomationId ${NAME_CAP}
+      }
+      # The risk rules need the whole text. When it does not fit, the driver is told, so that it does not trust the rest.
+      if ($null -eq $context -or $node.Name.Length -gt ${NAME_CAP} -or $context.Length -gt ${NAME_CAP} -or $title.Length -gt ${NAME_CAP}) { $item.cut = $true }
+      if ($node.AutomationId.Length -gt ${NAME_CAP}) { $item.cutId = $true }
+      if ($node.Offscreen) { $item.offscreen = $true }
+      if ($focused -and $node.Id -eq $focused.Id) { $item.focused = $true }
+      if (Test-Terminal $node) { $item.terminal = $true }
+      $editable = Test-Editable $node
+      if ($editable) { $item.editable = $true }
+      if ($node.Password) { $item.password = $true }
+      elseif ($editable -or $node.Kind -eq 'Edit' -or $node.Kind -eq 'ComboBox') {
+        $value = Get-Text $node
+        if ($null -ne $value) { $item.value = Get-Short $value 1000 }
+      }
+      if ($editable -and ($node.Kind -eq 'Document' -or ($node.EditWindow -and ($node.Style -band 4)) -or $item.value -match '[\r\n]')) { $item.multiline = $true }
+      $item
+    } catch { $complete = $false }
+  }
+  $process = [YapYapAgent]::ProcessOf($hwnd)
+  # A program with more rights hides its controls, so nothing is known about its fields.
+  if ([YapYapAgent]::Above($process)) { $complete = $false }
+  $windows = foreach ($window in [YapYapAgent]::Windows()) {
+    if ($window -ne $hwnd) { @{ hwnd = $window.ToInt64().ToString(); app = Get-AppOf ([YapYapAgent]::ProcessOf($window)) } }
+  }
+  $file = [YapYapAgent]::PathOf($process)
+  $name = if ($file) { [IO.Path]::GetFileNameWithoutExtension($file) } else { try { (Get-Process -Id $process).ProcessName } catch { '' } }
+  $result = @{
+    window = @{ hwnd = $hwnd.ToInt64().ToString(); title = Get-Short $top.Name ${NAME_CAP}; process = $name; dialog = [bool]$title }
+    complete = $complete; password = [bool]$anyPassword; elements = @($elements); windows = @($windows)
+  }
+  $json = ConvertTo-Json -InputObject $result -Depth 5 -Compress
+  if ([YapYapDesk]::Front() -ne $hwnd) { return }
+  [Console]::Out.WriteLine($json)
+}
+`;
+
+// Sending input. `Stop-With` is the only way out, so there is always exactly one word that says what happened.
+const ACTING = String.raw`
+$script:moving = $false
+function Stop-With([string]$word) {
+  # The driver has to know where this script left the mouse, or it would take that for the user's hand.
+  if ($script:moving -and $word -ne 'MOVED') {
+    $at = [YapYapDesk]::Position()
+    if (Test-YapYapPointer $script:yapYapLeftAt) { $word = '{0} {1},{2}' -f $word, $at[0], $at[1] }
+  }
+  [Console]::Out.WriteLine($word)
+  [Console]::Out.Flush()
+  exit 0
+}
+# What must hold before any input, '' when it does.
+function Get-Refusal {
+  if (Test-Cancelled) { return 'CANCELLED' }
+  if ([YapYapAgent]::Held()) { return 'HELD' }
+  if ([YapYapDesk]::Front() -ne $hwnd) { return 'WINDOW' }
+  return ''
+}
+function Assert-Ready { $word = Get-Refusal; if ($word) { Stop-With $word } }
+function Assert-Pointer { if (!(Test-YapYapPointer $expectedAt)) { Stop-With 'MOVED' } }
+
+function Find-Target {
+  $wanted = $env:YAPYAP_AGENT_TARGET
+  $id, $box, $hash = $wanted -split '\|'
+  $element = $null
+  # Usually the control is right where it was, and asking that point is much faster than searching the window.
+  $edges = [int[]]($box -split ',')
+  try { $element = $auto::FromPoint([Windows.Point]::new(($edges[0] + $edges[2]) / 2, ($edges[1] + $edges[3]) / 2)) } catch {}
+  for ($depth = 0; $element; $depth++) {
+    if (($element.GetRuntimeId() -join ',') -ceq $id) { break }
+    $element = if ($depth -lt 8) { [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($element) } else { $null }
+  }
+  if (!$element) {
+    $match = [Windows.Automation.PropertyCondition]::new($auto::RuntimeIdProperty, [int[]]($id -split ','))
+    $element = $root.FindFirst([Windows.Automation.TreeScope]::Subtree, $match)
+  }
+  if (!$element) { Stop-With 'STALE' }
+  $node = Read-Again $element
+  if ((Get-StampNow $node) -cne $wanted) { Stop-With 'STALE' }
+  return $node
+}
+# The middle of the part of the control that lies inside the window.
+function Get-Middle($node) {
+  if ($node.Offscreen) { Stop-With 'HIDDEN' }
+  $frame = [int[]]([YapYapAgent]::Frame($hwnd) -split ',')
+  $left = [Math]::Max($node.Box[0], $frame[0]); $top = [Math]::Max($node.Box[1], $frame[1])
+  $right = [Math]::Min($node.Box[2], $frame[2]); $bottom = [Math]::Min($node.Box[3], $frame[3])
+  if ($right - $left -lt 2 -or $bottom - $top -lt 2) { Stop-With 'HIDDEN' }
+  return @([int][Math]::Floor(($left + $right) / 2), [int][Math]::Floor(($top + $bottom) / 2))
+}
+
+function Invoke-Click {
+  $node = Find-Target
+  if (!$node.Enabled) { Stop-With 'DISABLED' }
+  $x, $y = Get-Middle $node
+  $element = $node.Element
+  $id = $node.Id
+  # Everything that was judged, read again. The stamp comes last because it is what the user approved.
+  $recheck = {
+    $word = Get-Refusal
+    if ($word) { return $word }
+    try { if ((Get-StampNow (Read-Again $element)) -cne $env:YAPYAP_AGENT_TARGET) { return 'STALE' } } catch { return 'STALE' }
+    return (Get-Refusal)
+  }
+  Assert-Pointer
+  Assert-Ready
+  $script:moving = $true
+  $said = Invoke-YapYapGlideClick $x $y {
+    $under = $null
+    try { $under = $auto::FromPoint([Windows.Point]::new($x, $y)) } catch {}
+    $onTarget = $false
+    for ($depth = 0; $under -and $depth -lt 8; $depth++) {
+      if (($under.GetRuntimeId() -join ',') -ceq $id) { $onTarget = $true; break }
+      $under = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($under)
+    }
+    $word = & $recheck
+    if ($word) { return $word }
+    if (!$onTarget) { return 'covered' }
+  }
+  if ($said -ne 'covered') { Stop-With $(if ($said -eq 'clicked') { 'OK' } else { $said }) }
+  # Something lies over the control, so it is activated without the mouse.
+  $pattern = $null
+  $verb = $null
+  if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $verb = 'Invoke' }
+  elseif ($element.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $verb = 'Toggle' }
+  elseif ($element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $verb = 'Select' }
+  else { Stop-With 'COVERED' }
+  $word = & $recheck
+  if (!(Test-YapYapPointer $script:yapYapLeftAt)) { Stop-With 'MOVED' }
+  if ($word) { Stop-With $word }
+  $pattern.$verb()
+  Stop-With 'OK'
+}
+
+function Invoke-ClickAt {
+  $x, $y = [int[]]($env:YAPYAP_AGENT_POINT -split ',')
+  $recheck = {
+    if ([YapYapAgent]::Frame($hwnd) -cne $env:YAPYAP_AGENT_FRAME -or [YapYapAgent]::RootAt($x, $y) -ne $hwnd) { return 'STALE' }
+    return (Get-Refusal)
+  }
+  Assert-Pointer
+  $word = & $recheck
+  if ($word) { Stop-With $word }
+  $script:moving = $true
+  $said = Invoke-YapYapGlideClick $x $y $recheck
+  Stop-With $(if ($said -eq 'clicked') { 'OK' } elseif ($said -eq 'covered') { 'STALE' } else { $said })
+}
+
+# The focused control has to be the one that was observed, 'none' when nothing had the focus.
+function Get-JudgedFocus([string]$wanted) {
+  $node = Get-Focused
+  $stamp = if ($node) { Get-StampNow $node } else { 'none' }
+  if ($stamp -cne $wanted) { Stop-With 'STALE' }
+  if (Test-Terminal $(if ($node) { $node } else { Read-Again $root })) { Stop-With 'BLOCKED' }
+  return $node
+}
+
+function Invoke-Keys {
+  $keys = [int[]]($env:YAPYAP_AGENT_KEYS -split ',')
+  $node = Get-JudgedFocus $env:YAPYAP_AGENT_FOCUS
+  # Tab, Shift+Tab and Esc only leave a password field.
+  if ($node -and $node.Password -and @('9', '16,9', '27') -notcontains $env:YAPYAP_AGENT_KEYS) { Stop-With 'SECRET' }
+  Assert-Pointer
+  Assert-Ready
+  if (![YapYapAgent]::Combo($keys)) { Stop-With 'LOST' }
+  Stop-With 'OK'
+}
+
+function Invoke-Type {
+  $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_TEXT))
+  $wanted = $env:YAPYAP_AGENT_FOCUS
+  if ($env:YAPYAP_AGENT_TARGET) {
+    $wanted = $env:YAPYAP_AGENT_TARGET
+    $node = Find-Target
+    if ($node.Password) { Stop-With 'SECRET' }
+    if (!$node.Enabled) { Stop-With 'DISABLED' }
+    $now = Get-Focused
+    if (!$now -or $now.Id -cne $node.Id) {
+      Assert-Pointer
+      Assert-Ready
+      try { $node.Element.SetFocus() } catch { Stop-With 'NOFOCUS' }
+      Start-Sleep -Milliseconds 80
+    }
+  }
+  $first = Get-JudgedFocus $wanted
+  if (!$first) { Stop-With 'NOFOCUS' }
+  if ($first.Password) { Stop-With 'SECRET' }
+  # At most 20 characters at a time, never half of an emoji. A line break or a tab ends a piece, because the focus may move there.
+  $breaks = '\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]'
+  $pieces = [regex]::Matches($text, $breaks + '|\t|(?:[\ud800-\udbff][\udc00-\udfff]|[^\t\r\n\u000b\u000c\u0085\u2028\u2029]){1,20}')
+  $typed = $false
+  foreach ($piece in $pieces) {
+    if ($typed) {
+      # A message box grows as text goes in, so its place and name may differ now. What it is may not.
+      $node = Get-Focused
+      if (!$node -or $node.Id -cne $first.Id -or $node.Kind -cne $first.Kind -or $node.AutomationId -cne $first.AutomationId) { Stop-With 'STALE' }
+      if ($node.Password) { Stop-With 'SECRET' }
+      if (Test-Terminal $node) { Stop-With 'BLOCKED' }
+    }
+    Assert-Pointer
+    Assert-Ready
+    # Enter alone could send the message.
+    if ($piece.Value -match ('^(?:' + $breaks + ')')) { $sent = [YapYapAgent]::Combo(@(0x10, 0x0D)); $pause = 60 }
+    elseif ($piece.Value -ceq ([string][char]9)) { $sent = [YapYapAgent]::Combo(@(0x09)); $pause = 60 }
+    else { $sent = [YapYapAgent]::Text($piece.Value); $pause = 10 }
+    if (!$typed) { $typed = $true; [Console]::Out.WriteLine('TYPED'); [Console]::Out.Flush() }
+    if (!$sent) { Stop-With 'LOST' }
+    Start-Sleep -Milliseconds $pause
+  }
+  Stop-With 'OK'
+}
+
+function Invoke-Scroll {
+  $node = if ($env:YAPYAP_AGENT_TARGET) { Find-Target } else { $null }
+  if ($node) { $x, $y = Get-Middle $node }
+  else {
+    $frame = [int[]]([YapYapAgent]::Frame($hwnd) -split ',')
+    $x = [int](($frame[0] + $frame[2]) / 2); $y = [int](($frame[1] + $frame[3]) / 2)
+  }
+  Assert-Pointer
+  Assert-Ready
+  $script:moving = $true
+  if (!(Move-YapYapPointer $x $y)) { Stop-With 'MOVED' }
+  if ([YapYapAgent]::RootAt($x, $y) -ne $hwnd) { Stop-With 'COVERED' }
+  # Over these, or with the focus in them, the wheel changes a value instead of scrolling.
+  $values = @('ComboBox', 'Slider', 'Spinner')
+  $under = $auto::FromPoint([Windows.Point]::new($x, $y))
+  $focus = Get-Focused
+  if (($under -and $values -contains ($under.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')) -or ($focus -and $values -contains $focus.Kind)) { Stop-With 'VALUE' }
+  if ($node -and (Get-StampNow (Read-Again $node.Element)) -cne $env:YAPYAP_AGENT_TARGET) { Stop-With 'STALE' }
+  Assert-Ready
+  if (!(Test-YapYapPointer $script:yapYapLeftAt)) { Stop-With 'MOVED' }
+  if (![YapYapAgent]::Wheel($(if ($env:YAPYAP_AGENT_DIRECTION -ceq 'down') { -600 } else { 600 }))) { Stop-With 'LOST' }
+  Stop-With 'OK'
+}
+
+function Invoke-Switch {
+  $to = [IntPtr]::new([long]$env:YAPYAP_AGENT_TO)
+  $app = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_APP))
+  # Windows reuses window numbers, so the number alone does not prove it is still that app.
+  if (![YapYapAgent]::Listed($to) -or (Get-AppOf ([YapYapAgent]::ProcessOf($to))) -cne $app) { Stop-With 'STALE' }
+  if (Test-Cancelled) { Stop-With 'CANCELLED' }
+  if ([YapYapDesk]::Front() -ne $hwnd) { Stop-With 'WINDOW' }
+  [YapYapAgent]::BringToFront($to)
+  for ($i = 0; $i -lt 20; $i++) {
+    if ([YapYapDesk]::Front() -eq $to) { Stop-With 'OK' }
+    Start-Sleep -Milliseconds 50
+  }
+  Stop-With 'REFUSED'
+}
+`;
+
+const MAIN = String.raw`
+$mode = $env:YAPYAP_AGENT_MODE
+$hwnd = [IntPtr]::new([long]$env:YAPYAP_AGENT_WINDOW)
+if ($mode -eq 'observe') {
+  if ([YapYapDesk]::Front() -ne $hwnd) { exit 0 }
+} else {
+  if ([YapYapDesk]::Front() -ne $hwnd) { Stop-With 'WINDOW' }
+  if ($mode -ne 'switch' -and [YapYapAgent]::Above([YapYapAgent]::ProcessOf($hwnd))) { Stop-With 'ADMIN' }
+  if (!$env:YAPYAP_AGENT_CURSOR) { Stop-With 'MOVED' }
+  $expectedAt = [int[]]($env:YAPYAP_AGENT_CURSOR -split ',')
+  Assert-Pointer
+  # The user may still be letting go of the shortcut that started this.
+  for ($i = 0; $i -lt 20 -and [YapYapAgent]::Held(); $i++) { Start-Sleep -Milliseconds 50 }
+}
+[void]$request.Activate()
+try {
+  $root = $auto::FromHandle($hwnd)
+  $rootId = $root.GetRuntimeId() -join ','
+  switch ($mode) {
+    'observe' { Show-Observation }
+    'click' { Invoke-Click }
+    'click_at' { Invoke-ClickAt }
+    'type' { Invoke-Type }
+    'keys' { Invoke-Keys }
+    'scroll' { Invoke-Scroll }
+    'switch' { Invoke-Switch }
+  }
+} catch [Windows.Automation.ElementNotAvailableException] { if ($mode -ne 'observe') { Stop-With 'STALE' } }
+catch { if ($mode -ne 'observe') { Stop-With 'ERROR' } }
+`;
+
+export const AGENT_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+${GLIDE_TYPE}${AGENT_TYPE}
+# Before anything touches a window, so every position is in physical pixels on every display.
+[YapYapDesk]::UsePhysicalPixels()
+# Yap Yap keeps this process's input open while it wants the action. When it closes, also because Yap Yap is gone, stop.
+$goneBuffer = [byte[]]::new(1)
+$gone = $yapYapInput.ReadAsync($goneBuffer, 0, 1)
+function Test-Cancelled { return $gone.IsCompleted }
+${GLIDE_SCRIPT}
+if ([YapYapAgent]::ButtonsSwapped()) { $yapYapMouseDown = 0x0008; $yapYapMouseUp = 0x0010 }
+${READING}${OBSERVE}${ACTING}${MAIN}`;
+
+/**
+ * The script is too long for a command line, so this short one reads it from stdin: ten digits of length, then the source.
+ * Stdin then stays open as the signal to keep going.
+ */
+export const AGENT_BOOTSTRAP = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$yapYapInput = [Console]::OpenStandardInput()
+$yapYapReader = [IO.BinaryReader]::new($yapYapInput)
+$yapYapLength = [int][Text.Encoding]::ASCII.GetString($yapYapReader.ReadBytes(10))
+$yapYapSource = $yapYapReader.ReadBytes($yapYapLength)
+if ($yapYapSource.Length -ne $yapYapLength) { exit 1 }
+& ([ScriptBlock]::Create([Text.Encoding]::ASCII.GetString($yapYapSource)))
+`;

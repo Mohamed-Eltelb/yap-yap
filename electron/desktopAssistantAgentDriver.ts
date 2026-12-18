@@ -1,0 +1,371 @@
+// The Windows side of agent mode: turns an observation into data the loop can trust, and one approved action into one
+// run of the PowerShell script that checks it again and sends the input. Nothing here imports Electron, so it is tested
+// with fakes. What the script prints is untrusted: every field is checked, and anything unexpected means "not done".
+import { spawn } from 'node:child_process';
+import { win32 as path } from 'node:path';
+import type { AgentActResult, AgentDriver } from './desktopAssistantAgent';
+import {
+  agentActionRisk,
+  isSecretAgentField,
+  type AgentAction,
+  type AgentElement,
+  type AgentObservation,
+  type AgentRect,
+  type AgentScreenshot,
+} from './desktopAssistantAgentActions';
+import { AGENT_BOOTSTRAP, AGENT_SCRIPT } from './desktopAssistantAgentScript';
+import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
+import { foregroundWindow, releaseHeldInput } from './win32';
+
+type Point = { x: number; y: number };
+type RunScript = (mode: string, env: Record<string, string>, signal: AbortSignal) => Promise<string>;
+
+export type WindowsAgentDriverDeps = {
+  openApp(name: string, signal: AbortSignal): Promise<boolean>;
+  ownWindow(hwnd: string): boolean;
+  captureWindow(hwnd: string): Promise<AgentScreenshot | undefined>;
+  /** Mean difference, 0-255, of the 64x64 patches around a screenshot point; undefined when they cannot be compared. */
+  patchDifference(before: AgentScreenshot, after: AgentScreenshot, x: number, y: number): number | undefined;
+  supportsImages(): boolean;
+  pauseEscape(paused: boolean): void;
+  /** Physical pixels. */
+  cursor(): Point | undefined;
+  runScript?: RunScript;
+  foreground?: () => string;
+  /** Lets go of keys and mouse buttons that a killed script may have left down. */
+  release?: (keys: number[], mouse: boolean) => void;
+};
+
+const MAX_ELEMENTS = 150;
+const MAX_WINDOWS = 30;
+const MAX_OUTPUT_CHARS = 4_000_000;
+/** Windows allows 32,767 characters in one environment variable. */
+const MAX_ENV_CHARS = 32_000;
+const MOUSE_SLACK = 3;
+const MAX_PATCH_DIFFERENCE = 8;
+/** Below this many usable elements the model gets a screenshot too. */
+const FEW_ELEMENTS = 3;
+
+// --- Reading the observation -------------------------------------------------------------------------------------------
+
+const windowId = /^-?[1-9]\d{0,18}$/;
+const stampFormat = /^-?\d+(?:,-?\d+){0,30}\|-?\d+,-?\d+,-?\d+,-?\d+\|[0-9a-f]{64}$/;
+// The window's own buttons say nothing about whether its content can be read.
+const CAPTION_IDS = new Set(['minimize', 'maximize', 'restore', 'close', 'minimize-restore', 'maximize-restore']);
+
+type Fields = Record<string, unknown>;
+const record = (value: unknown): Fields | undefined => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Fields) : undefined);
+const str = (value: unknown, max: number): string | undefined => (typeof value === 'string' && value.length <= max ? value : undefined);
+
+function parseRect(value: unknown): AgentRect | undefined {
+  if (!Array.isArray(value) || value.length !== 4) return undefined;
+  if (!value.every((n) => Number.isSafeInteger(n) && Math.abs(n) < 1_000_000)) return undefined;
+  const [left, top, right, bottom] = value as number[];
+  return right >= left && bottom >= top ? { left, top, right, bottom } : undefined;
+}
+
+type Parsed = { element: Omit<AgentElement, 'id'>; offscreen: boolean };
+
+function parseElement(value: unknown): Parsed | undefined {
+  const raw = record(value);
+  if (!raw) return undefined;
+  const stamp = str(raw.stamp, 1_000);
+  const kind = str(raw.kind, 40);
+  const name = str(raw.name, 2_000);
+  const automationId = str(raw.automationId ?? '', 2_000);
+  const context = str(raw.context ?? '', 2_000);
+  const bounds = parseRect(raw.box);
+  if (!stamp || !stampFormat.test(stamp) || !kind || !/^[A-Za-z]+$/.test(kind) || name === undefined || automationId === undefined
+    || context === undefined || !bounds) return undefined;
+  const editable = raw.editable === true;
+  // A name that was too long to send may end in anything: the element counts as unnamed, and a field as protected.
+  const cut = raw.cut === true;
+  const secret = raw.password === true || raw.cutId === true || (cut && editable) || isSecretAgentField(name, automationId);
+  const fieldValue = str(raw.value, 1_000);
+  return {
+    offscreen: raw.offscreen === true || bounds.right === bounds.left || bounds.bottom === bounds.top,
+    element: {
+      stamp,
+      kind,
+      name: cut ? '' : name,
+      ...(!secret && fieldValue !== undefined ? { value: fieldValue } : {}),
+      ...(raw.focused === true ? { focused: true as const } : {}),
+      ...(editable ? { editable: true as const } : {}),
+      ...(raw.multiline === true ? { multiline: true as const } : {}),
+      ...(secret ? { secret: true as const } : {}),
+      ...(raw.terminal === true ? { terminal: true as const } : {}),
+      ...(automationId ? { automationId } : {}),
+      ...(context && !cut ? { context } : {}),
+      bounds,
+    },
+  };
+}
+
+type Reading = {
+  observation: AgentObservation;
+  /** The whole window was read and shows no protected field. Only then may it be captured. */
+  mayCapture: boolean;
+};
+
+function parseReading(output: string): Reading | undefined {
+  if (typeof output !== 'string' || output.length > MAX_OUTPUT_CHARS) return undefined;
+  let raw: Fields | undefined;
+  try {
+    raw = record(JSON.parse(output.replace(/^\uFEFF/, '').trim()));
+  } catch {
+    return undefined;
+  }
+  const win = record(raw?.window);
+  const hwnd = str(win?.hwnd, 20);
+  const title = str(win?.title, 2_000);
+  const process = str(win?.process, 300);
+  if (!raw || !win || !hwnd || !windowId.test(hwnd) || title === undefined || process === undefined || !Array.isArray(raw.elements)) return undefined;
+
+  const given = raw.elements.slice(0, 10_000);
+  const parsed = given.map(parseElement).filter((e): e is Parsed => e !== undefined);
+  // Two focused elements cannot both be right. The first one is where the script put the focus.
+  const focused = parsed.find((e) => e.element.focused);
+  const rest = parsed.filter((e) => e !== focused && !e.element.focused);
+  const ordered = [...(focused ? [focused] : []), ...rest.filter((e) => !e.offscreen), ...rest.filter((e) => e.offscreen)];
+  const elements = ordered.slice(0, MAX_ELEMENTS).map((e, i) => ({ id: `e${i + 1}`, ...e.element }));
+
+  const windows = (Array.isArray(raw.windows) ? raw.windows : []).flatMap((value) => {
+    const other = record(value);
+    const id = str(other?.hwnd, 20);
+    const app = str(other?.app, 200)?.trim();
+    return id && windowId.test(id) && id !== hwnd && app ? [{ hwnd: id, app }] : [];
+  });
+
+  return {
+    observation: {
+      window: { hwnd, title, process, ...(win.dialog === true ? { dialog: true as const } : {}) },
+      elements,
+      windows: windows.slice(0, MAX_WINDOWS).map((w, i) => ({ id: `w${i + 1}`, ...w })),
+    },
+    mayCapture: raw.complete === true && raw.password === false && parsed.length === given.length && raw.elements.length === given.length
+      && !parsed.some((e) => e.element.secret),
+  };
+}
+
+export function parseAgentObservation(output: string): AgentObservation | undefined {
+  return parseReading(output)?.observation;
+}
+
+const usable = (e: AgentElement) => e.kind !== 'Text' && e.kind !== 'Window' && e.name.trim() !== ''
+  && e.bounds.right > e.bounds.left && !CAPTION_IDS.has((e.automationId ?? '').toLowerCase())
+  && !(e.kind === 'MenuItem' && e.name === 'System');
+
+// --- Running the script --------------------------------------------------------------------------------------------------
+
+/** How long each mode may take. Typing is checked before every 20 characters, so it grows with the text. */
+function timeLimit(mode: string, env: Record<string, string>): number {
+  // Windows scans a script it has not seen before, which took up to 10 seconds. Every mode sends the same script and a task
+  // starts by looking, so only looking pays for that, and it sends no input.
+  if (mode === 'observe') return 30_000;
+  if (mode !== 'type') return 10_000;
+  // Every 20 characters is one step, and so is every line break, which is at least one character.
+  const text = Buffer.from(env.YAPYAP_AGENT_TEXT ?? '', 'base64').toString('utf8');
+  const steps = text.length / 20 + 2 * (text.match(/[\r\n\t\u000b\u000c\u0085\u2028\u2029]/g)?.length ?? 0);
+  return Math.min(120_000, 10_000 + steps * 250);
+}
+
+/** Resolves with whatever was printed, also when the script was stopped or failed. Never rejects. */
+export const runAgentScript: RunScript = (mode, env, signal) =>
+  new Promise((resolve) => {
+    const exe = desktopAssistantPowerShell();
+    if (!exe || signal.aborted) return resolve('');
+    const inherited = { ...process.env };
+    // Set by PowerShell 7 when Yap Yap was started from it; Windows PowerShell cannot load those modules.
+    for (const key of Object.keys(inherited)) if (key.toLowerCase() === 'psmodulepath') delete inherited[key];
+    const child = spawn(
+      exe,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(AGENT_BOOTSTRAP, 'utf16le').toString('base64')],
+      { cwd: path.dirname(exe), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...inherited, ...env, YAPYAP_AGENT_MODE: mode } },
+    );
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const stop = () => {
+      child.stdin.destroy(); // the script stops by itself if the kill does not reach it
+      child.kill();
+    };
+    const timer = setTimeout(stop, timeLimit(mode, env));
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      resolve(Buffer.concat(chunks).toString('utf8').trim());
+    };
+    signal.addEventListener('abort', stop);
+    child.on('error', finish);
+    child.on('close', finish);
+    child.stdin.on('error', () => {}); // the process can end before it has read everything
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_OUTPUT_CHARS) stop();
+      else chunks.push(chunk);
+    });
+    child.stdin.write(String(AGENT_SCRIPT.length).padStart(10, '0') + AGENT_SCRIPT, 'ascii');
+  });
+
+// --- Acting ----------------------------------------------------------------------------------------------------------------
+
+const KEY_CODES: Record<string, number> = {
+  shift: 0x10, ctrl: 0x11, alt: 0x12, enter: 0x0d, esc: 0x1b, tab: 0x09, backspace: 0x08, delete: 0x2e, up: 0x26, down: 0x28,
+  left: 0x25, right: 0x27, home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22, space: 0x20,
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, 0x70 + i])),
+  ...Object.fromEntries([...'abcdefghijklmnopqrstuvwxyz0123456789'].map((c) => [c, c.toUpperCase().charCodeAt(0)])),
+};
+
+type Failure = Extract<AgentActResult, { ok: false }>;
+const no = (kind: Failure['kind'], reason: string): Failure => ({ ok: false, kind, reason });
+
+/** Every word the script can print other than OK. The model reads the reasons. */
+const WORDS: Record<string, Failure> = {
+  STALE: no('stale', 'The control changed or the focus moved, so nothing was sent.'),
+  WINDOW: no('window', 'Another window came to the front, so nothing was sent.'),
+  MOVED: no('moved', 'The mouse was moved.'),
+  BLOCKED: no('failed', 'This is a terminal. I never type or press keys in a terminal.'),
+  SECRET: no('failed', 'This is a password field. I never type there.'),
+  HELD: no('failed', 'A key or mouse button is being held down, so nothing was sent.'),
+  ADMIN: no('failed', 'This program runs as administrator, and Windows does not let me control it.'),
+  DISABLED: no('failed', 'This control is disabled.'),
+  HIDDEN: no('failed', 'This control is not visible. Scroll to it first.'),
+  COVERED: no('failed', 'Something else covers this place.'),
+  NOFOCUS: no('failed', 'The field could not be focused. Click it first.'),
+  VALUE: no('failed', 'Scrolling here would change a value instead.'),
+  LOST: no('failed', 'Windows did not accept all of the input.'),
+  REFUSED: no('failed', 'Windows did not bring that window to the front.'),
+  CANCELLED: no('failed', 'Stopped.'),
+  ERROR: no('failed', 'The control could not be read.'),
+};
+const resultLine = /^([A-Z]+)(?: (-?\d{1,6}),(-?\d{1,6}))?$/;
+
+export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
+  const run = deps.runScript ?? runAgentScript;
+  const foreground = deps.foreground ?? foregroundWindow;
+  const release = deps.release ?? releaseHeldInput;
+  /** Where the mouse was left. Undefined means nobody can tell, which counts as moved. */
+  let leftAt = deps.cursor();
+
+  const runAction = async (mode: string, observation: AgentObservation, env: Record<string, string>, signal: AbortSignal, keys: number[] = []): Promise<AgentActResult> => {
+    if (!leftAt) return WORDS.MOVED;
+    const all = { YAPYAP_AGENT_WINDOW: observation.window.hwnd, YAPYAP_AGENT_CURSOR: `${leftAt.x},${leftAt.y}`, ...env };
+    if (Object.values(all).some((value) => value.length > MAX_ENV_CHARS || value.includes('\0'))) return no('failed', 'That is too long to send.');
+    if (signal.aborted) return WORDS.CANCELLED;
+    let output = '';
+    try {
+      output = await run(mode, all, signal);
+    } catch { /* handled below, like a script that printed nothing */ }
+    const lines = output.trim().split(/\r?\n/);
+    const match = resultLine.exec(lines.at(-1) ?? '');
+    const word = match?.[1] ?? '';
+    const ended = word === 'OK' || Object.prototype.hasOwnProperty.call(WORDS, word);
+    // Without a last word the script was stopped or broke off, perhaps between down and up.
+    if (!ended) release(keys, mode === 'click' || mode === 'click_at');
+    if (ended && match?.[2] !== undefined) leftAt = { x: Number(match[2]), y: Number(match[3]) };
+    if (word === 'OK') return { ok: true };
+    const failure = ended ? WORDS[word]
+      : signal.aborted ? WORDS.CANCELLED
+      : no('failed', 'This did not finish, so it may or may not have worked. Look again.');
+    return lines.includes('TYPED') ? { ...failure, reason: `${failure.reason} But part of the text was already typed.` } : failure;
+  };
+
+  const clickAt = async (action: Extract<AgentAction, { action: 'click_at' }>, observation: AgentObservation, signal: AbortSignal) => {
+    const shot = observation.screenshot;
+    if (!shot || !(action.x >= 0 && action.y >= 0 && action.x < shot.width && action.y < shot.height)) return no('failed', 'There is no screenshot of that place.');
+    const { left, top, right, bottom } = shot.window;
+    const now = await deps.captureWindow(observation.window.hwnd).catch(() => undefined);
+    const same = now && now.width === shot.width && now.height === shot.height
+      && now.window.left === left && now.window.top === top && now.window.right === right && now.window.bottom === bottom;
+    const difference = same ? deps.patchDifference(shot, now, action.x, action.y) : undefined;
+    if (difference === undefined || !(difference <= MAX_PATCH_DIFFERENCE)) return no('stale', 'The window looks different now, so nothing was clicked.');
+    const x = Math.min(right - 1, Math.round(left + (action.x * (right - left)) / shot.width));
+    const y = Math.min(bottom - 1, Math.round(top + (action.y * (bottom - top)) / shot.height));
+    return runAction('click_at', observation, { YAPYAP_AGENT_POINT: `${x},${y}`, YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(',') }, signal);
+  };
+
+  const act = async (action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult> => {
+    if (signal.aborted) return WORDS.CANCELLED;
+    // The loop has already refused these. Checked again, because this is the last place that knows the field's name.
+    if (agentActionRisk(action, observation) === 'blocked') return no('failed', 'I never type into password or payment fields or into a terminal.');
+    const one = (id: string | undefined) => {
+      const found = observation.elements.filter((e) => (id === undefined ? e.focused : e.id === id));
+      return found.length === 1 ? found[0] : undefined;
+    };
+    const target = 'element' in action && action.element !== undefined ? one(action.element) : undefined;
+    if ('element' in action && action.element !== undefined && !target) return no('failed', 'That element is not on the list.');
+    const targetEnv: Record<string, string> = { YAPYAP_AGENT_TARGET: target?.stamp ?? '' };
+    const focusEnv = { YAPYAP_AGENT_FOCUS: one(undefined)?.stamp ?? 'none' };
+
+    switch (action.action) {
+      case 'open_app':
+        return (await deps.openApp(action.name, signal)) ? { ok: true } : no('failed', 'That app could not be opened.');
+      case 'switch_to': {
+        const to = observation.windows.find((w) => w.id === action.window);
+        if (!to || deps.ownWindow(to.hwnd)) return no('failed', 'That window is not on the list.');
+        return runAction('switch', observation, { YAPYAP_AGENT_TO: to.hwnd, YAPYAP_AGENT_APP: Buffer.from(to.app, 'utf8').toString('base64') }, signal);
+      }
+      case 'click':
+        return runAction('click', observation, targetEnv, signal);
+      case 'click_at':
+        return clickAt(action, observation, signal);
+      case 'type': {
+        // With nothing focused there is no telling where the text would go.
+        if (!target && !one(undefined)) return WORDS.NOFOCUS;
+        return runAction('type', observation, { ...targetEnv, ...focusEnv, YAPYAP_AGENT_TEXT: Buffer.from(action.text, 'utf8').toString('base64') }, signal, [KEY_CODES.shift]);
+      }
+      case 'keys': {
+        const names = action.combo.split('+');
+        const keys = names.map((name) => (Object.prototype.hasOwnProperty.call(KEY_CODES, name) ? KEY_CODES[name] : 0));
+        if (keys.includes(0)) return no('failed', 'That key is not allowed.');
+        const env = { ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(',') };
+        if (!names.includes('esc')) return runAction('keys', observation, env, signal, keys);
+        // Yap Yap's own Escape shortcut would take the key and stop the task.
+        try {
+          deps.pauseEscape(true);
+          return await runAction('keys', observation, env, signal, keys);
+        } finally {
+          deps.pauseEscape(false);
+        }
+      }
+      case 'scroll':
+        return runAction('scroll', observation, { ...targetEnv, YAPYAP_AGENT_DIRECTION: action.direction }, signal);
+      default:
+        return no('failed', 'That is not something to do on the screen.');
+    }
+  };
+
+  return {
+    async observe(signal) {
+      const hwnd = foreground();
+      if (signal.aborted || !windowId.test(hwnd) || deps.ownWindow(hwnd)) return undefined;
+      let reading: Reading | undefined;
+      try {
+        reading = parseReading(await run('observe', { YAPYAP_AGENT_WINDOW: hwnd }, signal));
+      } catch { /* nothing readable */ }
+      // The script answers for the window it was given; this makes sure of it.
+      if (!reading || signal.aborted || reading.observation.window.hwnd !== hwnd) return undefined;
+      const { observation, mayCapture } = reading;
+      observation.windows = observation.windows.filter((w) => !deps.ownWindow(w.hwnd));
+      if (mayCapture && deps.supportsImages() && observation.elements.filter(usable).length < FEW_ELEMENTS) {
+        const screenshot = await deps.captureWindow(hwnd).catch(() => undefined);
+        if (signal.aborted) return undefined;
+        if (screenshot && foreground() === hwnd) observation.screenshot = screenshot;
+      }
+      return observation;
+    },
+    async act(action, observation, signal) {
+      try {
+        return await act(action, observation, signal);
+      } catch {
+        return no('failed', 'Something went wrong, so it may not have worked.');
+      }
+    },
+    userMovedMouse() {
+      const now = deps.cursor();
+      return !now || !leftAt || Math.abs(now.x - leftAt.x) > MOUSE_SLACK || Math.abs(now.y - leftAt.y) > MOUSE_SLACK;
+    },
+    resetMouse() {
+      leftAt = deps.cursor();
+    },
+  };
+}
