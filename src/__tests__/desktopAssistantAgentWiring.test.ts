@@ -24,7 +24,10 @@ class TestWindow extends EventEmitter {
   isVisible() { return this.visible; }
   isFocused() { return this.focused; }
   blur() { this.focused = false; }
-  setFocusable(on: boolean) { this.focusable = on; }
+  onTaskbar = false;
+  // As on Windows, where a window that can be focused also gets a taskbar button.
+  setFocusable(on: boolean) { this.focusable = on; this.onTaskbar = on; }
+  setSkipTaskbar(skip: boolean) { this.onTaskbar = !skip; }
   showInactive() { this.visible = true; }
   hide() { this.visible = false; this.emit('hide'); }
   destroy() { this.destroyed = true; this.visible = false; this.emit('closed'); }
@@ -203,6 +206,14 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     t.driver.observe.mockImplementation(async () => { focused.push(t.panel.focused); return undefined; });
     await t.begin();
     expect(focused).toEqual([false]);
+  });
+
+  it('leaves no taskbar button behind when a task ends', async () => {
+    const t = setup();
+    await t.begin();
+    t.press('stop-task');
+    expect(t.panel.focusable).toBe(true);
+    expect(t.panel.onTaskbar).toBe(false);
   });
 
   it('shows the card on a panel that cannot take the focus, and runs the step on a yes', async () => {

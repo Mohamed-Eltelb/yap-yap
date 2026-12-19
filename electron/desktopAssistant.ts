@@ -144,6 +144,8 @@ export function createDesktopAssistant(deps: {
     setPassive: passive => {
       if (!overlay || overlay.isDestroyed()) return;
       overlay.setFocusable(!passive);
+      // On Windows that also gives a focusable window a taskbar button, which the panel never has.
+      overlay.setSkipTaskbar(true);
       // If the user clicked the panel before, the window behind it is the one the task is about.
       if (passive && overlay.isFocused()) overlay.blur();
     },
