@@ -109,6 +109,8 @@ export interface AssistantMarkupBridge {
 export interface DesktopAssistantBridge {
   configure(shortcut: DesktopAssistantShortcut): Promise<boolean>;
   start(): Promise<boolean>;
+  /** Resolves once a running task is over. False when there was none. */
+  stopTaskForDictation(): Promise<boolean>;
   ownerReady(): void;
   ownerUpdate(update: AssistantOwnerUpdate): void;
   onOwnerEvent(cb: (event: AssistantOwnerEvent) => void): () => void;

@@ -1461,6 +1461,8 @@ app.whenReady().then(() => {
   ipcMain.on('hud:toggle', (event, payload: typeof hudPayload) => {
     if (event.sender !== mainWindow?.webContents) return;
     hudPayload = payload;
+    // The page stops a task before it records. This is for a dictation that started all the same.
+    if (payload.state?.status === 'recording') void desktopAssistant.stopForDictation();
     if (payload.show && !hudWindow) createHudWindow();
     updateHudWindow();
     syncEscapeCancel();
@@ -1786,7 +1788,10 @@ app.on('before-quit', (event) => {
   isQuitting = true;
   if (quitAfterAudioRestore) return;
   event.preventDefault();
-  void setRecordingMute(false).catch(console.warn).finally(() => {
+  // Windows ends our helper processes with us, so one that is in the middle of a click must let go of the button first.
+  // The assistant closes in its own listener for this event, so this asks right after it.
+  const released = Promise.race([Promise.resolve().then(() => desktopAssistant.inputSettled()), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+  void Promise.all([setRecordingMute(false).catch(console.warn), released]).finally(() => {
     quitAfterAudioRestore = true;
     app.quit();
   });

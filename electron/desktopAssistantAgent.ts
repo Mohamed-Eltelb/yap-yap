@@ -12,7 +12,7 @@ import {
 } from './desktopAssistantAgentActions';
 
 /** What had already happened when a step did not finish. */
-export type AgentAlready = 'typed';
+export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'clicked' | 'maybe-clicked' | 'unknown';
 /** `note`: it worked, but the model should know something about it. */
 export type AgentActResult = { ok: true; note?: string } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string; already?: AgentAlready };
 
@@ -37,13 +37,15 @@ export type AgentHooks = {
   now(): number;
 };
 
-export type AgentResult = { outcome: 'done' | 'stopped' | 'failed' | 'cancelled'; message: string; steps: number };
+export type AgentResult = { outcome: 'done' | 'stopped' | 'failed' | 'cancelled'; message: string; steps: number; already?: AgentAlready };
 
 export const AGENT_MAX_STEPS = 15;
 export const AGENT_MAX_MS = 180_000;
 export const AGENT_DECISION_MS = 40_000;
 
 const OBSERVE_RETRY_MS = 1_000;
+/** A step that a stop cut short has this long to say what it had already done. The driver needs up to half of it to let go of a button. */
+const LAST_WORD_MS = 1_000;
 const MAX_FAILURES_IN_A_ROW = 3;
 /** How often in a row a step may find that the window or the control is no longer the one it was decided for. */
 const MAX_CHANGES_IN_A_ROW = 3;
@@ -73,7 +75,16 @@ const SAY = {
 } as const;
 
 const NOTHING_ELSE = 'Nothing else was done.';
-const ALREADY: Record<AgentAlready, string> = { typed: 'Part of the text was already typed.' };
+const ALREADY: Record<AgentAlready, string> = {
+  typed: 'Part of the text was already typed.',
+  'typed-all': 'The text was already typed.',
+  pressed: 'The key was already pressed.',
+  clicked: 'The click had already happened.',
+  'maybe-clicked': 'The click may already have happened.',
+  unknown: 'The last step may already have happened.',
+};
+/** What a step that worked has done, when the task was stopped before it could say so. */
+const DONE_BY: Partial<Record<AgentAction['action'], AgentAlready>> = { click: 'clicked', click_at: 'clicked', keys: 'pressed', type: 'typed-all' };
 /** The last message, with what cannot be undone instead of a "nothing else". */
 export function withAlready(message: string, already: AgentAlready | undefined): string {
   if (!already) return message;
@@ -93,7 +104,7 @@ function oneLine(text: unknown, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : flat;
 }
 
-type Raced<T> = { kind: 'ok'; value: T } | { kind: 'aborted' } | { kind: 'timeout' } | { kind: 'threw' };
+type Raced<T> = { kind: 'ok'; value: T } | { kind: 'aborted'; late?: T } | { kind: 'timeout' } | { kind: 'threw' };
 type Looked = { observation: AgentObservation } | { result: AgentResult };
 
 export async function runDesktopAssistantAgent(
@@ -109,7 +120,7 @@ export async function runDesktopAssistantAgent(
   /** Left over from a step that did not finish, until a later one works. */
   let already: AgentAlready | undefined;
   const result = (outcome: AgentResult['outcome'], message: string): AgentResult =>
-    ({ outcome, message: outcome === 'done' ? message : withAlready(message, already), steps });
+    ({ outcome, message: outcome === 'done' ? message : withAlready(message, already), steps, ...(already && outcome !== 'done' ? { already } : {}) });
 
   if (signal.aborted) return result('stopped', SAY.stopped);
 
@@ -152,9 +163,10 @@ export async function runDesktopAssistantAgent(
 
   /**
    * Runs one hook or driver call. The task never waits for a call that ignores its signal: a stop, the deadline or
-   * `timeoutMs` settles this first, and whatever the call returns or throws later is dropped.
+   * `timeoutMs` settles this first, and whatever the call returns or throws later is dropped. With `lastWordMs` a stopped
+   * call still has that long to return.
    */
-  const race = <T>(call: (callSignal: AbortSignal) => Promise<T> | T, timeoutMs?: number): Promise<Raced<T>> =>
+  const race = <T>(call: (callSignal: AbortSignal) => Promise<T> | T, timeoutMs?: number, lastWordMs?: number): Promise<Raced<T>> =>
     new Promise((resolve) => {
       if (end.signal.aborted) return resolve({ kind: 'aborted' });
       const own = new AbortController();
@@ -168,13 +180,18 @@ export async function runDesktopAssistantAgent(
         if (outcome.kind !== 'ok') own.abort();
         resolve(outcome);
       };
-      const onEnd = () => settle({ kind: 'aborted' });
+      const onEnd = () => {
+        if (lastWordMs === undefined) return settle({ kind: 'aborted' });
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => settle({ kind: 'aborted' }), lastWordMs);
+        own.abort();
+      };
       end.signal.addEventListener('abort', onEnd);
       if (timeoutMs !== undefined) timer = setTimeout(() => settle({ kind: 'timeout' }), timeoutMs);
       try {
         Promise.resolve(call(own.signal)).then(
-          (value) => settle({ kind: 'ok', value }),
-          () => settle({ kind: 'threw' }),
+          (value) => settle(end.signal.aborted ? { kind: 'aborted', late: value } : { kind: 'ok', value }),
+          () => settle({ kind: end.signal.aborted ? 'aborted' : 'threw' }),
         );
       } catch {
         settle({ kind: 'threw' });
@@ -308,8 +325,12 @@ export async function runDesktopAssistantAgent(
       budgetUsedUp();
       if (end.signal.aborted) return endedResult();
       if (driver.userMovedMouse()) return result('stopped', SAY.stopped);
-      const acted = await race((s) => driver.act(action, current, s));
-      if (acted.kind === 'aborted') return endedResult();
+      const acted = await race((s) => driver.act(action, current, s), undefined, LAST_WORD_MS);
+      if (acted.kind === 'aborted') {
+        const late = acted.late;
+        already = !late ? 'unknown' : late.ok ? DONE_BY[action.action] : late.already ?? already;
+        return endedResult();
+      }
       if (acted.kind !== 'ok') return result('failed', SAY.wentWrong);
       steps++;
 

@@ -236,6 +236,18 @@ describe('steps and replies', () => {
     expect(t.driver.act).toHaveBeenCalledOnce();
   });
 
+  it('knows that nothing happened when it is stopped while it waits for the glow', async () => {
+    const t = setup();
+    t.host.glow.mockReturnValue(new Promise(() => {}));
+    await t.begin();
+    await t.decide({ action: 'click', element: 'e1' });
+    t.agent.stop();
+    await t.flush();
+    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('Stopped. Nothing else was done.');
+    expect(t.driver.act).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+
   it('closes the glow when another window comes to the front or the task ends', async () => {
     const t = setup();
     t.driver.act.mockReturnValue(new Promise<AgentActResult>(() => {}));
@@ -489,7 +501,17 @@ describe('stopping', () => {
       const card = t.card();
       const step = t.step();
       act(t);
-      if (message) expect(t.host.finish).toHaveBeenCalledExactlyOnceWith(message);
+      const during = acted > 0;
+      if (message && during) {
+        // Nothing new starts, and the last words wait until it is known what the step had done.
+        expect(t.host.finish).not.toHaveBeenCalled();
+        expect(t.agent.active()).toBe(true);
+        expect(t.agent.stop()).toBe(true);
+        expect(t.host.closeGlow).toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      const ending = 'The last step may already have happened.';
+      if (message) expect(t.host.finish).toHaveBeenCalledExactlyOnceWith(!during ? message : message.includes('Nothing else') ? `Stopped. ${ending}` : `${message} ${ending}`);
       for (const [, , signal] of t.driver.act.mock.calls) expect(signal.aborted).toBe(true);
       card?.answer(true);
       t.agent.answer('yes');
@@ -504,6 +526,22 @@ describe('stopping', () => {
       expect(t.agent.stop()).toBe(false);
       expect(vi.getTimerCount()).toBe(0);
     });
+});
+
+it('remembers half a text when the task is stopped later, and can be waited for', async () => {
+  const t = setup();
+  t.driver.act.mockResolvedValueOnce({ ok: false, kind: 'stale', reason: 'It changed.', already: 'typed' });
+  await t.begin();
+  await t.decide({ action: 'click', element: 'e1' });
+  let settled = false;
+  void t.agent.settled().then(() => { settled = true; });
+  await t.flush();
+  expect(settled).toBe(false);
+  t.agent.stop();
+  expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('Stopped. Part of the text was already typed.');
+  await t.flush();
+  expect(settled).toBe(true);
+  await t.agent.settled();
 });
 
 it('warms up once, when a session starts with the setting on', () => {

@@ -4,6 +4,7 @@ import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } fro
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
+import { takeMicrophoneLease } from './microphoneLease';
 
 type ImageModel = { target: DesktopAssistantImageTarget } | { reason: string };
 type Previous = readonly { question: string; answer: string }[];
@@ -46,6 +47,21 @@ export function desktopAssistantAgentDestinations(provider: ProviderConfig | und
 
 const OFF = 'off';
 
+/** The tasks main has not ended yet, from the offer on. */
+const unfinished = new Set<string>();
+const MICROPHONE_WAIT_MS = 1_000;
+/**
+ * Ends a task because the user starts a dictation. Resolves once nothing of it is left and the microphone is free, as a
+ * task may be listening for an answer. Undefined when no task runs, so that an ordinary dictation waits for nothing.
+ */
+export function stopDesktopAssistantTask(): Promise<void> | undefined {
+  if (!unfinished.size) return undefined;
+  return (async () => {
+    await window.yapyap?.desktopAssistant?.stopTaskForDictation().catch(() => false);
+    for (let waited = 0; takeMicrophoneLease.isInUse() && waited < MICROPHONE_WAIT_MS; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+  })();
+}
+
 type Frozen = {
   provider: ProviderConfig;
   image?: DesktopAssistantImageTarget;
@@ -63,6 +79,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
   function forget(task: string) {
     tasks.get(task)?.request?.abort();
     tasks.delete(task);
+    unfinished.delete(task);
     if (confirming?.task === task) confirming = undefined;
   }
   const forgetAll = () => { for (const task of [...tasks.keys()]) forget(task); };
@@ -112,6 +129,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
       if (!answerProvider || !destinations) return false;
       const task = crypto.randomUUID();
+      unfinished.add(task);
       tasks.set(task, structuredClone({
         provider: answerProvider, destinations, previous: [...previous],
         ...(imageModel && 'target' in imageModel ? { image: imageModel.target } : {}),

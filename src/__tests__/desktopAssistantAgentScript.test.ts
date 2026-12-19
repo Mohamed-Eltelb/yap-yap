@@ -243,7 +243,7 @@ const cases: Case[] = [
   { name: 'positions that are not physical pixels', ...click, then: '[World]::Physical = $false', said: 'SCALED', sent: [] },
 
   // The fallback for a covered control
-  { name: 'a covered button is activated without the mouse', ...click, then: COVER, said: 'OK 150,320', sent: ['invoke:Next'], tail: ['read:next', 'held', 'front', 'cursor'] },
+  { name: 'a covered button is activated without the mouse', ...click, then: COVER, said: ['PRESSED', 'OK 150,320'], sent: ['invoke:Next'], tail: ['read:next', 'held', 'front', 'cursor'] },
   { name: 'a covered button that was renamed just before the fallback', ...click, then: all(COVER, on('point', 2, PAY)), said: 'STALE 150,320', sent: [] },
   { name: 'a covered button renamed during the last walk of the fallback', ...click, then: all(COVER, on('read:root', 3, PAY)), said: 'STALE 150,320', sent: [] },
   { name: 'a covered button in a dialog that appeared before the fallback', ...click, then: all(COVER, on('point', 2, DIALOG)), said: 'STALE 150,320', sent: [] },

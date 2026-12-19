@@ -27,7 +27,7 @@ import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } 
 import { nativeWindowId } from './windowFocus';
 import { cursorPosition, foregroundWindow } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
-import { createWindowsAgentDriver } from './desktopAssistantAgentDriver';
+import { agentInputSettled, createWindowsAgentDriver } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask } from './desktopAssistantAgentTask';
 import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
 import { captureWindow, patchDifference } from './desktopAssistantWindowCapture';
@@ -107,6 +107,8 @@ export function createDesktopAssistant(deps: {
   // A marked screen area waiting for the next spoken question.
   let attachment: { png: string; thumb: string; destination?: string } | undefined;
   let clickPreview = false;
+  /** A dictation is about to start, so the task that ends now takes the session with it. */
+  let givingWay = false;
   /** The last words of a task, which come from the model or the screen: the panel shows them as plain text. */
   let plainText: string | undefined;
   const controlClick = createDesktopAssistantControlClick();
@@ -138,6 +140,13 @@ export function createDesktopAssistant(deps: {
     closeCard: () => approval.clear(),
     listen: question => listenForTask(question),
     finish: message => {
+      if (givingWay && state) {
+        // Listening again would take the microphone back from the dictation.
+        const { id } = state;
+        stopCapture();
+        update({ phase: 'ended', id, message });
+        return;
+      }
       plainText = message;
       nextTurn(message);
     },
@@ -1202,6 +1211,17 @@ export function createDesktopAssistant(deps: {
     }
   }
 
+  /** The user starts a dictation, which is taking over: a running task stops first. Resolves when nothing of it is left. */
+  async function stopForDictation(): Promise<boolean> {
+    if (!agentTask.active()) return false;
+    givingWay = true;
+    try {
+      agentTask.stop();
+      await agentTask.settled();
+    } finally { givingWay = false; }
+    return true;
+  }
+
   function install() {
     if (process.platform !== 'win32') return;
     markup.install();
@@ -1229,6 +1249,7 @@ export function createDesktopAssistant(deps: {
     });
     ipcMain.handle('desktop-assistant:configure', (event, value: unknown) => isOwnFrame(event, deps.owner()) && configure(value));
     ipcMain.handle('desktop-assistant:start', event => isOwnFrame(event, deps.owner()) && start());
+    ipcMain.handle('desktop-assistant:stop-for-dictation', event => isOwnFrame(event, deps.owner()) && stopForDictation());
     ipcMain.handle('desktop-assistant:panel-ready', event => {
       if (!isOwnFrame(event, overlay) || !overlay || !state) return null;
       if (!started && state.phase === 'starting') {
@@ -1293,6 +1314,9 @@ export function createDesktopAssistant(deps: {
     install, registerShortcut, close, isActive: () => Boolean(session),
     cancel: close,
     /** Ends a running task and leaves the session open. False when there was none. */
-    stopTask: agentTask.stop,
+    stopTask: () => agentTask.stop(),
+    stopForDictation,
+    /** Resolves once no stopped click can still hold a mouse button. */
+    inputSettled: agentInputSettled,
   };
 }

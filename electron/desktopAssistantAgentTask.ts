@@ -1,7 +1,7 @@
 // The life of one agent task: the offer, the confirmation that the setting is on, the cards and questions, and the one
 // place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
 import { randomUUID } from 'node:crypto';
-import { runDesktopAssistantAgent, type AgentDriver, type AgentHooks } from './desktopAssistantAgent';
+import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentDriver, type AgentHooks } from './desktopAssistantAgent';
 import { agentActionPresses, agentEnterField, agentStatedReason, isAgentWholeArea, isPaste, modelObservation, redactAgentValue, type AgentAction, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
@@ -62,6 +62,12 @@ type Task = {
   nonce?: string;
   timer?: ReturnType<typeof setTimeout>;
   abort: AbortController;
+  /** A step is being carried out. */
+  acting?: true;
+  /** What an earlier step had done when it was cut short. */
+  already?: AgentAlready;
+  /** The task was stopped during a step. These are its last words, once the step has said what it had done. */
+  lastWords?: string;
   step?: { id: string; done(text?: string): void };
   question?: { done(text?: string): void; speaking: boolean; late: boolean };
 };
@@ -140,6 +146,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   let setting: { on: boolean; destinations?: AgentDestinations } | undefined;
   let current: Task | undefined;
   let warmed = false;
+  const waiting = new Set<() => void>();
 
   /** The only way a task ends. A second call, or one for an older task, does nothing. */
   function end(task: Task, message?: string) {
@@ -153,6 +160,8 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     host.setPassive(false);
     host.resumeIdle();
     if (message !== undefined) host.finish(message);
+    for (const over of waiting) over();
+    waiting.clear();
   }
 
   async function glow(task: Task, target: AgentRect, hwnd: string, signal: AbortSignal): Promise<boolean> {
@@ -163,7 +172,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   async function run(task: Task) {
     task.stage = 'running';
     clearTimeout(task.timer);
-    const show = (label: string) => { if (current === task) host.showStep(label, task.destinations); };
+    const show = (label: string) => { if (current === task && task.lastWords === undefined) host.showStep(label, task.destinations); };
     show('Looking at the window');
     /** The card's glow stays on through the step it was for. */
     let lit = false;
@@ -244,23 +253,29 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         act: async (action, observation, signal) => {
           const spot = lit ? undefined : spotOf(action, observation);
           lit = false;
+          task.acting = true;
           try {
             if (spot) {
               let timer: ReturnType<typeof setTimeout> | undefined;
               await Promise.race([
                 glow(task, spot, observation.window.hwnd, signal),
                 new Promise(resolve => { timer = setTimeout(resolve, GLOW_WAIT_MS); }),
+                new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); }),
               ]);
               clearTimeout(timer);
             }
             if (signal.aborted || current !== task) return { ok: false, kind: 'failed', reason: 'Stopped.' };
-            return await driver.act(action, observation, signal);
+            const result = await driver.act(action, observation, signal);
+            task.already = result.ok ? undefined : result.already ?? task.already;
+            return result;
           } finally {
+            task.acting = undefined;
             if (current === task) host.closeGlow();
           }
         },
       };
-      message = (await runDesktopAssistantAgent(task.request, withGlow, hooks, task.abort.signal, task.askBeforePressing)).message;
+      const result = await runDesktopAssistantAgent(task.request, withGlow, hooks, task.abort.signal, task.askBeforePressing);
+      message = task.lastWords === undefined ? result.message : withAlready(task.lastWords, result.already);
     } catch {
       message = 'Something went wrong, so I stopped.';
     }
@@ -284,8 +299,16 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   }
 
   function stop(reason: 'user' | 'setting-off' = 'user'): boolean {
-    if (!current) return false;
-    end(current, reason === 'setting-off' ? SAY.settingOff : SAY.stopped);
+    const task = current;
+    if (!task) return false;
+    if (task.lastWords !== undefined) return true;
+    const message = reason === 'setting-off' ? SAY.settingOff : SAY.stopped;
+    if (!task.acting) { end(task, withAlready(message, task.already)); return true; }
+    // The step is told to stop now. The message waits a moment, because a click or some text may have gone through.
+    task.lastWords = message;
+    task.abort.abort();
+    host.closeGlow();
+    host.showStep('Stopping', task.destinations);
     return true;
   }
 
@@ -296,12 +319,14 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     /** Whether the owner has said anything about the setting. Until it does, agent mode does not exist. */
     known: () => setting !== undefined,
     stop,
+    /** Resolves once no task is left, which after a stop can take a moment. */
+    settled: () => new Promise<void>(resolve => { if (current) waiting.add(resolve); else resolve(); }),
     /** Ends a task without a word, because the session itself is over. */
     drop() { if (current) end(current); },
     /** The owner page is gone, and what it said with it. */
     forgetOwner() {
       setting = undefined;
-      if (current) end(current, SAY.stopped);
+      stop();
     },
     sessionStarted() {
       if (!setting?.on || warmed) return;

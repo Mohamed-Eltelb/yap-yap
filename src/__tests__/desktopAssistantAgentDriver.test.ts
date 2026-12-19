@@ -398,6 +398,15 @@ it('does not act without knowing where the mouse is, and tells the script where 
   expect(runScript).not.toHaveBeenCalled();
 });
 
+it('knows whether a click that did not finish happened', async () => {
+  const click = (output: string) => setup(output).driver.act({ action: 'click', element: 'e1' }, seen([raw(1)]), signal);
+  for (const [output, already] of [['DOWN\nUP', 'clicked'], ['DOWN', 'maybe-clicked'], ['PRESSED', 'maybe-clicked'], ['PRESSED\nERROR 1,2', 'maybe-clicked']]) {
+    expect(await click(output), output).toMatchObject({ ok: false, already });
+  }
+  for (const output of ['', 'STALE', 'CANCELLED 1,2']) expect(await click(output), output).not.toHaveProperty('already');
+  expect(await click('PRESSED\nOK 1,2')).toEqual({ ok: true });
+});
+
 it('lets go of the mouse button only when the script pressed it and did not say it let go', async () => {
   const run = async (output: string, action: Parameters<ReturnType<typeof setup>['driver']['act']>[0] = { action: 'click', element: 'e1' }) => {
     const { driver, deps } = setup(output);

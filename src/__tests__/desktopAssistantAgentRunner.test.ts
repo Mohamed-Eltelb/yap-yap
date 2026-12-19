@@ -1,11 +1,11 @@
 // The exchange between Yap Yap and its running script: the script says READY, and only a yes given in time lets it go on.
 import { EventEmitter } from 'node:events';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', async (original) => ({ ...(await original<typeof import('node:child_process')>()), spawn }));
 vi.mock('../../electron/desktopAssistantWindowsInventory', () => ({ desktopAssistantPowerShell: () => 'C:\\Windows\\powershell.exe' }));
-import { runAgentScript } from '../../electron/desktopAssistantAgentDriver';
+import { agentInputSettled, runAgentScript } from '../../electron/desktopAssistantAgentDriver';
 
 class FakeChild extends EventEmitter {
   stdout = new EventEmitter();
@@ -110,6 +110,60 @@ it('never says go when the check finishes after the script gave up or ended', as
   slower.answer(true);
   await settle();
   expect(child.said).toEqual([]);
+});
+
+afterEach(() => { vi.useRealTimers(); });
+it('lets a click reach its release before it ends the script', async () => {
+  vi.useFakeTimers();
+  const { stop, output } = start(() => true);
+  child.print('READY\n');
+  child.print('DOWN\n');
+  stop.abort();
+  // Its input closes at once, so it starts nothing else.
+  expect(child.stdin.destroyed).toBe(true);
+  expect(child.killed).toBe(false);
+  await vi.advanceTimersByTimeAsync(60);
+  child.print('UP\nOK 1,2\n');
+  child.close();
+  expect(await output).toBe('READY\nDOWN\nUP\nOK 1,2');
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(child.killed).toBe(false);
+});
+
+it('does not wait for a release for long, and not at all when no button is down', async () => {
+  vi.useFakeTimers();
+  const stuck = start();
+  child.print('DOWN right\r\n');
+  stuck.stop.abort();
+  await vi.advanceTimersByTimeAsync(499);
+  expect(child.killed).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(child.killed).toBe(true);
+  child.close();
+  await stuck.output;
+
+  child = new FakeChild();
+  const released = start();
+  child.print('DOWN\nUP\n');
+  released.stop.abort();
+  expect(child.killed).toBe(true);
+});
+
+it('can be waited for when the app quits, for as long as a script still runs', async () => {
+  vi.useFakeTimers();
+  const { stop, output } = start();
+  child.print('DOWN\n');
+  stop.abort();
+  let settled = false;
+  void agentInputSettled().then(() => { settled = true; });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(settled).toBe(false);
+  child.print('UP\n');
+  child.close();
+  await output;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(settled).toBe(true);
+  await agentInputSettled();
 });
 
 it('starts nothing once stopped', async () => {

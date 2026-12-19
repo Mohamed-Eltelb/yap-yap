@@ -270,7 +270,7 @@ describe('runDesktopAssistantAgent', () => {
 
     it('ends when the window changed after part of a text went in', async () => {
       const t = setup([SAFE, done('ok')], { driver: { act: vi.fn(async () => result('window', 'typed')) } });
-      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The window changed, so I stopped. Part of the text was already typed.', steps: 1 });
+      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The window changed, so I stopped. Part of the text was already typed.', steps: 1, already: 'typed' });
     });
 
     it('tells the model when an opened app has not come to the front', async () => {
@@ -656,6 +656,8 @@ describe('runDesktopAssistantAgent', () => {
       await vi.advanceTimersByTimeAsync(AGENT_MAX_MS - 1);
       expect(run.settled()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
+      expect(actSignal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000); // for the step to say what it had done
       const result = await run.promise;
       expect(result.outcome).toBe('failed');
       expect(result.message).toMatch(/too long/i);
@@ -671,7 +673,7 @@ describe('runDesktopAssistantAgent', () => {
       const run = await start(t);
       await vi.advanceTimersByTimeAsync(300_000 + 79_999); // 100 s of work, 200 s on the card, 80 s of work
       expect(run.settled()).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(1_001);
       await expect(run.promise).resolves.toMatchObject({ outcome: 'failed' });
       await vi.runAllTimersAsync();
     });
@@ -747,8 +749,31 @@ describe('runDesktopAssistantAgent', () => {
       const t = setup([SAFE, SAFE], { driver: { act } });
       const run = await start(t);
       t.control.abort();
-      await expect(run.promise).resolves.toEqual({ outcome: 'stopped', message: STOPPED, steps: 0 });
       expect(actSignal?.aborted).toBe(true);
+      // It gets a moment to say what it had already done, and not more.
+      await vi.advanceTimersByTimeAsync(999);
+      expect(run.settled()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(run.promise).resolves.toEqual({ outcome: 'stopped', message: 'Stopped. The last step may already have happened.', steps: 0, already: 'unknown' });
+      expect(act).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, string, AgentActResult, string]>([
+      ['a click that went through', SAFE, { ok: true }, 'Stopped. The click had already happened.'],
+      ['a click that was cut off after the button went up', SAFE, { ok: false, kind: 'failed', reason: 'Stopped.', already: 'clicked' }, 'Stopped. The click had already happened.'],
+      ['a click that may have happened', SAFE, { ok: false, kind: 'failed', reason: 'Stopped.', already: 'maybe-clicked' }, 'Stopped. The click may already have happened.'],
+      ['a click that did not happen', SAFE, { ok: false, kind: 'failed', reason: 'Stopped.' }, STOPPED],
+      ['a key', '{"action":"keys","combo":"tab"}', { ok: true }, 'Stopped. The key was already pressed.'],
+      ['a whole text', '{"action":"type","element":"e2","text":"hi"}', { ok: true }, 'Stopped. The text was already typed.'],
+      ['half a text', '{"action":"type","element":"e2","text":"hi"}', { ok: false, kind: 'failed', reason: 'Stopped.', already: 'typed' }, 'Stopped. Part of the text was already typed.'],
+      ['scrolling', '{"action":"scroll","direction":"down"}', { ok: true }, STOPPED],
+    ])('says truthfully what a stop came too late for: %s', async (_name, reply, late, message) => {
+      const act = vi.fn((_a: AgentAction, _o: AgentObservation, signal: AbortSignal) => new Promise<AgentActResult>((resolve) => signal.addEventListener('abort', () => setTimeout(() => resolve(late), 60))));
+      const t = setup([reply, SAFE], { driver: { act }, observation: { ...page, elements: [...page.elements, el({ id: 'e2', name: 'Notes', editable: true, focused: true })] } });
+      const run = await start(t);
+      t.control.abort();
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(run.promise).resolves.toMatchObject({ outcome: 'stopped', message });
       expect(act).toHaveBeenCalledTimes(1);
     });
 

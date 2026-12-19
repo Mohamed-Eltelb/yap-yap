@@ -39,12 +39,17 @@ it('ends the task first, then the session', () => {
   expect(t.did).toEqual(['task', 'session']);
 });
 
-it('cancels a dictation before anything of the assistant', () => {
+it('stops a running task before it cancels a dictation, and the dictation before the session', () => {
   const t = setup();
   Object.assign(t.now, { hud: 'recording', session: true, task: true });
   t.escape.sync();
   t.press();
-  expect(t.did).toEqual(['dictation']);
+  expect(t.did).toEqual(['task']);
+  t.press();
+  expect(t.did).toEqual(['task', 'dictation']);
+  t.now.hud = 'idle';
+  t.press();
+  expect(t.did).toEqual(['task', 'dictation', 'session']);
 });
 
 it('gives Esc away while a task presses it, and takes it back', () => {

@@ -14,6 +14,7 @@ function subscribeAssistant<T>(channel: string, cb: (state: T) => void): () => v
 const desktopAssistant: DesktopAssistantBridge = {
   configure: shortcut => ipcRenderer.invoke('desktop-assistant:configure', shortcut),
   start: () => ipcRenderer.invoke('desktop-assistant:start'),
+  stopTaskForDictation: () => ipcRenderer.invoke('desktop-assistant:stop-for-dictation'),
   ownerReady: () => ipcRenderer.send('desktop-assistant:owner-ready'),
   ownerUpdate: update => ipcRenderer.send('desktop-assistant:owner-update', update),
   onOwnerEvent: cb => subscribeAssistant<AssistantOwnerEvent>('desktop-assistant:owner-event', cb),

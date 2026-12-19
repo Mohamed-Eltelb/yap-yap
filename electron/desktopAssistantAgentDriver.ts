@@ -193,9 +193,16 @@ function timeLimit(mode: string, env: Record<string, string>): number {
   return Math.min(120_000, 10_000 + steps * 250);
 }
 
+/** A click holds the button for about 40 ms. A script that was stopped in that moment gets this long to let go of it. */
+const RELEASE_MS = 500;
+/** Scripts that were told to stop and are not over yet. */
+const ending = new Set<Promise<unknown>>();
+/** Resolves once no stopped script can be holding a mouse button any more. For when the app quits, which would end them all at once. */
+export const agentInputSettled = async () => { await Promise.allSettled([...ending]); };
+
 /** Resolves with whatever was printed, also when the script was stopped or failed. Never rejects. */
-export const runAgentScript: RunScript = (mode, env, signal, onReady) =>
-  new Promise((resolve) => {
+export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
+  const running = new Promise<string>((resolve) => {
     const exe = desktopAssistantPowerShell();
     if (!exe || signal.aborted) return resolve('');
     const inherited = { ...process.env };
@@ -210,14 +217,22 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) =>
     let size = 0;
     let asked = false;
     let closed = false;
+    let release: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
+      if (closed || release !== undefined) return;
       child.stdin.destroy(); // the script stops by itself if the kill does not reach it
-      child.kill();
+      const printed = Buffer.concat(chunks).toString('latin1');
+      if (!/^DOWN/m.test(printed) || /^UP/m.test(printed)) { child.kill(); return; }
+      // Ending it now would leave the button down, or say nothing about a click that happened.
+      ending.add(running);
+      release = setTimeout(() => child.kill(), RELEASE_MS);
     };
     const timer = setTimeout(stop, timeLimit(mode, env));
     const finish = () => {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(release);
+      ending.delete(running);
       signal.removeEventListener('abort', stop);
       resolve(Buffer.concat(chunks).toString('utf8').trim());
     };
@@ -241,6 +256,8 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) =>
     });
     child.stdin.write(String(AGENT_SCRIPT.length).padStart(10, '0') + AGENT_SCRIPT, 'ascii');
   });
+  return running;
+};
 
 // --- Acting ----------------------------------------------------------------------------------------------------------------
 
@@ -331,6 +348,9 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     const failure = ended ? WORDS[word]
       : signal.aborted ? WORDS.CANCELLED
       : no('failed', 'This did not finish, so it may or may not have worked. Look again.');
+    // `PRESSED` is said right before a covered control is pressed without the mouse.
+    const pressed = down ? (lines.includes('UP') ? 'clicked' : 'maybe-clicked') : lines.includes('PRESSED') ? 'maybe-clicked' : undefined;
+    if (pressed) return { ...failure, already: pressed };
     if (lines.includes('TYPED')) return { ...failure, already: 'typed', reason: `${failure.reason} But part of the text was already typed.` };
     return NOTHING_SENT.has(word) ? { ...failure, reason: `${failure.reason} Nothing was sent.` } : failure;
   };

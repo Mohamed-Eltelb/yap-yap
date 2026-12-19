@@ -13,10 +13,11 @@ export function createEscapeCancel(deps: {
   const recording = () => ['recording', 'processing', 'transform-picker'].includes(deps.hudStatus() ?? '');
 
   function press() {
-    if (recording()) { deps.cancelHud(); return; }
     const assistant = deps.assistant();
-    // The first press ends only the task, the next one the session.
-    if (assistant.isActive() && !assistant.stopTask()) assistant.cancel();
+    // A task that uses the mouse and keyboard comes first. The next press cancels a dictation, the one after it the session.
+    if (assistant.stopTask()) return;
+    if (recording()) deps.cancelHud();
+    else if (assistant.isActive()) assistant.cancel();
   }
 
   function sync() {

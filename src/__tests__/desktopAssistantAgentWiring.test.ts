@@ -619,7 +619,7 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
   });
 
   it.each<[string, (t: ReturnType<typeof setup>) => void, boolean]>([
-    ['Esc anywhere', t => { expect(t.controller.stopTask()).toBe(true); expect(t.controller.stopTask()).toBe(false); }, true],
+    ['Esc anywhere', t => { expect(t.controller.stopTask()).toBe(true); }, true],
     ['Esc in the panel', t => t.press('cancel'), true],
     ['the Stop button', t => t.press('stop-task'), true],
     ['the orb', t => t.press('stop'), true],
@@ -640,11 +640,63 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     expect(t.controller.isActive()).toBe(open);
     expect(windows.at(-1)!.destroyed).toBe(true);
     if (open) {
+      // The step that was running gets a moment to say what it had done.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(t.controller.stopTask()).toBe(false);
       expect(t.of('agent-end')).toEqual([{ kind: 'agent-end', task: 'task-1' }]);
       expect(t.state().phase).toBe('starting');
       t.press('cancel');
       expect(t.controller.isActive()).toBe(false);
     }
+  });
+
+  describe('when a dictation starts', () => {
+    const start = (t: ReturnType<typeof setup>) => mocks.calls.get('desktop-assistant:stop-for-dictation')!(frame(t.owner)) as Promise<boolean>;
+
+    it.each<[string, (t: ReturnType<typeof setup>) => Promise<unknown>]>([
+      ['works out a step', async t => t.begin()],
+      ['shows a card', async t => { await t.begin(); await t.decide({ action: 'click', element: 'e2' }); await t.showGlow(); }],
+      ['listens for an answer', async t => { await t.begin(); await t.decide({ action: 'ask_user', question: 'Which one?' }); t.tell({ phase: 'listening', id: t.turnId() }); }],
+    ])('stops a task that %s, and leaves the microphone alone', async (_name, arrange) => {
+      const t = setup();
+      await arrange(t);
+      const starts = t.of('start').length;
+      const stopped = start(t);
+      await flush();
+      expect(await stopped).toBe(true);
+      expect(t.of('agent-end')).toHaveLength(1);
+      // This is what makes the owner page let go of the microphone.
+      expect(t.of('cancel')).toHaveLength(1);
+      expect(t.state()).toMatchObject({ phase: 'ended', message: 'Stopped. Nothing else was done.' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(t.of('start')).toHaveLength(starts);
+      expect(t.controller.isActive()).toBe(false);
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('answers only once a step that was running is over', async () => {
+      const t = setup();
+      t.driver.act.mockImplementation((_a, _o, signal) => new Promise(resolve => signal.addEventListener('abort', () => setTimeout(() => resolve({ ok: true }), 80))));
+      await t.begin();
+      await t.decide({ action: 'click', element: 'e1' });
+      await t.showGlow();
+      let answered = false;
+      void start(t).then(() => { answered = true; });
+      await vi.advanceTimersByTimeAsync(79);
+      expect(answered).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(answered).toBe(true);
+      expect(t.state()).toMatchObject({ phase: 'ended', message: 'Stopped. The click had already happened.' });
+    });
+
+    it('leaves a session without a task as it is, and listens only to the owner page', async () => {
+      const t = setup();
+      expect(await start(t)).toBe(false);
+      expect(t.controller.isActive()).toBe(true);
+      await t.begin();
+      expect(await mocks.calls.get('desktop-assistant:stop-for-dictation')!(frame(t.panel))).toBe(false);
+      expect(t.of('agent-end')).toEqual([]);
+    });
   });
 
   it('does not run into the idle limit during a task, but the 15-minute limit ends it', async () => {

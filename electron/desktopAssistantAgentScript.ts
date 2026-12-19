@@ -593,6 +593,8 @@ function Invoke-Click {
   if (!(Test-Same $now)) { Stop-With 'STALE' }
   Assert-Ready
   if (!(Test-YapYapPointer $script:yapYapLeftAt)) { Stop-With 'MOVED' }
+  # Said before, like DOWN: if this process is stopped in between, nobody may claim that nothing was pressed.
+  Write-YapYapMark 'PRESSED'
   $pattern.$verb()
   Stop-With 'OK'
 }

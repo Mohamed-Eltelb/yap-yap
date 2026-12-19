@@ -70,7 +70,7 @@ import { deliverDictationResult } from './utils/dictationResult';
 import { answerAsPlainText } from './utils/answerText';
 import { createHudHitRectReporter } from './utils/hudMouseGate';
 import { useDesktopAssistant } from './utils/useDesktopAssistant';
-import { desktopAssistantAgentAvailable, desktopAssistantModels } from './utils/desktopAssistantAgentOwner';
+import { desktopAssistantAgentAvailable, desktopAssistantModels, stopDesktopAssistantTask } from './utils/desktopAssistantAgentOwner';
 import { takeMicrophoneLease } from './utils/microphoneLease';
 import { isDesktopAssistantShortcut } from '../electron/desktopAssistantProtocol';
 
@@ -1390,6 +1390,8 @@ export function App() {
     await processAudioPipeline(...audio);
   }, [processAudioPipeline]);
 
+  /** A dictation waits for the assistant's task to end. */
+  const givingWayRef = useRef(false);
   const triggerDictationMode = useCallback(
     async (mode: DictationMode) => {
       const now = Date.now();
@@ -1453,6 +1455,13 @@ export function App() {
         }
       }
 
+      // Starting to dictate is taking over: a task that uses the mouse and keyboard ends first.
+      if (givingWayRef.current) return;
+      const taskOver = stopDesktopAssistantTask();
+      if (taskOver) {
+        givingWayRef.current = true;
+        await taskOver.finally(() => { givingWayRef.current = false; });
+      }
       if (takeMicrophoneLease.isInUse()) {
         setHud({ status: 'error', mode, levels: [], errorText: 'Finish Desktop Assistant or the microphone test before dictating.' });
         return;
