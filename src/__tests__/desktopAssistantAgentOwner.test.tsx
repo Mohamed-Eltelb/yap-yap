@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import type { ModelObservation } from '../../electron/desktopAssistantAgentActions';
 import { createDefaultProviders } from '../services/providers/catalog';
@@ -42,7 +42,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); delete window.yapyap; vi.useRealTimers(); });
 
 /** Says something, and lets the model answer it with `reply`. */
-async function ask(reply: string, id = 'a', searchedWeb = false) {
+async function ask(reply: string, id = 'a', searchedWeb = false, event: { several?: true } = {}) {
   mocks.record.mockResolvedValueOnce({ cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
     stop: async () => ({ blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true }) });
   mocks.transcribe.mockResolvedValueOnce('Mute me in the call.');
@@ -51,7 +51,7 @@ async function ask(reply: string, id = 'a', searchedWeb = false) {
   const frame = mocks.record.mock.calls.at(-1)![2].onSpeechFrame;
   frame(true); frame(true); frame(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
-  await act(async () => emit({ kind: 'ask', id }));
+  await act(async () => emit({ kind: 'ask', id, ...event }));
 }
 const step = (task: string, id = 'step-1', extra = {}) => act(async () => emit({
   kind: 'agent-step', id: 'a', session: 's', task, step: id, request: 'Mute me in the call.', steps: [], observation, ...extra }));
@@ -92,6 +92,54 @@ it.each([['[[YAP_TASK]]', true], ['[[YAP_TASK_OFFER]]', false]])('ignores %s aft
   expect([...of('propose-task'), ...of('task-offer')]).toEqual([]);
   expect(JSON.stringify(reports)).not.toContain('YAP_TASK');
   expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: 'I couldn’t start working on the screen for this request. Try asking again.' }]);
+});
+
+describe('a request with a second thing to do', () => {
+  const short = ['[[YAP_OPEN_APP:Discord]]', '[[YAP_HIGHLIGHT:Leave Call]]', '[[YAP_ACTION:sound-settings]]', '[[YAP_OPEN_APP:Discord]]\n[[YAP_TASK]]'];
+  const again = (reply: string) => mocks.answer.mockImplementation(async () => ({ finalText: reply, answer: reply, searchedWeb: false }));
+  const COULD_NOT = 'I couldn’t start working on the screen for this request. Try asking again.';
+
+  it.each(short)('asks the model once more when it only answers %s', async reply => {
+    render(<Owner agent />);
+    again('[[YAP_TASK]]');
+    await ask(reply, 'a', false, { several: true });
+    expect(mocks.answer).toHaveBeenCalledTimes(2);
+    expect(mocks.answer.mock.calls[0][3].desktopAssistant).not.toHaveProperty('needsTask');
+    expect(mocks.answer.mock.calls[1][3].desktopAssistant).toMatchObject({ agent: 'on', needsTask: true });
+    // One deadline for both, so main is still waiting when the second answer comes.
+    expect(mocks.answer.mock.calls[1][3].signal).toBe(mocks.answer.mock.calls[0][3].signal);
+    expect(of('propose-task')).toHaveLength(1);
+    expect(of('propose-app')).toEqual([]);
+    expect(of('highlight')).toEqual([]);
+  });
+
+  it.each(short)('says it could not start when the model answers %s again, and opens nothing', async reply => {
+    render(<Owner agent={false} />);
+    again(reply);
+    await ask(reply, 'a', false, { several: true });
+    expect(mocks.answer).toHaveBeenCalledTimes(2);
+    expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: COULD_NOT }]);
+    for (const phase of ['propose-app', 'highlight', 'propose-action', 'propose-task', 'task-offer'] as const) expect(of(phase)).toEqual([]);
+  });
+
+  it('takes any other reply as it is', async () => {
+    render(<Owner agent />);
+    await ask('[[YAP_TASK]]', 'a', false, { several: true });
+    await ask('Which call do you mean?', 'b', false, { several: true });
+    expect(mocks.answer).toHaveBeenCalledTimes(2);
+    expect(of('propose-task')).toHaveLength(1);
+    expect(of('answered')).toEqual([{ phase: 'answered', id: 'b', text: 'Which call do you mean?' }]);
+  });
+
+  it('changes nothing for other requests, or where tasks are not possible', async () => {
+    const view = render(<Owner agent />);
+    await ask('[[YAP_OPEN_APP:Discord]]');
+    view.unmount();
+    render(<Owner />);
+    await ask('[[YAP_OPEN_APP:Discord]]', 'b', false, { several: true });
+    expect(mocks.answer).toHaveBeenCalledTimes(2);
+    expect(of('propose-app').map(r => r.name)).toEqual(['Discord', 'Discord']);
+  });
 });
 
 it('keeps a real answer from the web that only ends with a marker', async () => {

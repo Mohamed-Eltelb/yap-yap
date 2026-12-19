@@ -883,7 +883,7 @@ const DESKTOP_ASSISTANT_MARKERS =
  * won over a rule for tasks, and it comes last, after the actions it chooses from. The task marker is the whole reply
  * and carries no text: the task is the user's own words, never something read from a page.
  */
-function desktopAssistantChoiceWithTasks(agent: 'on' | 'offer'): string {
+function desktopAssistantChoiceWithTasks(agent: 'on' | 'offer', needsTask?: true): string {
   const task = agent === 'on'
     ? `return only ${DESKTOP_ASSISTANT_TASK_MARKER}. Yap Yap then looks at the screen and does it with the mouse and keyboard, step by step`
     : `return only ${DESKTOP_ASSISTANT_TASK_OFFER_MARKER}. Yap Yap then asks the user whether it may do it with the mouse and keyboard`;
@@ -895,7 +895,8 @@ function desktopAssistantChoiceWithTasks(agent: 'on' | 'offer'): string {
     '- A Windows settings page opened, or Windows itself asked to do exactly what one of the supported actions above says: return only its exact marker.\n' +
     '- A Windows setting changed, or help with a problem: begin with [[YAP_OFFER:page-id]] for the Settings page that helps, then your advice.\n' +
     '- To draw on the screen themselves: return only [[YAP_SCREEN:draw]].\n' +
-    '- To know something, or how to do something: answer in words, and do not do it for them.\n';
+    '- To know something, or how to do something: answer in words, and do not do it for them.\n' +
+    (needsTask ? `This request holds more than one thing to do. Only opening something, or pointing at a control, would leave the rest undone, so it needs a task: return only ${agent === 'on' ? DESKTOP_ASSISTANT_TASK_MARKER : DESKTOP_ASSISTANT_TASK_OFFER_MARKER}.\n` : '');
 }
 
 export async function processTranscriptWithLlm(
@@ -930,6 +931,8 @@ export async function processTranscriptWithLlm(
       previous: readonly { question: string; answer: string }[]; appNotFound?: true; commands?: boolean;
       /** 'on': the model may start a multi-step task on the screen. 'offer': it may only suggest one. Unset: tasks are not mentioned. */
       agent?: 'on' | 'offer';
+      /** With `agent`: the model answered only a part of a request that needs a task, and is asked once more. */
+      needsTask?: true;
     };
     /** Ask anything: text the user selected before asking, which the request is about. */
     selection?: SelectedText;
@@ -1156,7 +1159,7 @@ export async function processTranscriptWithLlm(
           (options.desktopAssistant.agent ? 'Use plain text for ordinary questions, hypotheticals, or unrelated requests. '
             : 'Use plain text for ordinary questions, hypotheticals, unrelated requests, or multiple actions. ') +
           (options.desktopAssistant.agent ? '' : 'Use the Settings offer format for how-to questions when a relevant page would help. ') + 'Offer a practical next step for unsupported actions. ' + (options.desktopAssistant.commands ? 'Apart from a [[YAP_RUN:…]] command, never' : 'Never') + ' output executable paths, URLs, or arguments as an action. Do not use web search to choose a local action. Supported actions' + (options.desktopAssistant.agent ? ' (they act on Windows itself, never on anything inside an app)' : '') + ':\n' + desktopAssistantActionInstructions + '\n' +
-          (options.desktopAssistant.agent ? desktopAssistantChoiceWithTasks(options.desktopAssistant.agent) : '')
+          (options.desktopAssistant.agent ? desktopAssistantChoiceWithTasks(options.desktopAssistant.agent, options.desktopAssistant.needsTask) : '')
         : '') +
       'Answer in the same language the user spoke in, unless they ask for another language. ' +
       // The assistant panel renders Markdown; Ask Anything's answers are pasted, so they stay plain.

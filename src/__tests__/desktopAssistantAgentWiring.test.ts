@@ -147,11 +147,12 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
   afterEach(() => { dispose?.(); dispose = undefined; vi.useRealTimers(); });
 
   it.each(['on', 'off'] as const)('asks the owner about what one click cannot do when the setting is %s, without dropping the speech', async setting => {
-    for (const text of ['click Search then type hello', 'click Send']) {
+    // Only the first holds a second thing to do, which the owner must not drop.
+    for (const [text, several] of [['click Search then type hello', true], ['click Send', undefined]] as const) {
       const t = setup(setting);
       const id = t.say(text);
       await flush();
-      expect(t.of('ask')).toEqual([{ kind: 'ask', id, appNotFound: undefined }]);
+      expect(t.of('ask')).toEqual([{ kind: 'ask', id, several }]);
       expect(t.of('discard-speech')).toEqual([]);
       t.controller.close();
       windows.length = 0;
@@ -182,7 +183,9 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     it.each(['click Search and type hello', 'click Search and scroll down', 'click Play and search for jazz', 'click Search, type hello', 'click 5 and type 3',
       'open Discord and leave the call', 'open Notepad, type hello', 'open Discord. Leave the call.', 'open Discord & leave the call', 'click Nope'])('gives “%s” to the owner, and clicks and opens nothing', async text => {
       const { t, id } = await spoken(setting, text);
-      expect(t.of('ask')).toEqual([{ kind: 'ask', id, appNotFound: undefined }]);
+      // “open Notepad, type hello” is no app name to the fast path, so it arrives as an ordinary question.
+      const several = ['click Nope', 'open Notepad, type hello'].includes(text) ? undefined : true;
+      expect(t.of('ask')).toEqual([{ kind: 'ask', id, several }]);
       // The owner still needs the words it heard.
       expect(t.of('discard-speech')).toEqual([]);
       expect(t.state()).toMatchObject({ phase: 'thinking' });
@@ -192,8 +195,8 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
 
     it('also gives it to the owner when the installed apps could not be read', async () => {
       mocks.prepareOpen.mockRejectedValue(new Error('no access'));
-      const { t } = await spoken(setting, 'open Discord and leave the call');
-      expect(t.of('ask')).toHaveLength(1);
+      const { t, id } = await spoken(setting, 'open Discord and leave the call');
+      expect(t.of('ask')).toEqual([{ kind: 'ask', id, several: true }]);
     });
 
     it('asks the owner once, and takes one outcome from it', async () => {

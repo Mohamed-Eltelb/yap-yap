@@ -50,7 +50,8 @@ export type AssistantOwnerEvent =
   | { kind: 'cancel'; id: string; session: string }
   | { kind: 'pause'; id: string }
   | { kind: 'ask-region'; id: string; session: string; question: string; pngDataUrl: string }
-  | { kind: 'ask'; id: string; appNotFound?: true }
+  /** `several`: the words hold a second thing to do, so opening an app or pointing at a control is not all of it. */
+  | { kind: 'ask'; id: string; appNotFound?: true; several?: true }
   /** Ask the model which of a window's visible control names the user described. */
   /** Answer the user's question from the output of a command they approved. `fallback` is shown if that fails. */
   | { kind: 'explain-command'; id: string; session: string; request: string; steps: { command: string; output: string }[]; fallback: string; more: boolean }

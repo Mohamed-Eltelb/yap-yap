@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
-import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
+import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, isDesktopAssistantSettings, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { askDesktopAssistantImage, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
@@ -15,6 +15,14 @@ export const ASSISTANT_QUIET_LEAD_IN_MS = 15_000;
 export const ASSISTANT_END_OF_SPEECH_MS = 950;
 const ASSISTANT_MIN_VOICED_FRAMES = 3;
 export const ASSISTANT_MAX_RECORDING_MS = 90_000;
+
+const COULD_NOT_START_TASK = 'I couldn’t start working on the screen for this request. Try asking again.';
+
+/** A reply that only opens an app or a settings page, or points at a control. After a web search no marker counts. */
+function doesOnlyAPart({ answer, finalText, searchedWeb }: Awaited<ReturnType<typeof processTranscriptWithLlm>>): boolean {
+  const output = (answer || finalText).trim();
+  return !searchedWeb && (/^\[\[YAP_(?:OPEN_APP|HIGHLIGHT):/i.test(output) || isDesktopAssistantSettings(desktopAssistantActionProposal(output)));
+}
 
 interface Turn {
   id: string;
@@ -198,7 +206,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
     }
 
-    async function answer(current: Turn, appNotFound?: true) {
+    async function answer(current: Turn, { appNotFound, several }: Pick<Extract<AssistantOwnerEvent, { kind: 'ask' }>, 'appNotFound' | 'several'>) {
       if (turn !== current || current.phase !== 'awaiting') return;
       current.phase = 'answering';
       const transcript = current.transcript;
@@ -221,11 +229,13 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
       try {
         let lastPreview = '';
-        const result = await processTranscriptWithLlm(transcript, 'ask', provider, {
+        // Both tries share one deadline: main stops waiting soon after it.
+        const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]);
+        const tasks = latest.current.agent === undefined ? {} : { agent: latest.current.agent ? 'on' : 'offer' } as const;
+        const askModel = (needsTask?: true) => processTranscriptWithLlm(transcript, 'ask', provider, {
           targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
-          desktopAssistant: { previous, appNotFound, commands: latest.current.commands,
-            ...(latest.current.agent === undefined ? {} : { agent: latest.current.agent ? 'on' : 'offer' }) },
-          signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
+          desktopAssistant: { previous, appNotFound, commands: latest.current.commands, ...tasks, ...(needsTask ? { needsTask } : {}) },
+          signal,
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted) return;
             // Never stream a marker the reply ends with ("Let me check. [[YAP_RUN:…").
@@ -239,7 +249,14 @@ export function useDesktopAssistant(options: AssistantOptions) {
             if (turn === current && !current.abort.signal.aborted) bridge?.ownerUpdate({ id: current.id, phase: 'searching' });
           },
         });
+        let result = await askModel();
         if (turn !== current || current.abort.signal.aborted) return;
+        // "Open Discord and leave the call" must not end as done once Discord is open.
+        if (several && tasks.agent && doesOnlyAPart(result)) {
+          result = await askModel(true);
+          if (turn !== current || current.abort.signal.aborted) return;
+          if (doesOnlyAPart(result)) { show(COULD_NOT_START_TASK); return; }
+        }
         const output = result.answer || result.finalText;
         const offer = desktopAssistantOffer(output);
         // A command written after a web search is still shown, but always waits for the user's approval:
@@ -279,7 +296,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         }
         // A task marker that came after a web search, or that the setting no longer allows.
         if (latest.current.agent !== undefined && output.trimStart().startsWith('[[YAP_TASK')) {
-          show('I couldn’t start working on the screen for this request. Try asking again.');
+          show(COULD_NOT_START_TASK);
           return;
         }
         if (!offer && output && isDesktopAssistantActionOutput(output)) {
@@ -368,7 +385,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
       } else if (event.kind === 'discard-speech' && turn?.id === event.id && turn.phase === 'awaiting') {
         turn.transcript = undefined;
       } else if (event.kind === 'ask' && turn?.id === event.id) {
-        void answer(turn, event.appNotFound);
+        void answer(turn, event);
       }
     });
     bridge.ownerReady();

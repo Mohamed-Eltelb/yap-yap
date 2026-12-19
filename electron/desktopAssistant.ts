@@ -560,7 +560,7 @@ export function createDesktopAssistant(deps: {
       if (several) {
         // There was no window to check.
         turnAsksBeforePressing = true;
-        askOwner(id);
+        askOwner(id, { several });
         return;
       }
       if (tasks) sendToOwner({ kind: 'discard-speech', id });
@@ -579,7 +579,7 @@ export function createDesktopAssistant(deps: {
       const target = typeof checked === 'object' ? checked : undefined;
       if (!target && tasks && current()) {
         turnAsksBeforePressing = checked !== undefined;
-        askOwner(id);
+        askOwner(id, several ? { several } : {});
         return;
       }
       if (tasks) sendToOwner({ kind: 'discard-speech', id });
@@ -707,11 +707,11 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  function askOwner(id: string, appNotFound?: true) {
+  function askOwner(id: string, about: { appNotFound?: true; several?: true } = {}) {
     working = 'answering';
     timeWork();
     update({ id, phase: 'thinking', message: lastResult });
-    sendToOwner({ kind: 'ask', id, appNotFound });
+    sendToOwner({ kind: 'ask', id, ...about });
   }
 
   function nextAppPage() {
@@ -1012,7 +1012,7 @@ export function createDesktopAssistant(deps: {
       let approximate = false;
       // Only an app with exactly that name is opened: a similar one would open and drop the rest of the request.
       // When the name came from the owner itself, it is not asked again.
-      if (several && !review && !('resolved' in found) && !('message' in found)) { askOwner(id); return; }
+      if (several && !review && !('resolved' in found) && !('message' in found)) { askOwner(id, { several }); return; }
       if ('missing' in found && !several) {
         // Not an exact Start menu name: match it against the installed names ("comet browser" → Comet).
         const [classic, registered] = await Promise.all([
@@ -1040,7 +1040,7 @@ export function createDesktopAssistant(deps: {
         nextTurn(found.message);
       } else if ('missing' in found && !review) {
         // Let the model correct a nickname or misspelling ("vs code"); its suggestion is checked and reviewed.
-        askOwner(id, true);
+        askOwner(id, { appNotFound: true });
       } else if ('missing' in found) {
         sendToOwner({ kind: 'discard-speech', id });
         nextTurn(`I couldn’t find an installed app called “${name}”. Say “list my apps” to see what I can open.`);
@@ -1048,7 +1048,7 @@ export function createDesktopAssistant(deps: {
         nextTurn('Couldn’t check installed apps. Try again.');
       }
     } catch {
-      if (current() && several && !review) askOwner(id);
+      if (current() && several && !review) askOwner(id, { several });
       else if (current()) nextTurn('Could not check installed apps. Try again.');
     }
   }
@@ -1157,7 +1157,7 @@ export function createDesktopAssistant(deps: {
         case 'highlight': void highlight(id, request.label); break;
         case 'click': void previewControlClick(id, request.label, tasks); break;
         case 'click-own-settings': void previewOwnedClick(id); break;
-        case 'click-unavailable': if (oneButton) void previewControlClick(id, oneButton, tasks); else if (asTask) askOwner(id); else nextTurn('I click one named button or link at a time, and never ones that delete, send, pay, install or sign in. Click it yourself, or name another control.'); break;
+        case 'click-unavailable': if (oneButton) void previewControlClick(id, oneButton, tasks); else if (asTask) askOwner(id, mayHoldSecondAction(turnRequest) ? { several: true } : {}); else nextTurn('I click one named button or link at a time, and never ones that delete, send, pay, install or sign in. Click it yourself, or name another control.'); break;
         case 'ask': askOwner(id); break;
       }
     } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {

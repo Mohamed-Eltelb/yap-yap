@@ -126,6 +126,19 @@ describe('agent mode in the main prompt', () => {
     expect(system).not.toContain('use the closest matching action by meaning');
   });
 
+  it.each([['on', '[[YAP_TASK]]'], ['offer', '[[YAP_TASK_OFFER]]']] as const)('says that the request needs a task when it is asked again (%s)', async (agent, marker) => {
+    const ask = async (extra: object) => {
+      await processTranscriptWithLlm('Open Discord and leave the call', 'ask', groq, {
+        targetLanguages: [], dictionaryWords: [], smartCleanup: true, desktopAssistant: { previous: [], commands: true, ...extra },
+      });
+      return systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
+    };
+    const again = /more than one thing to do[^\n]*/;
+    expect((await ask({ agent, needsTask: true })).match(again)?.[0]).toContain(marker);
+    expect(await ask({ agent })).not.toMatch(again);
+    expect(await ask({ needsTask: true })).not.toMatch(again);
+  });
+
   // The hash is of today's prompt, with the clock sentence taken out. A change to the wording for everyone else must be on purpose.
   it.each([
     [{ previous: [], commands: true }, 'fe7f8a7591c6eb296f3ef8b00a81bb1ba73ecbbd8d97c4bc5f3a0232645790f3'],
