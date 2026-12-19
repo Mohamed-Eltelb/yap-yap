@@ -151,7 +151,7 @@ describe('first use', () => {
     await act(t);
     await vi.advanceTimersByTimeAsync(10_000);
     t.nothingLookedAt();
-    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('Couldn’t turn that on. Nothing was sent.');
+    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('I couldn’t confirm that it’s on, so I didn’t start. Nothing was sent. Check it in Settings.');
     expect(t.of('agent-end')).toHaveLength(1);
   });
 
@@ -184,7 +184,8 @@ describe('what leaves the main process', () => {
   it('sends the model’s view of the window and nothing else', async () => {
     const t = setup();
     await t.begin();
-    const sent = JSON.stringify(t.step());
+    // The random step id can contain any digits, such as the 777 looked for here.
+    const sent = JSON.stringify({ ...t.step(), step: '' });
     for (const secret of [stamp, 'a'.repeat(64), 'bounds', 'hwnd', '999', '777', 'hunter2', 'terminal', 'pngDataUrl']) expect(sent).not.toContain(secret);
     expect(Object.keys(t.step()).sort()).toEqual(['id', 'kind', 'observation', 'request', 'session', 'step', 'steps', 'task']);
   });

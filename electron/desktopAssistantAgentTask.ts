@@ -18,7 +18,8 @@ const SPOT = 14;
 const SAY = {
   stopped: 'Stopped. Nothing else was done.',
   settingOff: 'Stopped, because using your mouse and keyboard was turned off.',
-  notEnabled: 'Couldn’t turn that on. Nothing was sent.',
+  /** The setting may have been saved all the same, so this doesn't say that it is off. */
+  notConfirmed: 'I couldn’t confirm that it’s on, so I didn’t start. Nothing was sent. Check it in Settings.',
   offerDeclined: 'Okay, I left it off. Nothing was sent.',
   offerExpired: 'That timed out, so it’s still off. Nothing was sent.',
   notStarted: 'Your AI settings just changed, so I didn’t start. Nothing was sent. Ask me again.',
@@ -256,7 +257,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       task.stage = 'confirming';
       task.nonce = randomUUID();
       clearTimeout(task.timer);
-      task.timer = setTimeout(() => end(task, SAY.notEnabled), AGENT_CONFIRM_MS);
+      task.timer = setTimeout(() => end(task, SAY.notConfirmed), AGENT_CONFIRM_MS);
       host.showStep('Turning it on', task.destinations);
       host.send({ kind: 'enable-agent', id: turn.id, session: task.session, task: task.task, nonce: task.nonce });
     });
@@ -298,7 +299,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       if (task.stage !== 'confirming' || msg.confirms === undefined) return;
       if (msg.confirms === task.nonce && same(destinations, task.destinations) 
         && host.turn()?.session === task.session && host.turn()?.id === task.id) void run(task);
-      else end(task, SAY.notEnabled);
+      else end(task, SAY.notConfirmed);
     },
     propose(msg: Extract<AssistantOwnerUpdate, { phase: 'propose-task' | 'task-offer' }>, request: string, askBeforePressing = false) {
       const turn = host.turn();

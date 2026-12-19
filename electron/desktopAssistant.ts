@@ -29,6 +29,7 @@ import { cursorPosition, foregroundWindow } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
 import { createWindowsAgentDriver } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask } from './desktopAssistantAgentTask';
+import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
 import { captureWindow, patchDifference } from './desktopAssistantWindowCapture';
 
 const errors = {
@@ -98,6 +99,8 @@ export function createDesktopAssistant(deps: {
   let mouseTimer: NodeJS.Timeout | undefined;
   let ignoreMouse = true;
   let glassBounds: HudHitRect | undefined;
+  /** The panel's own bounds, kept while it is taller for the offer. */
+  let usualBounds: Rectangle | undefined;
   let glassUnavailable = false;
   const sessionClock = createDesktopAssistantSessionClock(endSession);
   let resumeAfterMarkup = false;
@@ -197,6 +200,7 @@ export function createDesktopAssistant(deps: {
     const phaseChanged = state?.id !== next.id || state.phase !== next.phase;
     if (phaseChanged && (next.phase === 'starting' || next.phase === 'listening')) noteExternalWindow();
     state = next;
+    fitPanel(next.phase === 'preview' && next.agent?.kind === 'offer');
     if (overlay && !overlay.isDestroyed()) {
       overlay.webContents.send('desktop-assistant:panel-state', state);
     }
@@ -262,6 +266,7 @@ export function createDesktopAssistant(deps: {
     mouseTimer = undefined;
     hitRegions = [];
     glassBounds = undefined;
+    usualBounds = undefined;
     glassUnavailable = false;
     clearDesktopAssistantGlass();
     if (window && !window.isDestroyed()) window.destroy();
@@ -270,6 +275,20 @@ export function createDesktopAssistant(deps: {
   function syncGlass() {
     if (!glassBounds || glassUnavailable || !overlay || overlay.isDestroyed() || !overlay.isVisible()) return;
     glassUnavailable = !setDesktopAssistantGlass(overlay.getNativeWindowHandle(), glassBounds);
+  }
+
+  /** Makes the panel taller while the offer shows, and gives it its usual size back afterwards. */
+  function fitPanel(offer: boolean) {
+    if (!overlay || overlay.isDestroyed() || offer === Boolean(usualBounds)) return;
+    const from = overlay.getBounds();
+    const to = usualBounds ? usualPanelBounds(usualBounds, from) : offerPanelBounds(from, screen.getDisplayMatching(from).workArea);
+    usualBounds = offer ? from : undefined;
+    overlay.setBounds(to);
+    if (!glassBounds) return;
+    // The glass is placed from the window's top edge, which just moved. The orb did not.
+    const moved = to.height - from.height;
+    glassBounds = { ...glassBounds, top: glassBounds.top + moved, bottom: glassBounds.bottom + moved };
+    syncGlass();
   }
 
   function syncMouse() {
@@ -1257,7 +1276,8 @@ export function createDesktopAssistant(deps: {
       const orbBounds = rects[0];
       if (orbBounds && (orbBounds.left !== glassBounds?.left || orbBounds.top !== glassBounds.top
         || orbBounds.right !== glassBounds.right || orbBounds.bottom !== glassBounds.bottom)) {
-        glassBounds = orbBounds;
+        // A low panel has no orb during the offer. The glass then waits outside the window: a size of zero counts as a failure.
+        glassBounds = orbBounds.right > orbBounds.left ? orbBounds : { left: -60, top: -60, right: 0, bottom: 0 };
         syncGlass();
       }
       syncMouse();

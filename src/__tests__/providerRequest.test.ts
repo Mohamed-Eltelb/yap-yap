@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
-import { cancelProviderRequest, runProviderRequest } from '../../electron/providerRequest';
-import { nextDesktopAssistantAgentStep } from '../services/providers/engine';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { cancelProviderRequest, runProviderRequest, sendProviderRequest } from '../../electron/providerRequest';
+import { nextDesktopAssistantAgentStep, transformSelectedText } from '../services/providers/engine';
 import { createDefaultProviders } from '../services/providers/catalog';
 
 const hang = (signal?: AbortSignal) => new Promise<string>((_resolve, reject) => { signal?.addEventListener('abort', () => reject(signal.reason)); });
@@ -26,6 +28,32 @@ it('still fails on every other error: the network, a timeout, and another reques
   cancelProviderRequest(sender, 'other');
   timeout.abort(new DOMException('Too slow', 'TimeoutError'));
   await expect(slow).rejects.toThrow('Too slow');
+});
+
+it('follows a redirect for other requests, and refuses one for a step of a task', async () => {
+  const reached: string[] = [];
+  const server = createServer((request, response) => {
+    reached.push(request.url!);
+    if (request.url!.startsWith('/first')) response.writeHead(307, { Location: '/second' }).end();
+    else response.end(JSON.stringify({ choices: [{ message: { content: 'answered' } }] }));
+  });
+  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  try {
+    const sender = page();
+    vi.stubGlobal('window', { yapyap: {
+      apiRequest: (req: Parameters<typeof sendProviderRequest>[0] & { requestId?: string }) => runProviderRequest(sender, req.requestId, signal => sendProviderRequest(req, signal)),
+      cancelApiRequest: (id: string) => cancelProviderRequest(sender, id),
+    } });
+    const provider = { ...createDefaultProviders().custom, apiKey: 'fixture-only', llmModel: 'm', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/first` };
+    expect(await transformSelectedText(provider, 'Shorten it', 'text')).toBe('answered');
+    expect(reached).toEqual(['/first/chat/completions', '/second']);
+    reached.length = 0;
+    const observation = { window: { title: 'T', process: 'p' }, elements: [], windows: [] } as unknown as Parameters<typeof nextDesktopAssistantAgentStep>[3];
+    await expect(nextDesktopAssistantAgentStep(provider, 'mute me', [], observation, new AbortController().signal)).rejects.toThrow();
+    expect(reached).toEqual(['/first/chat/completions']);
+  } finally {
+    server.close();
+  }
 });
 
 it('reaches the caller as an abort, never as an empty reply', async () => {

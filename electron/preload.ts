@@ -149,6 +149,7 @@ if (process.platform === 'win32' && isAssistantMarkup) {
     bodyText?: string;
     timeoutMs?: number;
     requestId?: string;
+    redirect?: 'error';
   }) => ipcRenderer.invoke('api:request', req),
   cancelApiRequest: (requestId: string) => ipcRenderer.send('api:request-cancel', requestId),
   /** Sends a request whose reply arrives in pieces, passing each piece to `onChunk` as it comes. */

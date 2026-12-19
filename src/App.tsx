@@ -204,8 +204,11 @@ export function App() {
     const { settings } = appStateRef.current;
     const saved = await savePersistedState({ ...appStateRef.current, settings: { ...settings, desktopAssistantAgent: true } }).catch(() => false);
     if (saved === true && stillWanted()) updateSettings({ desktopAssistantAgent: true });
-    // The user was told that it is still off, so no saved copy may say otherwise.
-    else void savePersistedState(appStateRef.current);
+    else {
+      // The task did not start, so no saved copy may say that it is on.
+      const takeBack = () => savePersistedState(appStateRef.current).catch(() => false);
+      if (await takeBack() !== true) await takeBack();
+    }
   };
   useDesktopAssistant({
     active: hydrated && !isHudRoute,

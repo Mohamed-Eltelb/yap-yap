@@ -198,6 +198,8 @@ describe('agent step request', () => {
     expect(mock).toHaveBeenCalledOnce();
     const { url, body } = callOf(mock);
     expect(url.startsWith(endpoint)).toBe(true);
+    // A redirect would send the window's contents to a host the user never saw.
+    expect(mock.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
     expect(JSON.stringify(body)).not.toMatch(/web_search|google_search|"tools"|"stream"/);
   });
 

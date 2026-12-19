@@ -20,7 +20,7 @@ import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccel
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
 import { startHangWatchdog, waitForReplacedProcess } from './hangWatchdog';
 import { createEscapeCancel } from './escapeCancel';
-import { cancelProviderRequest, runProviderRequest } from './providerRequest';
+import { cancelProviderRequest, runProviderRequest, sendProviderRequest, type ProviderRequest } from './providerRequest';
 import { createDesktopAssistant } from './desktopAssistant';
 import {
   launchedHiddenAtLogin,
@@ -1647,29 +1647,10 @@ app.whenReady().then(() => {
     'api:request',
     async (
       event,
-      req: {
-        url: string;
-        method: string;
-        headers: Record<string, string>;
-        bodyBase64?: string;
-        bodyText?: string;
-        timeoutMs?: number;
-        requestId?: string;
-      }
+      req: ProviderRequest & { timeoutMs?: number; requestId?: string }
     ) => {
-      let body: BodyInit | undefined;
-      if (req.bodyBase64) {
-        body = Buffer.from(req.bodyBase64, 'base64');
-      } else if (req.bodyText !== undefined) {
-        body = req.bodyText;
-      }
-
       const timeout = req.timeoutMs ? AbortSignal.timeout(req.timeoutMs) : undefined;
-      return runProviderRequest(event.sender, req.requestId, async (signal) => {
-        const res = await fetch(req.url, { method: req.method, headers: req.headers, body, signal });
-        const text = await res.text();
-        return { ok: res.ok, status: res.status, text };
-      }, timeout);
+      return runProviderRequest(event.sender, req.requestId, (signal) => sendProviderRequest(req, signal), timeout);
     }
   );
 

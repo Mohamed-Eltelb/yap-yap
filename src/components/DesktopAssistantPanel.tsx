@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Copy, PenLine, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
-import { AgentDisclosure } from './AgentDisclosure';
+import { AgentDisclosure, AgentSummary } from './AgentDisclosure';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
@@ -81,6 +81,8 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       ? `Running ${state.targetLabel}`
       : state.phase === 'thinking' && state.activity === 'acting' && state.targetLabel
         ? state.targetLabel + '…'
+      : state.phase === 'preview' && state.agent?.kind === 'offer'
+        ? state.title
       : activityLabels[visualState];
   const microphone = state.phase === 'listening' ? 'Microphone on.' : 'Microphone off.';
   const answer = 'message' in state ? state.message : undefined;
@@ -184,15 +186,17 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           )}
           {state.phase === 'preview' && (
             <div className="yy-assistant-approval" data-offer={agent?.destinations ? 'true' : undefined} role="group" aria-label={agent ? agent.kind === 'offer' ? 'Use your mouse and keyboard' : 'Step approval' : 'Command approval'}>
-            {!agent?.destinations && <p className="yy-assistant-command-title" dir={agent ? 'auto' : undefined}>{state.title}</p>}
+            <p className="yy-assistant-command-title" dir={agent ? 'auto' : undefined}>{state.title}</p>
             {agent?.destinations ? (
-              // The title scrolls with the text, so a small panel still has room for both buttons.
-              <div className="yy-assistant-disclosure" role="region" aria-label="What is sent" tabIndex={0}>
-                <p className="yy-assistant-command-title">{state.title}</p>
-                <div id={commandId} className="yy-assistant-agent-card">
-                  <AgentDisclosure destinations={agent.destinations} />
+              <>
+                {/* Never scrolls away: nobody should agree without seeing who gets what. */}
+                <AgentSummary id={commandId + '-summary'} destinations={agent.destinations} />
+                <div className="yy-assistant-disclosure" role="region" aria-label="What is sent" tabIndex={0}>
+                  <div id={commandId} className="yy-assistant-agent-card">
+                    <AgentDisclosure destinations={agent.destinations} />
+                  </div>
                 </div>
-              </div>
+              </>
             ) : agent ? (
               // Everything here can come from the screen or the model, so it is only ever text.
               <div id={commandId} className="yy-assistant-agent-card">
@@ -222,7 +226,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
               <button
                 type="button"
                 className="yy-assistant-command-button yy-assistant-approve"
-                aria-describedby={state.changes ? `${commandId} ${commandId}-changes` : commandId}
+                aria-describedby={state.changes ? `${commandId} ${commandId}-changes` : agent?.destinations ? `${commandId}-summary ${commandId}` : commandId}
                 onClick={() => control('approve', state.token)}
               >
                 {agent ? agent.kind === 'offer' ? 'Turn on' : 'Do it' : state.click ? 'Click' : state.opening ? 'Open' : state.run ? 'Run' : 'Run command'}

@@ -8,7 +8,7 @@ import type { AssistantOwnerEvent, AssistantPanelState } from '../../electron/de
 
 type Ipc = (event: unknown, ...args: unknown[]) => unknown;
 const mocks = vi.hoisted(() => ({ calls: new Map<string, Ipc>(), events: new Map<string, Ipc>(),
-  probe: vi.fn(), front: '999', page: { title: 'Test', buttons: [] as string[] }, prepareOpen: vi.fn(), eligibleLabels: vi.fn(), launched: [] as string[] }));
+  probe: vi.fn(), front: '999', page: { title: 'Test', buttons: [] as string[] }, prepareOpen: vi.fn(), eligibleLabels: vi.fn(), launched: [] as string[], glass: vi.fn(() => true) }));
 const area = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
 class TestWindow extends EventEmitter {
@@ -20,6 +20,7 @@ class TestWindow extends EventEmitter {
   webContents = Object.assign(new EventEmitter(), { mainFrame: {}, send: vi.fn(), setWindowOpenHandler: vi.fn(), isDestroyed: () => this.destroyed });
   constructor(readonly title: string, readonly options: Record<string, number> = {}) { super(); }
   getBounds() { const { x, y, width, height } = this.options; return { x, y, width, height }; }
+  setBounds = vi.fn((bounds: Record<string, number>) => { Object.assign(this.options, bounds); });
   getContentBounds() { return area; }
   isDestroyed() { return this.destroyed; }
   isVisible() { return this.visible; }
@@ -63,7 +64,7 @@ vi.mock('../../electron/desktopAssistantWindowsInventory', async original => ({
   ...await original<typeof import('../../electron/desktopAssistantWindowsInventory')>(), readRegisteredDesktopAssistantApps: async () => [],
 }));
 vi.mock('../../electron/windowFocus', () => ({ nativeWindowId: () => '101' }));
-vi.mock('../../electron/desktopAssistantGlass', () => ({ clearDesktopAssistantGlass: vi.fn(), setDesktopAssistantGlass: vi.fn() }));
+vi.mock('../../electron/desktopAssistantGlass', () => ({ clearDesktopAssistantGlass: vi.fn(), setDesktopAssistantGlass: mocks.glass }));
 
 const TO = { text: 'Groq · model-a' };
 const bounds = { left: 150, top: 145, right: 210, bottom: 170 };
@@ -471,6 +472,76 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     await flush();
     expect(t.driver.observe).toHaveBeenCalledOnce();
     expect(t.of('agent-step')[0].request).toBe('mute me in the call and leave it');
+  });
+
+  it('takes one answer from two quick presses of Turn on', async () => {
+    const t = setup('off');
+    const id = t.say('mute me in the call and leave it');
+    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
+    const { token } = t.state() as Extract<AssistantPanelState, { phase: 'preview' }>;
+    t.press('approve', token);
+    t.press('approve', token);
+    const asked = t.of('enable-agent');
+    expect(asked).toHaveLength(1);
+    t.tell({ phase: 'agent-setting', on: true, destinations: TO, confirms: asked[0].nonce });
+    t.tell({ phase: 'agent-setting', on: true, destinations: TO, confirms: asked[0].nonce });
+    await flush();
+    expect(t.driver.observe).toHaveBeenCalledOnce();
+  });
+
+  it('is taller while the offer shows, and only then, with the orb in place', async () => {
+    const t = setup('off');
+    const before = t.panel.getBounds();
+    const orb = { left: 206, top: 280, right: 266, bottom: 340 };
+    const report = (rect: object) => mocks.events.get('desktop-assistant:hit-regions')!(frame(t.panel), [rect]);
+    report(orb);
+    const id = t.say('mute me in the call and leave it');
+    expect(t.panel.setBounds).not.toHaveBeenCalled();
+    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
+    const taller = t.panel.getBounds();
+    const grew = taller.height - before.height;
+    expect(grew).toBeGreaterThan(0);
+    expect(taller).toEqual({ ...before, y: before.y - grew, height: before.height + grew });
+    // The glass behind the orb is placed from the window's top, which has just moved.
+    expect(mocks.glass).toHaveBeenLastCalledWith(expect.anything(), { ...orb, top: orb.top + grew, bottom: orb.bottom + grew });
+    t.press('reject', (t.state() as Extract<AssistantPanelState, { phase: 'preview' }>).token);
+    expect(t.panel.getBounds()).toEqual(before);
+    expect(mocks.glass).toHaveBeenLastCalledWith(expect.anything(), orb);
+    t.say('what time is it');
+    expect(t.panel.setBounds).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<[string, (t: ReturnType<typeof setup>) => unknown]>([
+    ['Turn on', t => t.press('approve', (t.state() as Extract<AssistantPanelState, { phase: 'preview' }>).token)],
+    ['45 seconds without an answer', () => vi.advanceTimersByTimeAsync(45_000)],
+  ])('gets its usual size back after %s', async (_name, end) => {
+    const t = setup('off');
+    const before = t.panel.getBounds();
+    const id = t.say('mute me in the call and leave it');
+    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
+    expect(t.panel.getBounds().height).toBeGreaterThan(before.height);
+    await end(t);
+    expect(t.panel.getBounds()).toEqual(before);
+  });
+
+  it('keeps the size for a step card', async () => {
+    const t = setup();
+    await t.begin();
+    await t.decide({ action: 'click', element: 'e2' });
+    expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
+    expect(t.panel.setBounds).not.toHaveBeenCalled();
+  });
+
+  it('moves the glass out of sight while a low panel has no orb, and brings it back', () => {
+    const t = setup('off');
+    const report = (rect: object) => mocks.events.get('desktop-assistant:hit-regions')!(frame(t.panel), [rect]);
+    report({ left: 0, top: 0, right: 0, bottom: 0 });
+    const [, hidden] = mocks.glass.mock.calls.at(-1) as unknown as [unknown, typeof bounds];
+    // A size of zero would switch the glass off for the rest of the session.
+    expect(hidden.right - hidden.left).toBeGreaterThan(0);
+    expect(hidden.right <= 0 && hidden.bottom <= 0).toBe(true);
+    report({ left: 206, top: 280, right: 266, bottom: 340 });
+    expect(mocks.glass).toHaveBeenLastCalledWith(expect.anything(), { left: 206, top: 280, right: 266, bottom: 340 });
   });
 
   it('runs the user’s own words, past the 45-second watchdog, and then listens again', async () => {

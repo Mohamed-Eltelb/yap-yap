@@ -63,10 +63,10 @@ describe('the setting', () => {
   it('names everything that is sent, and where, from the providers in use', () => {
     show({ imageProvider: 'gemini' });
     const [sent, picture, hidden] = [...disclosure().querySelectorAll('p')].map(p => p.textContent!);
-    expect(sent).toMatch(/^While it works, Yap Yap sends this to Groq · openai\/gpt-oss-20b: your request, recent questions and answers from this session, the steps so far/);
-    for (const item of ['text it typed', 'your answers to its questions', 'title, text, buttons', 'internal names', 'field contents', 'names of your open apps']) expect(sent).toContain(item);
+    expect(sent).toMatch(/^At each step, Yap Yap sends this to Groq · openai\/gpt-oss-20b: your request, recent questions and answers from this session, the steps so far/);
+    for (const item of ['text it typed', 'your answers to its questions', 'title, text, buttons', 'whichever window is in front', 'That can include parts scrolled out of view', 'internal names', 'field contents', 'names of your open apps']) expect(sent).toContain(item);
     // The picture's provider gets the conversation and the fields too, not only the picture.
-    expect(picture).toContain('all of that plus a screenshot of the window to Google Gemini · gemini-3.8-flash');
+    expect(picture).toContain('all of that plus a screenshot of that window to Google Gemini · gemini-3.8-flash');
     expect(hidden).toContain('a screenshot shows whatever is visible');
     expect(document.body.textContent).not.toMatch(/secret-\w+-key/);
   });
@@ -74,7 +74,7 @@ describe('the setting', () => {
   it('names the same provider twice when it also gets the pictures', () => {
     show({ activeLlmProvider: 'gemini' });
     expect([...disclosure().querySelectorAll('strong')].map(s => s.textContent)).toEqual(
-      ['Google Gemini · gemini-3.8-flash', 'all of that plus a screenshot of the window', 'Google Gemini · gemini-3.8-flash']);
+      ['Google Gemini · gemini-3.8-flash', 'all of that plus a screenshot of that window', 'Google Gemini · gemini-3.8-flash']);
   });
 
   it('says nothing about screenshots without an image model', () => {
@@ -88,10 +88,16 @@ describe('the setting', () => {
     'cannot be turned on with %s, names no destination, and can still be turned off', (_name, settings, providers) => {
       const update = show(settings, providers);
       expect(disclosure().textContent).toBe('Set up an AI model in Providers to use this.');
+      // Still reachable, so that a screen reader can read why.
+      expect(toggle().getAttribute('aria-disabled')).toBe('true');
+      expect(toggle().hasAttribute('disabled')).toBe(false);
+      toggle().focus();
+      expect(document.activeElement).toBe(toggle());
       fireEvent.click(toggle());
       expect(update).not.toHaveBeenCalled();
       cleanup();
       const off = show({ ...settings, desktopAssistantAgent: true }, providers);
+      expect(toggle().hasAttribute('aria-disabled')).toBe(false);
       fireEvent.click(toggle());
       expect(off).toHaveBeenCalledExactlyOnceWith({ desktopAssistantAgent: false });
     });
@@ -118,7 +124,25 @@ describe('the offer card', () => {
     cleanup();
     offer({ text, image });
     const region = screen.getByRole('region', { name: 'What is sent' });
-    expect(region.textContent).toBe('Let Yap Yap use your mouse and keyboard?' + said);
+    expect(region.textContent).toBe(said);
+  });
+
+  it.each([
+    [{ text: 'Groq · a', image: 'Gemini · b' }, 'Sends what’s in your windows to Groq · a, and sometimes screenshots to Gemini · b.'],
+    [{ text: 'Groq · a' }, 'Sends what’s in your windows to Groq · a.'],
+  ])('says the main thing above the text that scrolls', (destinations, summary) => {
+    offer(destinations);
+    const said = screen.getByText((_, element) => element?.tagName === 'P' && element.textContent === summary);
+    const region = screen.getByRole('region', { name: 'What is sent' });
+    expect(region.contains(said)).toBe(false);
+    expect(said.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const yes = screen.getByRole('button', { name: 'Turn on' });
+    expect(yes.getAttribute('aria-describedby')!.split(' ')[0]).toBe(said.id);
+  });
+
+  it('is announced by its own title', () => {
+    offer({ text: 'Groq · a' });
+    expect(screen.getByRole('status').textContent).toBe('Let Yap Yap use your mouse and keyboard? Microphone off.');
   });
 
   it('keeps its two buttons outside the text that scrolls, which the keyboard can reach', () => {
@@ -128,7 +152,7 @@ describe('the offer card', () => {
     const no = screen.getByRole('button', { name: 'Not now' });
     const yes = screen.getByRole('button', { name: 'Turn on' });
     expect(region.contains(no) || region.contains(yes)).toBe(false);
-    expect(document.getElementById(yes.getAttribute('aria-describedby')!)!.textContent).toContain('Groq · a');
+    for (const id of yes.getAttribute('aria-describedby')!.split(' ')) expect(document.getElementById(id)!.textContent).toContain('Groq · a');
     fireEvent.click(no);
     fireEvent.click(yes);
     expect(control.mock.calls).toEqual([['reject', 'grant'], ['approve', 'grant']]);
@@ -144,6 +168,6 @@ describe('the offer card', () => {
     offer({ text: '<img src=x> **x** [y](https://example.com)' });
     const region = screen.getByRole('region', { name: 'What is sent' });
     expect(region.textContent).toContain('<img src=x> **x** [y](https://example.com)');
-    expect(region.querySelector('img, a')).toBeNull();
+    expect(document.querySelector('main img, main a')).toBeNull();
   });
 });

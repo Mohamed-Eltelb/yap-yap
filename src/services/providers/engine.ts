@@ -91,6 +91,8 @@ declare global {
         bodyText?: string;
         timeoutMs?: number;
         requestId?: string;
+        /** Fail instead of sending the request on to another address. */
+        redirect?: 'error';
       }) => Promise<HttpResponsePayload>;
       apiStream?: (
         req: { url: string; method: string; headers: Record<string, string>; bodyText?: string; requestId?: string },
@@ -150,11 +152,13 @@ async function performRequest(
     body?: FormData | Blob | string;
     timeoutMs?: number;
     signal?: AbortSignal;
+    redirect?: 'error';
   }
 ): Promise<HttpResponsePayload> {
   options.signal?.throwIfAborted();
   const method = options.method ?? 'GET';
   const headers = { ...(options.headers ?? {}) };
+  const redirect = options.redirect ? { redirect: options.redirect } : {};
 
   // In Electron, route JSON / binary requests through main process to avoid CORS issues
   if (
@@ -172,7 +176,7 @@ async function performRequest(
     }
     const desktop = window.yapyap;
     return requestThroughDesktop((requestId) => desktop.apiRequest({
-      url, method, headers, bodyBase64, bodyText, timeoutMs: options.timeoutMs,
+      url, method, headers, bodyBase64, bodyText, timeoutMs: options.timeoutMs, ...redirect,
       ...(requestId ? { requestId } : {}),
     }), options.signal);
   }
@@ -182,6 +186,7 @@ async function performRequest(
     method,
     headers,
     body: options.body,
+    ...redirect,
     signal: options.signal && timeout ? AbortSignal.any([options.signal, timeout]) : options.signal ?? timeout,
   });
   const text = await res.text();
@@ -1239,6 +1244,7 @@ async function callLlm(
   userPrompt: string,
   requireComplete = false,
   signal?: AbortSignal,
+  redirect?: 'error',
 ): Promise<string> {
   const meta = PROVIDER_CATALOG[provider.id];
   const key = provider.apiKey.trim();
@@ -1264,6 +1270,7 @@ async function callLlm(
       headers,
       body: JSON.stringify(bodyPayload),
       signal,
+      redirect,
     });
     if (!res.ok) throw new Error(extractErrorMessage(res.text, res.status));
     const json = JSON.parse(res.text) as {
@@ -1290,6 +1297,7 @@ async function callLlm(
         messages: [{ role: 'user', content: userPrompt }],
       }),
       signal,
+      redirect,
     });
     if (!res.ok) throw new Error(extractErrorMessage(res.text, res.status));
     const json = JSON.parse(res.text) as {
@@ -1312,6 +1320,7 @@ async function callLlm(
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         }),
         signal,
+        redirect,
       }
     );
     if (!res.ok) throw new Error(extractErrorMessage(res.text, res.status));
@@ -2232,7 +2241,8 @@ export async function nextDesktopAssistantAgentStep(
       { timeoutMs: AGENT_STEP_TIMEOUT_MS, maxTokens: 8192, timeoutRejects: true });
   }
   const stop = AbortSignal.any([signal, AbortSignal.timeout(AGENT_STEP_TIMEOUT_MS)]);
-  const reply = await callLlm(provider, DESKTOP_ASSISTANT_AGENT_PROMPT, user, false, stop);
+  // No redirects: this carries what is in the user's windows, and they agreed to this provider only.
+  const reply = await callLlm(provider, DESKTOP_ASSISTANT_AGENT_PROMPT, user, false, stop, 'error');
   // A reply that lands as the task is stopped or times out must not be acted on.
   stop.throwIfAborted();
   return reply;
