@@ -249,6 +249,17 @@ describe('agentActionRisk', () => {
     expect(risk(keys('ctrl+c'), two)).toBe('risky');
   });
 
+  it('asks before Enter and Space where the focus is on a whole page, window, pane or group', () => {
+    for (const process of ['chrome', 'notepad', 'Discord']) {
+      for (const kind of ['Document', 'Window', 'Pane', 'Group']) {
+        const area = obs([el({ id: 'e1', kind, name: 'News', focused: true })], win(process));
+        for (const combo of ['enter', 'space']) expect(risk(keys(combo, { risky: false }), area), `${combo} on ${kind} in ${process}`).toBe('risky');
+        for (const combo of ['tab', 'esc', 'down', 'pagedown']) expect(risk(keys(combo), area), `${combo} on ${kind} in ${process}`).toBe('safe');
+      }
+    }
+    expect(risk(keys('space'), obs([el({ id: 'e1', kind: 'Group', name: 'Body', editable: true, focused: true })], win('Discord')))).toBe('safe');
+  });
+
   it('asks before Enter except in search and browser address boxes', () => {
     const field = (name: string, process: string, extra: Partial<AgentElement> = {}, w = win(process)) =>
       obs([el({ id: 'e1', name, editable: true, focused: true, ...extra })], w);

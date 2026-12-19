@@ -5,7 +5,7 @@
 //
 // The source is ASCII, because it travels through stdin, and it never contains a value: those arrive in YAPYAP_AGENT_*.
 import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
-import { CODE_EDITORS } from './selectionCopy';
+import { CODE_EDITORS, JETBRAINS_IDES } from './selectionCopy';
 
 /** The same rule as `LooksLikeTerminalElement` in native/windows/selection.cpp; a test keeps the two in step. */
 export const AGENT_TERMINAL_RULE = {
@@ -16,12 +16,17 @@ export const AGENT_TERMINAL_RULE = {
 } as const;
 
 /**
+ * JetBrains IDEs: even when they name a focused field, it can be their terminal. So nothing is ever typed there; clicks are fine.
+ * Process names without `.exe`, lower case.
+ */
+export const AGENT_NO_TYPING: readonly string[] = [...JETBRAINS_IDES, 'fleet64', 'androidstudio64'].flatMap((name) => [name, name.replace(/64$/, '')]);
+
+/**
  * Programs with a terminal inside. When such a program does not say which part of it has the focus, it may be the terminal.
  * Process names without `.exe`, lower case.
  */
 export const AGENT_CODE_EDITORS: readonly string[] = [
-  ...CODE_EDITORS, 'vscodium', 'codium', 'code - oss', 'cursor nightly', 'windsurf - next', 'zed-editor',
-  'idea', 'pycharm', 'webstorm', 'goland', 'rider', 'clion', 'phpstorm', 'rubymine', 'datagrip', 'rustrover', 'studio',
+  ...CODE_EDITORS, ...AGENT_NO_TYPING, 'vscodium', 'codium', 'code - oss', 'cursor nightly', 'windsurf - next', 'zed-editor',
   'eclipse', 'netbeans', 'netbeans64', 'qtcreator', 'rstudio', 'spyder', 'atom', 'pulsar', 'lapce', 'arduino ide',
 ];
 
@@ -317,6 +322,7 @@ function Test-Editable($node) {
   if ($node.EditWindow) { return ($node.Style -band 0x800) -eq 0 }
   return $node.Kind -eq 'Edit' -and $node.Focusable
 }
+$noTyping = @(${list(AGENT_NO_TYPING)})
 $codeEditors = @(${list(AGENT_CODE_EDITORS)})
 # True when only the frame of the app is known to have the focus. Keys would then go to a part nobody has named, which in
 # many apps can be a terminal.
@@ -584,7 +590,10 @@ function Get-JudgedFocus([string]$wanted) {
   return $node
 }
 
+function Assert-TypingAllowed { if ($noTyping -contains (Get-ProcessName ([YapYapAgent]::ProcessOf($hwnd)))) { Stop-With 'IDE' } }
+
 function Invoke-Keys {
+  Assert-TypingAllowed
   $keys = [int[]]($env:YAPYAP_AGENT_KEYS -split ',')
   $node = Get-JudgedFocus $env:YAPYAP_AGENT_FOCUS
   # Tab, Shift+Tab and Esc only leave a password field.
@@ -600,6 +609,7 @@ function Invoke-Keys {
 }
 
 function Invoke-Type {
+  Assert-TypingAllowed
   $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_TEXT))
   $wanted = $env:YAPYAP_AGENT_FOCUS
   if ($env:YAPYAP_AGENT_TARGET) {

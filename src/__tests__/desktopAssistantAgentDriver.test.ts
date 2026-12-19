@@ -287,12 +287,12 @@ it('refuses keys and text where only the frame of the app has the focus', async 
   const inside = (process: string, elements: Raw[]) => seen(elements, { window: { hwnd: HWND, title: 'README.md - my-app', process, dialog: false } });
   const refused = [
     inside('discord', [raw(1, { kind: 'Pane', focused: true, frame: true })]),
-    inside('idea64', [raw(1, { kind: 'Window', name: 'my-app - README.md', focused: true, frame: true })]),
+    inside('eclipse', [raw(1, { kind: 'Window', name: 'my-app - README.md', focused: true, frame: true })]),
     // Without the script's mark, the driver judges code editors by itself.
     inside('Code', [page]),
     inside('Cursor.exe', [page]),
     inside('Code', [raw(1)]),
-    inside('idea64', []),
+    inside('eclipse', []),
   ];
   for (const observation of refused) {
     expect(await press(observation)).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('Click') });
@@ -309,6 +309,23 @@ it('refuses keys and text where only the frame of the app has the focus', async 
   // A named field in an editor can be typed into, wherever the focus is now.
   const field = inside('Code', [page, raw(2, { kind: 'Edit', name: 'Editor content', editable: true })]);
   expect(await driver.act({ action: 'type', element: 'e2', text: 'let a' }, field, signal)).toEqual({ ok: true });
+});
+
+it('never types or presses keys in a JetBrains IDE, but still clicks there', async () => {
+  const { driver, runScript } = setup('OK');
+  const names = ['idea', 'pycharm', 'webstorm', 'phpstorm', 'rider', 'clion', 'goland', 'rubymine', 'datagrip', 'rustrover', 'androidstudio', 'studio', 'fleet'];
+  const reason = expect.stringContaining('its editor from its terminal');
+  for (const process of [...names, ...names.map((name) => `${name}64`), 'Idea64.exe']) {
+    const ide = seen([raw(1, { kind: 'Edit', name: 'Editor', editable: true, focused: true }), raw(2)], { window: { hwnd: HWND, title: 'my-app', process, dialog: false } });
+    for (const action of [{ action: 'type', text: 'ls' }, { action: 'type', element: 'e1', text: 'ls' }, { action: 'keys', combo: 'up' }, { action: 'keys', combo: 'esc' }] as const) {
+      expect(await driver.act(action, ide, signal), process).toMatchObject({ ok: false, kind: 'failed', reason });
+    }
+    expect(runScript).not.toHaveBeenCalled();
+    expect(await driver.act({ action: 'click', element: 'e2' }, ide, signal), process).toEqual({ ok: true });
+    runScript.mockClear();
+  }
+  // The script says the same when only it noticed.
+  expect(await setup('IDE').driver.act({ action: 'keys', combo: 'up' }, seen([search]), signal)).toMatchObject({ ok: false, kind: 'failed', reason });
 });
 
 it("lets a browser's page have the keys that are safe there", async () => {

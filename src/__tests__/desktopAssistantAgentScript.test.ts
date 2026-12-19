@@ -275,7 +275,7 @@ const cases: Case[] = [
   // Where nobody can tell what has the focus
   { name: 'the window itself has the focus', ...keys, before: '[World]::Focus = $window', said: 'FRAME', sent: [] },
   { name: 'the window itself, even when it has text', ...keys, before: '[World]::Focus = $window; $window.HasText = $true', said: 'FRAME', sent: [] },
-  { name: 'a titled JetBrains window inside the frame', ...keys, before: `[World]::Path = 'C:\\apps\\idea64.exe'; ${focus('Window')}`, said: 'FRAME', sent: [] },
+  { name: 'a titled window inside the frame', ...keys, before: `[World]::Path = 'C:\\apps\\eclipse.exe'; ${focus('Window')}`, said: 'FRAME', sent: [] },
   { name: 'a pane without text', ...keys, before: focus('Pane'), said: 'FRAME', sent: [] },
   { name: 'typing into a pane without text', mode: 'type', env: type('ls'), before: focus('Pane'), said: 'FRAME', sent: [] },
   { name: 'a pane with text', ...keys, before: focus('Pane', '; HasText = $true'), said: 'OK', sent: ['combo:13'] },
@@ -287,6 +287,16 @@ const cases: Case[] = [
   { name: 'typing into the text area of a code editor', mode: 'type', env: type('let a'), before: CODE, said: ['TYPED', 'OK'], sent: ['text:let a'] },
   { name: 'a named editor pane of a code editor', ...keys, before: all("[World]::Path = 'C:\\apps\\devenv.exe'", focus('Document', '; HasText = $true', 'WpfTextView')), said: 'OK', sent: ['combo:13'] },
   { name: "a browser's page", mode: 'keys', env: { KEYS: '17,87' }, before: all("[World]::Path = 'C:\\apps\\chrome.exe'", PAGE), said: 'OK', sent: ['combo:17,87'] },
+
+  // JetBrains IDEs never say whether the editor or the terminal has the focus, not even when they name a field.
+  ...['idea64', 'Rider64', 'studio64', 'pycharm', 'fleet'].flatMap((name): Case[] => {
+    const before = `[World]::Path = 'C:\\apps\\${name}.exe'`;
+    return [
+      { name: `a key in ${name}`, ...keys, before, said: 'IDE', sent: [] },
+      { name: `typing in ${name}`, mode: 'type', env: type('ls'), before: all(before, '$target = $message'), said: 'IDE', sent: [] },
+      { name: `a click in ${name}`, ...click, before: all(before, '$target = $next'), said: clicked, sent: CLICK },
+    ];
+  }),
 
   // Typing
   { name: 'types in pieces, breaks as Shift+Enter', mode: 'type', env: type('12345678901234567890ab\r\nc\td'), said: ['TYPED', 'OK'], sent: ['text:12345678901234567890', 'text:ab', 'combo:16,13', 'text:c', 'combo:9', 'text:d'], tail: ['focused', 'cursor', 'held', 'front'] },

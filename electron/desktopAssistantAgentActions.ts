@@ -444,6 +444,7 @@ const wordsRisky = (plain: string) => isRiskyDesktopAssistantControl(plain) || A
 // Kinds whose Arabic, Chinese or other non-Latin names are judged by the same words: choosing a chat or a tab is not an act.
 const PLAIN_KINDS = new Set(['listitem', 'treeitem', 'tabitem']);
 
+const WHOLE_AREAS = new Set(['document', 'window', 'pane', 'group']);
 const SAFE_PLAIN_KEYS = new Set(['tab', 'esc', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown']);
 const SAFE_COMBOS = new Set(['shift+tab', 'ctrl+a', 'ctrl+f', 'ctrl+tab', 'ctrl+shift+tab']);
 const BROWSER_COMBOS = new Set(['ctrl+w', 'ctrl+t', 'ctrl+l', 'alt+left', 'alt+right']);
@@ -497,7 +498,10 @@ function keysRisk(combo: string, observation: AgentObservation, process: string)
   if (normal.combo === 'shift+enter') return 'risky';
   if ((key === 'enter' || key === 'space') && plain) {
     if (!target) return 'risky';
-    if (!target.editable) return clickRisk(target, observation, process);
+    if (!target.editable) {
+      // The key goes to whatever this area decides, which its name does not say.
+      return WHOLE_AREAS.has(target.kind.toLowerCase()) ? 'risky' : clickRisk(target, observation, process);
+    }
     return key === 'enter' ? enterInFieldRisk(target, observation, process) : 'safe';
   }
   if ((plain && SAFE_PLAIN_KEYS.has(key)) || SAFE_COMBOS.has(normal.combo)) return 'safe';

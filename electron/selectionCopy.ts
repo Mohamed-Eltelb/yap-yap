@@ -31,7 +31,7 @@ export const TERMINAL_PROCESSES = [...INSERT_TERMINALS, ...SHIFT_C_TERMINALS];
 const SHIFT_C_TERMINAL_COPY = pattern(SHIFT_C_TERMINALS);
 const TERMINAL_COPY = pattern([...INSERT_TERMINALS, ...SHIFT_C_TERMINALS]);
 
-const JETBRAINS_IDES = [
+export const JETBRAINS_IDES = [
   'idea64', 'pycharm64', 'webstorm64', 'goland64', 'rider64', 'clion64', 'phpstorm64', 'rubymine64',
   'datagrip64', 'rustrover64', 'studio64', 'aqua64', 'dataspell64', 'writerside64', 'mps64',
 ];

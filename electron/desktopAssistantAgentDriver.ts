@@ -13,7 +13,7 @@ import {
   type AgentRect,
   type AgentScreenshot,
 } from './desktopAssistantAgentActions';
-import { AGENT_BOOTSTRAP, AGENT_CODE_EDITORS, AGENT_SCRIPT } from './desktopAssistantAgentScript';
+import { AGENT_BOOTSTRAP, AGENT_CODE_EDITORS, AGENT_NO_TYPING, AGENT_SCRIPT } from './desktopAssistantAgentScript';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
 import { foregroundWindow, releaseMouseButton } from './win32';
 
@@ -191,12 +191,14 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) =>
     const chunks: Buffer[] = [];
     let size = 0;
     let asked = false;
+    let closed = false;
     const stop = () => {
       child.stdin.destroy(); // the script stops by itself if the kill does not reach it
       child.kill();
     };
     const timer = setTimeout(stop, timeLimit(mode, env));
     const finish = () => {
+      closed = true;
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
       resolve(Buffer.concat(chunks).toString('utf8').trim());
@@ -212,7 +214,9 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) =>
       if (asked || !/^READY\r?\n/.test(Buffer.concat(chunks.slice(0, 4)).toString('latin1'))) return;
       asked = true;
       void (async () => onReady?.())().catch(() => false).then((go) => {
-        if (signal.aborted || child.stdin.destroyed) return;
+        // Anything printed after READY means the script has given up waiting.
+        const waiting = /^READY\r?\n$/.test(Buffer.concat(chunks).toString('latin1'));
+        if (signal.aborted || closed || !waiting || child.stdin.destroyed) return;
         if (go === true) child.stdin.write('G');
         else child.stdin.end();
       });
@@ -241,6 +245,7 @@ const WORDS: Record<string, Failure> = {
   SECRET: no('failed', 'This is a password field. I never type there.'),
   HELD: no('failed', 'A key or mouse button is being held down.'),
   FRAME: no('failed', 'I cannot tell which part of this app has the focus, and it could be a terminal. Click the field first. If that does not help, I cannot type in this app.'),
+  IDE: no('failed', 'I can’t type in this app, because I can’t tell its editor from its terminal. I can still click in it.'),
   SCALED: no('failed', 'Windows does not give me exact screen positions.'),
   LATE: no('failed', 'The check before this step took too long.'),
   ADMIN: no('failed', 'This program runs as administrator, and Windows does not let me control it.'),
@@ -314,9 +319,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     return !result.ok && looksSame === false && !signal.aborted ? no('stale', 'The window looks different now, so nothing was clicked.') : result;
   };
 
+  const processName = (process: string) => process.trim().toLowerCase().replace(/\.exe$/, '');
   /** The script judges this again on the live control; here it saves starting it. */
   const onFrame = (element: AgentElement | undefined, process: string) => {
-    const inCodeEditor = AGENT_CODE_EDITORS.includes(process.trim().toLowerCase().replace(/\.exe$/, ''));
+    const inCodeEditor = AGENT_CODE_EDITORS.includes(processName(process));
     if (!element) return inCodeEditor;
     return element.frame === true || (inCodeEditor && element.kind === 'Document' && !element.editable && ['', 'RootWebArea'].includes(element.automationId ?? ''));
   };
@@ -331,8 +337,11 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     };
     const target = 'element' in action && action.element !== undefined ? one(action.element) : undefined;
     if ('element' in action && action.element !== undefined && !target) return no('failed', 'That element is not on the list.');
-    // Not "blocked" in the risk rules, which would end the task: after a click into the right field, typing is fine.
-    if ((action.action === 'type' || action.action === 'keys') && onFrame(target ?? one(undefined), observation.window.process)) return WORDS.FRAME;
+    // Neither is "blocked" in the risk rules, which would end the task: the model may go on by clicking.
+    if (action.action === 'type' || action.action === 'keys') {
+      if (AGENT_NO_TYPING.includes(processName(observation.window.process))) return WORDS.IDE;
+      if (onFrame(target ?? one(undefined), observation.window.process)) return WORDS.FRAME;
+    }
     const targetEnv: Record<string, string> = { YAPYAP_AGENT_TARGET: target?.stamp ?? '' };
     const focusEnv = { YAPYAP_AGENT_FOCUS: one(undefined)?.stamp ?? 'none' };
 
