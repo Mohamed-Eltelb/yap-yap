@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { AgentAction, AgentObservation } from '../../electron/desktopAssistantAgentActions';
+import { describeAgentAction, type AgentAction, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
 import { createWindowsAgentDriver, runAgentScript } from '../../electron/desktopAssistantAgentDriver';
 import { desktopAssistantPowerShell } from '../../electron/desktopAssistantWindowsInventory';
 import { cursorPosition, foregroundWindow, windowFrame } from '../../electron/win32';
@@ -42,6 +42,8 @@ $password = Add-Control $password 'Sign' 350 30 'hunter2'
 $unnamed = [Windows.Forms.TextBox]::new(); $unnamed.UseSystemPasswordChar = $true; $unnamed.Text = 'swordfish7'; $unnamed.SetBounds(20, 450, 400, 30)
 $form.Controls.Add($unnamed)
 $result = Add-Control ([Windows.Forms.Label]::new()) 'Result' 400 30 ''
+# Said at once and without being asked, because the button is only down for about 40 ms.
+$send.Add_MouseDown({ [Console]::Out.WriteLine('{"event":"down"}'); [Console]::Out.Flush() })
 $send.Add_Click({ $script:log += 'send;' }); $next.Add_Click({ $script:log += 'next;' })
 foreach ($box in $search, $message, $notes, $password) { $box.Add_KeyDown({ $script:log += 'key;' }) }
 $script:log = ''
@@ -49,6 +51,14 @@ function Reset-Form {
   $script:log = ''; $script:onMove = $null; $next.Text = 'Next'; $next.AccessibleName = 'Next'
   foreach ($box in $search, $message, $notes) { $box.Text = '' }
   [void]$search.Focus()
+}
+# A second window that takes its time, like a program that starts slowly.
+function Open-Late([int]$after) {
+  $script:late = [Windows.Forms.Form]::new(); $late.Text = 'Agent late window'; $late.TopMost = $true; $late.StartPosition = 'Manual'; $late.SetBounds(260, 220, 400, 200)
+  $script:opener = [Windows.Forms.Timer]::new(); $opener.Interval = $after
+  $opener.Add_Tick({ $opener.Stop(); $late.Show(); $late.Activate(); [void][Test.Native]::SetForegroundWindow($late.Handle) })
+  $opener.Start()
+  return $late.Handle.ToInt64()
 }
 function Show-Front { $form.WindowState = 'Minimized'; $form.WindowState = 'Normal'; $form.Activate(); [void][Test.Native]::SetForegroundWindow($form.Handle) }
 # Does something as soon as the mouse starts to move, which is in the middle of a glide.
@@ -90,6 +100,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
       else resolve(reply.ok ?? '');
     });
   });
+  let onDown: (() => void) | undefined;
   const form = (command: string) => {
     const reply = answer();
     child.stdin!.write(`${command}\n`);
@@ -130,7 +141,10 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     startedAt = cursorPosition();
     const ready = answer();
     child = spawn(desktopAssistantPowerShell()!, ['-NoLogo', '-NoProfile', '-Sta', '-EncodedCommand', Buffer.from(FORM, 'utf16le').toString('base64')], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-    createInterface({ input: child.stdout! }).on('line', (line) => waiting.shift()?.(line));
+    createInterface({ input: child.stdout! }).on('line', (line) => {
+      if (line.includes('"event":"down"')) onDown?.();
+      else waiting.shift()?.(line);
+    });
     hwnd = await ready;
   }, 20_000);
 
@@ -291,6 +305,55 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     await sleep(100);
     expect(await log()).toBe('key;');
   }, 20_000);
+
+  it('says whether a click happened when it is stopped while the button is down, and lets go of it', async () => {
+    const observation = await look();
+    const stop = new AbortController();
+    let wasDown = false;
+    onDown = () => { wasDown = true; stop.abort(); };
+    try {
+      const result = await act({ action: 'click', element: id(observation, 'Send') }, observation, stop.signal);
+      await sleep(200);
+      expect(wasDown).toBe(true);
+      expect(await log()).toBe('send;');
+      expect(await form('[Windows.Forms.Control]::MouseButtons')).toBe('None');
+      // It had gone through, and the answer has to say so one way or the other.
+      expect(result.ok || result.already).toBe(result.ok ? true : 'clicked');
+    } finally { onDown = undefined; }
+  }, 20_000);
+
+  it('names what Enter presses, and sends nothing when the text changed while the card was open', async () => {
+    await form("$search.Text = 'hello all'");
+    const observation = await look();
+    const enter: AgentAction = { action: 'keys', combo: 'enter' };
+    expect(describeAgentAction(enter, observation, 'approval')).toBe('Press Enter in Search in Agenttest');
+    expect(observation.elements.find((e) => e.focused)).toMatchObject({ value: 'hello all', valueMark: expect.stringMatching(/^9:/), ownUi: true });
+    await form("$search.Text = 'hello everyone'; $script:log = ''");
+    expect(await act(enter, observation)).toMatchObject({ ok: false, kind: 'stale', reason: expect.stringContaining('text in the field changed') });
+    await sleep(100);
+    expect(await log()).toBe('');
+    expect(await act(enter, await look())).toEqual({ ok: true });
+    await sleep(100);
+    expect(await log()).toBe('key;');
+    await form('$next.Focus()');
+    expect(describeAgentAction({ action: 'keys', combo: 'space' }, await look(), 'approval')).toBe('Press Space on Next in Agenttest');
+  }, 40_000);
+
+  it('waits for the window of an app that opens slowly', async () => {
+    let late = '';
+    const opening = createWindowsAgentDriver({
+      openApp: async () => { late = await form('Open-Late 4000'); return true; },
+      ownWindow: () => false, captureWindow: async () => undefined, patchDifference: () => 0, supportsImages: () => false, pauseEscape: () => {}, cursor: cursorPosition,
+    });
+    try {
+      const observation = await look();
+      const started = performance.now();
+      expect(await opening.act({ action: 'open_app', name: 'Agent late window' }, observation, signal)).toEqual({ ok: true });
+      expect(performance.now() - started).toBeGreaterThan(3_500);
+      expect(performance.now() - started).toBeLessThan(7_000);
+      expect(foregroundWindow()).toBe(late);
+    } finally { await form('if ($late) { $late.Close() }'); }
+  }, 30_000);
 
   it('scrolls the control under the mouse', async () => {
     await form('$message.Text = (1..80) -join [Environment]::NewLine; $message.Select(0, 0)');

@@ -1,0 +1,342 @@
+// @vitest-environment node
+// Agent mode in the real Electron app, from the spoken request to the mouse and keyboard, on one small window of its own.
+// It opens windows, moves the mouse and presses keys, so it only runs on request, with nobody using the computer for about
+// two minutes, and not while `npm run dev` runs (both need port 5173):
+//   YAPYAP_DESKTOP_TESTS=1 npx vitest run src/__tests__/desktopAssistantAgentApp.desktop.test.ts
+// Pretended are only the microphone, the speech-to-text and the AI, which answers from a script on 127.0.0.1. The app gets
+// a data folder of its own in the temp folder, no provider keys, and none of the global shortcuts except Esc.
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
+import { createServer, type Plugin, type ViteDevServer } from 'vite';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import type { AgentObservation } from '../../electron/desktopAssistantAgentActions';
+import { desktopAssistantPowerShell } from '../../electron/desktopAssistantWindowsInventory';
+
+const run = promisify(execFile);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const debugPort = 9377;
+
+// The agent never types in PowerShell, so the window is a program of its own. Each line it reads is one command.
+const FORM = String.raw`
+using System; using System.Text; using System.Threading; using System.Windows.Forms; using System.Runtime.InteropServices;
+static class AgentAppCheck {
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  static string log = "";
+  [STAThread] static void Main() {
+    SetProcessDpiAwarenessContext(new IntPtr(-4));
+    var form = new Form { Text = "Agent app check", StartPosition = FormStartPosition.Manual, KeyPreview = true };
+    form.SetBounds(60, 60, 700, 320);
+    Func<Control, string, int, Control> add = (control, name, top) => {
+      control.Name = control.AccessibleName = name; control.SetBounds(20, top, 400, 36); form.Controls.Add(control); return control;
+    };
+    var field = add(new TextBox(), "Message Ana", 20); var next = add(new Button { Text = "Next" }, "Next", 80);
+    next.Click += (s, e) => log += "next;";
+    form.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) log += "esc;"; if (e.KeyCode == Keys.Return) log += "enter;"; };
+    var reader = new Thread(() => {
+      string line;
+      while ((line = Console.ReadLine()) != null) {
+        var words = line.Split(' ');
+        form.Invoke((Action)(() => {
+          if (words[0] == "front") { SetForegroundWindow(form.Handle); field.Focus(); }
+          if (words[0] == "text") field.Text = Encoding.UTF8.GetString(Convert.FromBase64String(words.Length > 1 ? words[1] : ""));
+          if (words[0] == "reset") { log = ""; field.Text = ""; field.Focus(); }
+          Console.WriteLine((GetForegroundWindow() == form.Handle) + "|" + log + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(field.Text)));
+        }));
+      }
+      form.Invoke((Action)form.Close);
+    }) { IsBackground = true };
+    form.Shown += (s, e) => { SetForegroundWindow(form.Handle); field.Focus(); reader.Start(); };
+    Application.Run(form);
+  }
+}
+`;
+
+/** Says what the test puts in `window.__say`, and holds the microphone like the real recorder, so that a dictation has to wait for it. */
+const RECORDER = `
+import { takeMicrophoneLease } from '/src/utils/microphoneLease.ts';
+export async function startAudioRecording(_microphone, _levels, options) {
+  const release = takeMicrophoneLease();
+  let over = false;
+  const end = () => { over = true; release(); };
+  options.signal?.addEventListener('abort', end);
+  const result = { blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true };
+  void (async () => {
+    while (!over && !window.__say) await new Promise(resolve => setTimeout(resolve, 50));
+    for (let i = 0; i < 4 && !over; i++) options.onSpeechFrame?.(true);
+  })();
+  return { cancel: end, pause() {}, resume() {}, async stop() { end(); return result; } };
+}`;
+const SPEECH = 'export async function transcribeRecording() { const text = window.__say; window.__say = ""; return { text }; }';
+/** A dictation never ends by itself here, and shows the test what became of it. */
+const DICTATION = `
+export * from '/src/utils/audioRecorder.ts';
+import { takeMicrophoneLease } from '/src/utils/microphoneLease.ts';
+export async function startAudioRecording() {
+  const release = takeMicrophoneLease();
+  window.__dictation = 'recording';
+  const end = () => { window.__dictation = 'over'; release(); };
+  return { cancel: end, pause() {}, resume() {}, async stop() { end(); return { blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm' }; } };
+}`;
+const SHORTCUTS = 'updateShortcuts?.(shortcuts, transformShortcuts(transformPickerShortcut, transforms))';
+
+const pretend: Plugin = {
+  name: 'agent-app-check',
+  enforce: 'pre',
+  resolveId(id, from) {
+    if (from?.endsWith('/useDesktopAssistant.ts') && id === './audioRecorder') return '\0check:recorder';
+    if (from?.endsWith('/useDesktopAssistant.ts') && id === '../services/live/transcribe') return '\0check:speech';
+    if (from?.endsWith('/src/App.tsx') && id === './utils/audioRecorder') return '\0check:dictation';
+    return undefined;
+  },
+  load(id) { return { '\0check:recorder': RECORDER, '\0check:speech': SPEECH, '\0check:dictation': DICTATION }[id]; },
+  transform(code, id) {
+    if (!id.endsWith('/src/App.tsx')) return undefined;
+    if (code.split(SHORTCUTS).length !== 2) throw new Error('App.tsx registers its shortcuts in another way now, so this test would take the user’s');
+    return code.replace(SHORTCUTS, 'updateShortcuts?.({ dictate: [], translate: [], ask: [] }, [])');
+  },
+};
+
+type Step = (observation: AgentObservation) => object;
+type Asked = { task: string; steps: { action: string; outcome: string }[]; observation: AgentObservation };
+type Page = <T = unknown>(code: string) => Promise<T>;
+
+async function until<T>(what: string, check: () => Promise<T> | T, ms = 30_000): Promise<NonNullable<T>> {
+  for (const end = Date.now() + ms; ;) {
+    const value = await check();
+    if (value) return value as NonNullable<T>;
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await sleep(60);
+  }
+}
+
+/** The app with its pretended parts, hidden until the assistant is asked for. Nothing here uses the mouse or keyboard. */
+async function openApp(folder: string) {
+  const closers: (() => unknown)[] = [];
+  const close = async () => { for (const end of closers.reverse()) await Promise.resolve().then(end).catch(() => {}); };
+  try {
+    const asked: Asked[] = [];
+    const script: (Step | 'never')[] = [];
+    const ai: Server = createHttpServer((request, response) => {
+      response.setHeader('Access-Control-Allow-Origin', '*');
+      response.setHeader('Access-Control-Allow-Headers', '*');
+      if (request.method === 'OPTIONS') { response.end(); return; }
+      let body = '';
+      request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => {
+        const { messages = [], stream } = JSON.parse(body || '{}') as { messages?: { content: string }[]; stream?: boolean };
+        const system = messages[0]?.content ?? '';
+        let step: Asked | undefined;
+        try { step = JSON.parse(messages.at(-1)?.content ?? '') as Asked; } catch { /* a question, not a step */ }
+        let reply: string;
+        if (step?.observation) {
+          asked.push(step);
+          const next = script.shift();
+          if (next === 'never') return; // until the app gives up on it
+          reply = JSON.stringify(next ? next(step.observation) : { action: 'done', message: 'The script is over.' });
+        } else reply = system.includes('[[YAP_TASK_OFFER]]') ? '[[YAP_TASK_OFFER]]' : system.includes('[[YAP_TASK]]') ? '[[YAP_TASK]]' : 'No task is possible.';
+        if (stream) {
+          response.setHeader('Content-Type', 'text/event-stream');
+          response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\ndata: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+        } else {
+          response.setHeader('Content-Type', 'application/json');
+          response.end(JSON.stringify({ choices: [{ message: { content: reply }, finish_reason: 'stop' }] }));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => ai.listen(0, '127.0.0.1', resolve));
+    closers.push(() => { ai.closeAllConnections(); ai.close(); });
+
+    const vite: ViteDevServer = await createServer({ configFile: path.resolve('vite.config.mts'), cacheDir: path.join(folder, 'vite'), logLevel: 'error', plugins: [pretend] });
+    await vite.listen();
+    closers.push(() => vite.close());
+
+    await run(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.electron.json']);
+    const data = path.join(folder, 'data');
+    mkdirSync(data);
+    writeFileSync(path.join(data, 'yapyap-store.json'), JSON.stringify({
+      history: [],
+      settings: { onboardingDone: true, dismissedImportCard: true, floatingHud: false, interactionSounds: false, muteWhenDictating: false, launchAtLogin: false, activeSttProvider: 'custom', activeLlmProvider: 'custom',
+        lastSeenVersion: (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string }).version },
+      providers: { custom: { id: 'custom', name: 'Scripted', baseUrl: `http://127.0.0.1:${(ai.address() as AddressInfo).port}/v1`, apiKey: 'x', llmModel: 'fake-model', sttModel: 'fake-stt' } },
+    }));
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const electron = createRequire(import.meta.url)('electron') as unknown as string;
+    const app = spawn(electron, [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${data}`, '.', '--hidden'], { env, stdio: 'ignore' });
+    closers.push(() => run('taskkill', ['/PID', String(app.pid), '/T', '/F']));
+
+    const open = async (isPage: (url: string) => boolean): Promise<Page> => {
+      type Target = { type: string; url: string; webSocketDebuggerUrl: string };
+      const target = await until('a page of the app', async () => {
+        const targets = await fetch(`http://127.0.0.1:${debugPort}/json`).then((r) => r.json() as Promise<Target[]>).catch((): Target[] => []);
+        return targets.find((t) => t.type === 'page' && isPage(t.url));
+      }, 60_000);
+      const socket = new WebSocket(target.webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => { socket.on('open', resolve); socket.on('error', reject); });
+      closers.push(() => socket.close());
+      type Answer = { id: number; result?: { result?: { value?: unknown }; exceptionDetails?: object } };
+      const waiting = new Map<number, (answer: Answer) => void>();
+      socket.on('message', (message) => { const answer = JSON.parse(String(message)) as Answer; waiting.get(answer.id)?.(answer); waiting.delete(answer.id); });
+      let id = 0;
+      return async <T>(code: string) => {
+        const answer = await new Promise<Answer>((resolve) => {
+          waiting.set(++id, resolve);
+          socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: code, awaitPromise: true, returnByValue: true } }));
+        });
+        if (answer.result?.exceptionDetails) throw new Error(JSON.stringify(answer.result.exceptionDetails).slice(0, 400));
+        return answer.result?.result?.value as T;
+      };
+    };
+    const owner = await open((url) => /:5173\/(?:#\/)?$/.test(url));
+    await until('the app to be ready', () => owner('Boolean(document.querySelector(\'[aria-label="Click to start Dictate mode"]\'))'), 60_000);
+    return { app, owner, open, asked, script, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+/** Builds the test window's program. */
+async function buildForm(folder: string): Promise<string> {
+  const source = path.join(folder, 'form.cs');
+  const exe = path.join(folder, 'AgentAppCheck.exe');
+  writeFileSync(source, FORM);
+  await run(desktopAssistantPowerShell()!, ['-NoProfile', '-NonInteractive', '-Command',
+    `Add-Type -Path '${source.replaceAll("'", "''")}' -ReferencedAssemblies System.Windows.Forms, System.Drawing -OutputAssembly '${exe.replaceAll("'", "''")}' -OutputType WindowsApplication`]);
+  return exe;
+}
+
+describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS !== '1')('agent mode in the real app', () => {
+  type User32 = {
+    setCursor(x: number, y: number): boolean; mouse(flags: number, x: number, y: number, data: number, extra: number): void;
+    key(code: number, scan: number, flags: number, extra: number): void; at(point: { x: number; y: number }): number | bigint; owner(window: number | bigint, id: number[]): number;
+  };
+  let folder = '';
+  let t: Awaited<ReturnType<typeof openApp>>;
+  let user32: User32;
+  let form: ChildProcess;
+  let panel: Page;
+  const lines: ((line: string) => void)[] = [];
+
+  const tell = async (command: string) => {
+    const answer = new Promise<string>((resolve) => { lines.push(resolve); });
+    form.stdin!.write(`${command}\n`);
+    const [front, log, text] = (await Promise.race([answer, sleep(5_000).then(() => { throw new Error('The test window did not answer'); })])).split('|');
+    return { front: front === 'True', log, text: Buffer.from(text, 'base64').toString('utf8') };
+  };
+  /** Before any input from this test. The app checks the window in front for itself. */
+  const safe = async () => { if (!(await tell('state')).front) throw new Error('The test window is not in front, so nothing was sent'); };
+  const text = () => panel<string>('document.body?.innerText ?? ""');
+  const shows = (words: string) => until(`the panel to show “${words}”`, async () => (await text()).includes(words));
+  const say = (words: string) => t.owner(`window.__say = ${JSON.stringify(words)}; 1`);
+  const startAssistant = async () => {
+    expect(await t.owner('window.yapyap.desktopAssistant.start()')).toBe(true);
+    panel = await t.open((url) => url.includes('/desktop-assistant'));
+    await shows('Listening');
+  };
+  /** A real press on a button of the panel, after making sure that the panel is what lies under the mouse. */
+  const press = async (name: string) => {
+    const spot = JSON.parse(await panel<string>(`(() => {
+      const r = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(name)}).getBoundingClientRect();
+      return JSON.stringify({ x: (screenX + r.left + r.width / 2) * devicePixelRatio, y: (screenY + r.top + r.height / 2) * devicePixelRatio });
+    })()`)) as { x: number; y: number };
+    const point = { x: Math.round(spot.x), y: Math.round(spot.y) };
+    user32.setCursor(point.x, point.y);
+    await until(`the panel under the mouse for “${name}”`, () => { const id = [0]; user32.owner(user32.at(point), id); return id[0] === t.app.pid; }, 3_000);
+    user32.mouse(2, 0, 0, 0, 0);
+    await sleep(40);
+    user32.mouse(4, 0, 0, 0, 0);
+  };
+  const pressEsc = async () => { await safe(); user32.key(0x1b, 1, 0, 0); await sleep(30); user32.key(0x1b, 1, 2, 0); };
+  const idOf = (observation: AgentObservation, name: string) => observation.elements.find((e) => e.name === name)?.id ?? 'none';
+  const plain = { risky: false, english: 'Next', effect: 'Go to the next page' };
+
+  beforeAll(async () => {
+    folder = mkdtempSync(path.join(tmpdir(), 'yapyap-app-check-'));
+    const koffi = createRequire(import.meta.url)('koffi') as typeof import('koffi', { with: { 'resolution-mode': 'import' } });
+    const lib = koffi.load('user32.dll');
+    koffi.struct('AGENT_CHECK_POINT', { x: 'long', y: 'long' });
+    lib.func('intptr_t __stdcall SetThreadDpiAwarenessContext(intptr_t context)')(-4);
+    user32 = {
+      setCursor: lib.func('bool __stdcall SetCursorPos(int x, int y)'), mouse: lib.func('void __stdcall mouse_event(uint32_t f, uint32_t x, uint32_t y, uint32_t d, uintptr_t e)'),
+      key: lib.func('void __stdcall keybd_event(uint8_t v, uint8_t s, uint32_t f, uintptr_t e)'), at: lib.func('intptr_t __stdcall WindowFromPoint(AGENT_CHECK_POINT p)'),
+      owner: lib.func('uint32_t __stdcall GetWindowThreadProcessId(intptr_t h, _Out_ uint32_t *pid)'),
+    };
+    const exe = await buildForm(folder);
+    t = await openApp(folder);
+    form = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    createInterface({ input: form.stdout! }).on('line', (line) => lines.shift()?.(line));
+    await until('the test window in front', async () => (await tell('front')).front, 10_000);
+  }, 180_000);
+  afterAll(async () => {
+    form?.stdin?.end();
+    await t?.close();
+    form?.kill();
+    await sleep(500);
+    if (folder) rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  }, 30_000);
+
+  it('turns on from the card, types, and shows on the Enter card what Enter would send', async () => {
+    const enter: Step = () => ({ action: 'keys', combo: 'enter', risky: true, english: 'Enter', effect: 'Send the message' });
+    t.script.push((o) => ({ action: 'click', element: idOf(o, 'Next'), ...plain }), (o) => ({ action: 'type', element: idOf(o, 'Message Ana'), text: 'hello مرحبا' }),
+      () => ({ action: 'keys', combo: 'esc' }), enter, enter, () => ({ action: 'done', message: 'All **sent**.' }));
+    await safe();
+    await startAssistant();
+    await say('write hello to Ana in the test window');
+    await shows('Turn on');
+    expect(await text()).toContain('fake-model');
+    expect(t.asked).toEqual([]);
+    await press('Turn on');
+    await shows('Press Enter in Message Ana in AgentAppCheck');
+    expect(await text()).toContain('hello مرحبا');
+    expect(await tell('state')).toEqual({ front: true, log: 'next;esc;', text: 'hello مرحبا' });
+    // The text is edited while the card is open, so the yes was for something else.
+    await tell(`text ${Buffer.from('hello everyone').toString('base64')}`);
+    await press('Do it');
+    await until('a second card', async () => /Press Enter[\s\S]*hello everyone/.test(await text()));
+    expect((await tell('state')).log).toBe('next;esc;');
+    await press('Do it');
+    await shows('All **sent**.');
+    expect((await tell('state')).log).toBe('next;esc;enter;');
+    expect(t.asked.at(-1)!.steps.map((s) => s.outcome.split(':')[0])).toEqual(['ok', 'ok', 'ok', 'the screen changed, look again', 'ok']);
+    expect(JSON.stringify(t.asked)).not.toMatch(/stamp|bounds|hwnd|valueMark/i);
+  }, 120_000);
+
+  it('stops a task with Esc and keeps the session open', async () => {
+    await tell('reset');
+    const before = t.asked.length;
+    t.script.push('never');
+    await say('do something else in the test window');
+    await until('the next task', () => t.asked.length > before);
+    await pressEsc();
+    await shows('Stopped. Nothing else was done.');
+    await shows('Listening');
+    expect(await tell('state')).toEqual({ front: true, log: '', text: '' });
+  }, 60_000);
+
+  it('gives the microphone to a dictation while a task asks something, and Esc then cancels that dictation', async () => {
+    t.script.push(() => ({ action: 'ask_user', question: 'Which colour?' }));
+    await say('ask me something in the test window');
+    await shows('Which colour?');
+    await shows('Listening');
+    // The same start as from a shortcut, without taking the focus.
+    await t.owner('window.__dictation = ""; document.querySelector(\'[aria-label="Click to start Dictate mode"]\').click(); 1');
+    await until('the dictation to record', () => t.owner('window.__dictation === "recording"'));
+    expect(await text()).toContain('Stopped. Nothing else was done.');
+    await sleep(1_500);
+    expect(await t.owner('window.__dictation')).toBe('recording');
+    await pressEsc();
+    await until('the dictation to be cancelled', () => t.owner('window.__dictation === "over"'));
+    expect(await tell('state')).toMatchObject({ front: true, log: '' });
+  }, 60_000);
+});
