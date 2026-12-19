@@ -91,7 +91,24 @@ it.each([['[[YAP_TASK]]', true], ['[[YAP_TASK_OFFER]]', false]])('ignores %s aft
   await ask(marker, 'a', true);
   expect([...of('propose-task'), ...of('task-offer')]).toEqual([]);
   expect(JSON.stringify(reports)).not.toContain('YAP_TASK');
-  expect(of('answered')).toHaveLength(1);
+  expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: 'I couldn’t start working on the screen for this request. Try asking again.' }]);
+});
+
+it('keeps a real answer from the web that only ends with a marker', async () => {
+  render(<Owner agent />);
+  await ask('Version 5 is the latest. [[YAP_TASK]]', 'a', true);
+  expect(of('answered')[0].text).toContain('Version 5 is the latest.');
+});
+
+it('says when the user really began to speak, only while tasks are possible', async () => {
+  const view = render(<Owner agent />);
+  await ask('Hello.');
+  expect(reports.filter(r => r.phase === 'speech')).toEqual([{ phase: 'speech', id: 'a' }]);
+  view.unmount();
+  reports = [];
+  render(<Owner />);
+  await ask('Hello.');
+  expect(reports.filter(r => r.phase === 'speech')).toEqual([]);
 });
 
 it('answers a step from the frozen copies, whatever changes in the settings', async () => {

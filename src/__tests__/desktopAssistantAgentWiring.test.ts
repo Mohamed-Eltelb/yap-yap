@@ -7,7 +7,8 @@ import type { AgentDriver } from '../../electron/desktopAssistantAgent';
 import type { AssistantOwnerEvent, AssistantPanelState } from '../../electron/desktopAssistantProtocol';
 
 type Ipc = (event: unknown, ...args: unknown[]) => unknown;
-const mocks = vi.hoisted(() => ({ calls: new Map<string, Ipc>(), events: new Map<string, Ipc>() }));
+const mocks = vi.hoisted(() => ({ calls: new Map<string, Ipc>(), events: new Map<string, Ipc>(),
+  inspect: vi.fn(), activate: vi.fn(), prepareOpen: vi.fn(), eligibleLabels: vi.fn(), launched: [] as string[] }));
 const area = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
 class TestWindow extends EventEmitter {
@@ -50,6 +51,13 @@ vi.mock('electron', () => ({
   powerMonitor: { on: vi.fn() }, globalShortcut: {}, shell: {}, clipboard: {}, desktopCapturer: {}, nativeImage: {},
 }));
 vi.mock('../../electron/win32', () => ({ foregroundWindow: () => '999', cursorPosition: () => ({ x: 0, y: 0 }), releaseMouseButton: vi.fn(), windowFrame: vi.fn() }));
+vi.mock('../../electron/desktopAssistantControlClick', () => ({ createDesktopAssistantControlClick: () => ({ inspect: mocks.inspect, activate: mocks.activate }) }));
+vi.mock('../../electron/desktopAssistantAppCatalog', async original => ({
+  ...await original<typeof import('../../electron/desktopAssistantAppCatalog')>(), createDesktopAssistantAppCatalog: () => ({ prepareOpen: mocks.prepareOpen, eligibleLabels: mocks.eligibleLabels }),
+}));
+vi.mock('../../electron/desktopAssistantWindowsInventory', async original => ({
+  ...await original<typeof import('../../electron/desktopAssistantWindowsInventory')>(), readRegisteredDesktopAssistantApps: async () => [],
+}));
 vi.mock('../../electron/windowFocus', () => ({ nativeWindowId: () => '101' }));
 vi.mock('../../electron/desktopAssistantGlass', () => ({ clearDesktopAssistantGlass: vi.fn(), setDesktopAssistantGlass: vi.fn() }));
 
@@ -60,7 +68,7 @@ const flush = () => vi.advanceTimersByTimeAsync(0);
 let dispose: (() => void) | undefined;
 
 function setup(setting: 'on' | 'off' | 'unknown' = 'on') {
-  const owner = new TestWindow('owner');
+  let owner = new TestWindow('owner');
   const driver = {
     observe: vi.fn<AgentDriver['observe']>(async () => ({
       window: { hwnd: '999', title: 'General', process: 'Discord.exe' }, windows: [],
@@ -73,7 +81,8 @@ function setup(setting: 'on' | 'off' | 'unknown' = 'on') {
   dispose = controller.close;
   controller.install();
   mocks.events.get('desktop-assistant:owner-ready')!(frame(owner));
-  const tell = (msg: object) => mocks.events.get('desktop-assistant:owner-update')!(frame(owner), msg);
+  const tell = (msg: object, from = owner) => mocks.events.get('desktop-assistant:owner-update')!(frame(from), msg);
+  const replaceOwner = () => { owner = new TestWindow('new owner'); return owner; };
   if (setting !== 'unknown') tell({ phase: 'agent-setting', on: setting === 'on', ...(setting === 'on' ? { destinations: TO } : {}) });
   expect(mocks.calls.get('desktop-assistant:start')!(frame(owner))).toBe(true);
   const panel = windows[0];
@@ -109,7 +118,7 @@ function setup(setting: 'on' | 'off' | 'unknown' = 'on') {
     await flush();
     return id;
   };
-  return { owner, driver, controller, panel, tell, state, panelStates, of, events, turnId, say, press, decide, showGlow, begin };
+  return { owner, replaceOwner, driver, controller, panel, tell, state, panelStates, of, events, turnId, say, press, decide, showGlow, begin };
 }
 
 describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () => {
@@ -118,6 +127,15 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     mocks.calls.clear();
     mocks.events.clear();
     windows.length = 0;
+    const installed = ['Discord', 'Notepad', 'Command and Conquer'];
+    mocks.inspect.mockReset().mockImplementation(async (hwnd: string, label: string) => (['Next', 'Find and replace'].includes(label) ? { hwnd, label, name: label, window: 'Test', ...bounds } : undefined));
+    mocks.activate.mockReset();
+    mocks.launched.length = 0;
+    mocks.eligibleLabels.mockReset().mockResolvedValue({ labels: installed, complete: true });
+    mocks.prepareOpen.mockReset().mockImplementation(async (name: string) => {
+      const label = installed.find(app => app.toLowerCase() === name.toLowerCase());
+      return label ? { status: 'ready', label, launch: async () => { mocks.launched.push(label); return { status: 'opened', label }; } } : { status: 'not-found' };
+    });
   });
   afterEach(() => { dispose?.(); dispose = undefined; vi.useRealTimers(); });
 
@@ -142,6 +160,99 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       t.controller.close();
       windows.length = 0;
     }
+  });
+
+  const spoken = async (setting: 'on' | 'off' | 'unknown', text: string) => {
+    const t = setup(setting);
+    const id = t.say(text);
+    await flush();
+    if (windows.length > 1) await t.showGlow();
+    return { t, id };
+  };
+
+  describe.each(['on', 'off'] as const)('with the setting %s', setting => {
+    it.each(['click Search and type hello', 'click Search and scroll down', 'click Play and search for jazz', 'click Search, type hello', 'click 5 and type 3',
+      'open Discord and leave the call', 'open Notepad, type hello', 'open Discord. Leave the call.', 'open Discord & leave the call', 'click Nope'])('gives “%s” to the owner, and clicks and opens nothing', async text => {
+      const { t, id } = await spoken(setting, text);
+      expect(t.of('ask')).toEqual([{ kind: 'ask', id, appNotFound: undefined }]);
+      // The owner still needs the words it heard.
+      expect(t.of('discard-speech')).toEqual([]);
+      expect(t.state()).toMatchObject({ phase: 'thinking' });
+      expect(mocks.launched).toEqual([]);
+      expect(mocks.activate).not.toHaveBeenCalled();
+    });
+
+    it('also gives it to the owner when the installed apps could not be read', async () => {
+      mocks.prepareOpen.mockRejectedValue(new Error('no access'));
+      const { t } = await spoken(setting, 'open Discord and leave the call');
+      expect(t.of('ask')).toHaveLength(1);
+    });
+
+    it('asks the owner once, and takes one outcome from it', async () => {
+      const { t, id } = await spoken(setting, 'open Discord and leave the call');
+      t.tell({ phase: 'propose-app', id, name: 'Discord' });
+      await flush();
+      expect(t.state()).toMatchObject({ phase: 'preview', command: 'Discord' });
+      // The same turn cannot start a task as well.
+      t.tell({ phase: setting === 'on' ? 'propose-task' : 'task-offer', id, task: 'task-1', destinations: TO });
+      await flush();
+      expect(t.state()).toMatchObject({ phase: 'preview', command: 'Discord' });
+      expect(t.driver.observe).not.toHaveBeenCalled();
+      expect(t.of('ask')).toHaveLength(1);
+    });
+
+    it('does not ask the owner again about an app it named that is not there', async () => {
+      const { t, id } = await spoken(setting, 'open Discord and leave the call');
+      t.tell({ phase: 'propose-app', id, name: 'Discord and leave the call' });
+      await flush();
+      expect(t.of('ask')).toHaveLength(1);
+      expect(mocks.launched).toEqual([]);
+    });
+
+    it('can start the task or the offer from such a request', async () => {
+      const { t, id } = await spoken(setting, 'open Discord and leave the call');
+      t.tell({ phase: setting === 'on' ? 'propose-task' : 'task-offer', id, task: 'task-1', destinations: TO });
+      await flush();
+      if (setting === 'on') expect(t.of('agent-step')[0].request).toBe('open Discord and leave the call');
+      else expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'offer' } });
+      expect(mocks.launched).toEqual([]);
+    });
+  });
+
+  describe.each(['on', 'off', 'unknown'] as const)('with the setting %s', setting => {
+    it.each([['open Discord', 'Discord'], ['open Command and Conquer', 'Command and Conquer']])('“%s” still opens that app right away', async (text, app) => {
+      const { t } = await spoken(setting, text);
+      expect(mocks.launched).toEqual([app]);
+      expect(t.of('ask')).toEqual([]);
+      expect(t.state()).toMatchObject({ phase: 'starting', message: `Asked Windows to open ${app}.` });
+    });
+
+    it.each(['Next', 'Find and replace'])('“click %s” still shows its card', async label => {
+      const { t, id } = await spoken(setting, `click ${label}`);
+      expect(t.state()).toMatchObject({ phase: 'preview', title: `Click ${label}`, click: true });
+      expect(t.of('ask')).toEqual([]);
+      expect(t.of('discard-speech')).toEqual([{ kind: 'discard-speech', id }]);
+    });
+  });
+
+  it('changes nothing when the setting was never received', async () => {
+    const close = async (text: string) => {
+      const { t } = await spoken('unknown', text);
+      const seen = { asks: t.of('ask').length, message: (t.state() as { message?: string }).message, opened: [...mocks.launched] };
+      t.controller.close();
+      windows.length = mocks.launched.length = 0;
+      return seen;
+    };
+    for (const text of ['click Search and type hello', 'click Search and scroll down', 'click Play and search for jazz', 'click Nope']) {
+      expect(await close(text)).toEqual({ asks: 0, message: 'I couldn’t find one visible button or link with that name. Try the label shown on screen.', opened: [] });
+    }
+    expect((await close('click Search, type hello')).message).toContain('I click one named button or link at a time');
+    const { t } = await spoken('unknown', 'open Discord and leave the call');
+    expect(t.state()).toMatchObject({ phase: 'preview', title: 'Open this installed app', command: 'Discord' });
+    expect(t.of('ask')).toEqual([]);
+    t.controller.close();
+    windows.length = 0;
+    expect(await close('open Notepad, type hello')).toMatchObject({ asks: 1, opened: [] });
   });
 
   it('starts nothing without the setting, after it went off, or for a page that is gone', async () => {
@@ -326,6 +437,43 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     expect(t.of('remember')[0].question).toBe('mute me in the call and leave it');
   });
 
+  it('shows the task working, with Stop, while an answer is transcribed and after it', async () => {
+    const t = setup();
+    await t.begin();
+    await t.decide({ action: 'ask_user', question: 'Which?' });
+    t.driver.observe.mockReturnValue(new Promise(() => {}));
+    const id = t.turnId();
+    t.tell({ phase: 'listening', id });
+    t.tell({ phase: 'thinking', id });
+    expect(t.state()).toMatchObject({ phase: 'thinking', activity: 'acting', destinations: TO });
+    t.tell({ phase: 'transcribed', id, text: 'general' });
+    await flush();
+    expect(t.state()).toMatchObject({ phase: 'thinking', activity: 'acting', targetLabel: 'Looking at the window', destinations: TO });
+    t.press('stop-task');
+    expect(t.state()).toMatchObject({ phase: 'starting', message: 'Stopped. Nothing else was done.' });
+  });
+
+  it('lets an answer that began in time finish, for at most 20 seconds', async () => {
+    for (const late of [false, true]) {
+      const t = setup();
+      await t.begin();
+      await t.decide({ action: 'ask_user', question: 'Which?' });
+      const id = t.turnId();
+      t.tell({ phase: 'listening', id });
+      await vi.advanceTimersByTimeAsync(59_000);
+      t.tell({ phase: 'speech', id });
+      await vi.advanceTimersByTimeAsync(20_000);
+      t.tell({ phase: 'thinking', id });
+      if (late) await vi.advanceTimersByTimeAsync(1_000);
+      t.tell({ phase: 'transcribed', id, text: 'general' });
+      await flush();
+      if (late) expect((t.state() as { message: string }).message).toContain("I didn't get an answer");
+      else expect(t.of('agent-step').at(-1)!.steps.at(-1)).toMatchObject({ outcome: 'user: general' });
+      t.controller.close();
+      windows.length = 0;
+    }
+  });
+
   it('cancels a question after 60 seconds of silence', async () => {
     const t = setup();
     await t.begin();
@@ -351,11 +499,63 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     t.say('what is the weather');
     await vi.advanceTimersByTimeAsync(45_000);
     expect(t.state()).toMatchObject({ phase: 'starting', message: 'That request took too long. Try again.' });
-    const id = t.say('tell me about memory');
+    const id = t.say('tell me about this computer');
     t.tell({ phase: 'propose-action', id, action: 'memory' });
-    if (t.state().phase === 'preview') {
-      await vi.advanceTimersByTimeAsync(18_000);
-      expect(t.state()).toMatchObject({ message: 'Command review expired. Ask again to run it.' });
-    }
+    expect(t.state()).toMatchObject({ phase: 'preview' });
+    await vi.advanceTimersByTimeAsync(17_900);
+    expect(t.state()).toMatchObject({ phase: 'preview' });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.state()).toMatchObject({ phase: 'starting', message: 'Command review expired. Ask again to run it.' });
+  });
+
+  it.each<[string, (t: ReturnType<typeof setup>) => void]>([
+    ['Esc', t => t.controller.stopTask()],
+    ['Stop', t => t.press('stop-task')],
+    ['the setting going off', t => t.tell({ phase: 'agent-setting', on: false })],
+    ['the owner page reloading', t => { t.owner.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }); }],
+  ])('%s while “Turn on” is being saved starts nothing, even if the confirmation still comes', async (_name, act) => {
+    const t = setup('off');
+    const id = t.say('mute me in the call and leave it');
+    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
+    t.press('approve', (t.state() as { token: string }).token);
+    const [{ nonce }] = t.of('enable-agent');
+    act(t);
+    expect(t.of('agent-end').length + Number(!t.controller.isActive())).toBeGreaterThan(0);
+    t.tell({ phase: 'agent-setting', on: true, destinations: TO, confirms: nonce });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(t.driver.observe).not.toHaveBeenCalled();
+    expect(t.of('agent-step')).toEqual([]);
+  });
+
+  it.each(['the replaced owner page', 'a new owner page that is not ready yet'])('does not let %s allow tasks', async who => {
+    const t = setup('off');
+    const id = t.say('mute me in the call and leave it');
+    const next = t.replaceOwner();
+    const from = who === 'the replaced owner page' ? t.owner : next;
+    t.tell({ phase: 'agent-setting', on: true, destinations: TO }, from);
+    for (const page of [t.owner, next]) t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO }, page);
+    await flush();
+    expect(t.driver.observe).not.toHaveBeenCalled();
+  });
+
+  it('forgets the setting when a new owner page is ready', async () => {
+    const t = setup('off');
+    const next = t.replaceOwner();
+    t.tell({ phase: 'agent-setting', on: true, destinations: TO }, t.owner);
+    t.tell({ phase: 'agent-setting', on: true, destinations: TO }, next);
+    mocks.events.get('desktop-assistant:owner-ready')!(frame(t.owner));
+    mocks.events.get('desktop-assistant:owner-ready')!(frame(next));
+    t.tell({ phase: 'agent-setting', on: true, destinations: TO }, t.owner);
+    t.controller.close();
+    windows.length = 0;
+    expect(mocks.calls.get('desktop-assistant:start')!(frame(next))).toBe(true);
+    mocks.calls.get('desktop-assistant:panel-ready')!(frame(windows[0]));
+    expect(t.driver.warmUp).not.toHaveBeenCalled();
+    const start = next.webContents.send.mock.calls.map(([, e]) => e as AssistantOwnerEvent).filter(e => e.kind === 'start').at(-1) as { id: string };
+    for (const phase of ['listening', 'thinking']) t.tell({ phase, id: start.id }, next);
+    t.tell({ phase: 'transcribed', id: start.id, text: 'mute me in the call and leave it' }, next);
+    t.tell({ phase: 'propose-task', id: start.id, task: 'task-1', destinations: TO }, next);
+    await flush();
+    expect(t.driver.observe).not.toHaveBeenCalled();
   });
 });

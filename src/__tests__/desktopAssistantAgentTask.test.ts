@@ -374,6 +374,21 @@ describe('questions', () => {
     return t;
   };
 
+  it('cancels at once when what sounded like speech after the minute was nothing', async () => {
+    const t = setup();
+    await t.begin();
+    await t.decide({ action: 'ask_user', question: 'Which channel?' });
+    t.agent.speech();
+    // Nothing was said after all, with time left: the question is asked again.
+    expect(t.agent.heardNothing()).toBe(true);
+    t.agent.speech();
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(t.agent.asking()).toBe(true);
+    expect(t.agent.heardNothing()).toBe(false);
+    await t.flush();
+    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith("I didn't get an answer, so I cancelled. Nothing else was done.");
+  });
+
   it('goes on with the user’s answer', async () => {
     const t = await asked();
     t.agent.answer('general');

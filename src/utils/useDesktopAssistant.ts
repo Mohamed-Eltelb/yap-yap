@@ -140,6 +140,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         if (current.voicedFrames < ASSISTANT_MIN_VOICED_FRAMES && now - lastVoice > 250) current.voicedFrames = 0;
         lastVoice = now;
         if (++current.voicedFrames === ASSISTANT_MIN_VOICED_FRAMES) {
+          if (latest.current.agent !== undefined) bridge?.ownerUpdate({ id, phase: 'speech' });
           current.idle = setTimeout(finishAfterPause, ASSISTANT_END_OF_SPEECH_MS);
           current.max = setTimeout(() => void finish(current, picked), ASSISTANT_MAX_RECORDING_MS);
         }
@@ -275,6 +276,11 @@ export function useDesktopAssistant(options: AssistantOptions) {
             bridge?.ownerUpdate({ id: current.id, phase: 'propose-app', name });
             return;
           }
+        }
+        // A task marker that came after a web search, or that the setting no longer allows.
+        if (latest.current.agent !== undefined && output.trimStart().startsWith('[[YAP_TASK')) {
+          show('I couldn’t start working on the screen for this request. Try asking again.');
+          return;
         }
         if (!offer && output && isDesktopAssistantActionOutput(output)) {
           showFallback('Couldn’t identify a supported command. Try “check memory” or “open sound settings”.');

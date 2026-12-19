@@ -7,6 +7,8 @@ import type { AgentCard, AgentDestinations, AssistantOwnerEvent, AssistantOwnerU
 
 export const AGENT_CARD_MS = 45_000;
 export const AGENT_QUESTION_MS = 60_000;
+/** For an answer that began within the minute: the rest of the speech and its transcript. */
+export const AGENT_ANSWER_GRACE_MS = 20_000;
 export const AGENT_CONFIRM_MS = 5_000;
 /** The glow is for the user. A step does not wait longer than this for it. */
 const GLOW_WAIT_MS = 1_000;
@@ -58,7 +60,7 @@ type Task = {
   timer?: ReturnType<typeof setTimeout>;
   abort: AbortController;
   step?: { id: string; done(text?: string): void };
-  answer?: (text?: string) => void;
+  question?: { done(text?: string): void; speaking: boolean; late: boolean };
 };
 
 function destinationsFrom(value: unknown): AgentDestinations | undefined {
@@ -189,13 +191,21 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       },
       ask: (question, signal) => new Promise(resolve => {
         const done = (text?: string) => {
-          if (task.answer !== done) return;
-          task.answer = undefined;
+          if (task.question !== open) return;
+          task.question = undefined;
           clearTimeout(timer);
+          // The panel still shows the question, and the next look at the window takes a moment.
+          if (text !== undefined) show('Looking at the window');
           resolve(text);
         };
-        const timer = setTimeout(() => done(), AGENT_QUESTION_MS);
-        task.answer = done;
+        const open = { done, speaking: false, late: false };
+        // The minute is for silence, so an answer that has begun may still finish.
+        let timer = setTimeout(() => {
+          if (!open.speaking) { done(); return; }
+          open.late = true;
+          timer = setTimeout(() => done(), AGENT_ANSWER_GRACE_MS);
+        }, AGENT_QUESTION_MS);
+        task.question = open;
         signal.addEventListener('abort', () => done(), { once: true });
         host.listen(question);
       }),
@@ -263,7 +273,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   return {
     /** A task is offered, being turned on, working or waiting for the user. */
     active: () => current !== undefined,
-    asking: () => current?.answer !== undefined,
+    asking: () => current?.question !== undefined,
     /** Whether the owner has said anything about the setting. Until it does, agent mode does not exist. */
     known: () => setting !== undefined,
     stop,
@@ -286,7 +296,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       const task = current;
       if (!task) return;
       // While an offer is open the setting is off already, so only a change to off ends it.
-      if (!setting.on) { if (wasOn || task.stage === 'running') stop('setting-off'); return; }
+      if (!setting.on) { if (wasOn || task.stage !== 'offer') stop('setting-off'); return; }
       if (task.stage !== 'confirming' || msg.confirms === undefined) return;
       if (msg.confirms === task.nonce && same(destinations, task.destinations) 
         && host.turn()?.session === task.session && host.turn()?.id === task.id) void run(task);
@@ -314,6 +324,18 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       if (!current || msg.task !== current.task || !current.step || msg.step !== current.step.id) return;
       current.step.done(typeof msg.text === 'string' ? msg.text : undefined);
     },
-    answer(text: string) { current?.answer?.(text); },
+    /** The user began to answer the question. */
+    speech() { if (current?.question) current.question.speaking = true; },
+    /** The answer is being transcribed. */
+    transcribing() { if (current?.question) host.showStep('Working out what you said', current.destinations); },
+    /** There were no usable words. False when there is no time left to ask again, which ends the task. */
+    heardNothing(): boolean {
+      const question = current?.question;
+      if (!question) return false;
+      question.speaking = false;
+      if (question.late) question.done();
+      return !question.late;
+    },
+    answer(text: string) { current?.question?.done(text); },
   };
 }

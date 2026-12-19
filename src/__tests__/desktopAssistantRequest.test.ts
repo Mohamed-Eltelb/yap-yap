@@ -30,6 +30,7 @@ it('routes one named control to an approved click and refuses risky or chained c
   expect(desktopAssistantRequest('Press Delete account.')).toEqual({ kind: 'click-unavailable', task: true });
   expect(desktopAssistantRequest('Click Save then click Buy.')).toEqual({ kind: 'click-unavailable', task: true });
   expect(desktopAssistantRequest('Click Search, then type “hello world”')).toEqual({ kind: 'click-unavailable', task: true });
+  expect(desktopAssistantRequest('Click Search, type hello.')).toEqual({ kind: 'click-unavailable', task: true });
   expect(desktopAssistantRequest('Click it.')).toEqual({ kind: 'click-unavailable' });
   expect(desktopAssistantRequest('Click at 280, 100 then click Send.')).toEqual({ kind: 'click-unavailable' });
   expect(desktopAssistantRequest('What happens if I click Settings?').kind).toBe('ask');

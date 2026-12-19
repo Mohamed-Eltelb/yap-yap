@@ -65,6 +65,8 @@ export type AssistantOwnerEvent =
 export type AssistantMicLevel = { id: string; level: number };
 export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
+  /** The user really began to speak, not only a click or a cough. Sent only where tasks are possible. */
+  | { phase: 'speech'; id: string }
   | ({ phase: 'level' } & AssistantMicLevel)
   | { phase: 'answered' | 'answer-preview' | 'region-answered'; id: string; text: string }
   | { phase: 'image-target'; id: string; destination?: string; reason?: string }

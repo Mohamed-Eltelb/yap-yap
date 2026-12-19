@@ -8,6 +8,12 @@ const risky = /\b(?:password|security|reset|format|erase|delete|remove|send|subm
 /** Controls Yap Yap never clicks for the user, whatever the request: they act on data, money or access. */
 export const isRiskyDesktopAssistantControl = (label: string) => risky.test(label);
 
+/**
+ * Whether the words after "click" or "open" may hold a second thing to do. A name can hold an "and" too ("Find and
+ * replace"), so the caller first looks for something with exactly that name.
+ */
+export const mayHoldSecondAction = (words: string) => /(?:^|\s)(?:and|then|&)\s|,|[.;:!?]\s+\S/i.test(words);
+
 const compound = /\b(?:then|and (?:click|press|activate|open|close))\b/i;
 
 /** Prefer known local destinations before treating the words as a possible Start menu label. */
@@ -30,7 +36,9 @@ export function desktopAssistantRequest(transcript: string) {
     const vague = /^(?:at |it$|this$|that$)/i.test(target);
     // `task` marks what only agent mode can do: several steps, or a control that needs the user's yes first.
     if (!vague && (compound.test(target) || isRiskyDesktopAssistantControl(target))) return { kind: 'click-unavailable', task: true } as const;
-    if (!label || vague || !/^\p{L}[\p{L}\p{N} ._'’()+&-]*$/u.test(label)) return { kind: 'click-unavailable' } as const;
+    if (!label || vague || !/^\p{L}[\p{L}\p{N} ._'’()+&-]*$/u.test(label)) {
+      return !vague && mayHoldSecondAction(target) ? { kind: 'click-unavailable', task: true } as const : { kind: 'click-unavailable' } as const;
+    }
     return { kind: 'click', label } as const;
   }
   const opening = normalizeDesktopAssistantOpenSpeech(intent);

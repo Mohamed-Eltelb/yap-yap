@@ -12,7 +12,7 @@ import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './
 import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
 import { desktopAssistantHighlightLabel, desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName, type DesktopAssistantAppResult } from './desktopAssistantAppCatalog';
-import { desktopAssistantRequest } from './desktopAssistantRequest';
+import { desktopAssistantRequest, mayHoldSecondAction } from './desktopAssistantRequest';
 import { clearDesktopAssistantGlass, setDesktopAssistantGlass } from './desktopAssistantGlass';
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
@@ -523,9 +523,13 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  async function previewControlClick(id: string, label: string) {
+  /** With tasks possible, what isn't the exact name of a control goes to the owner, which still holds the speech. */
+  async function previewControlClick(id: string, label: string, tasks: boolean) {
+    const several = tasks && mayHoldSecondAction(label);
     const hwnd = foregroundWindow();
     if (!hwnd || hwnd === '0' || (overlay && hwnd === nativeWindowId(overlay.getNativeWindowHandle()))) {
+      if (several) { askOwner(id); return; }
+      if (tasks) sendToOwner({ kind: 'discard-speech', id });
       nextTurn('Click the window with that control, then ask me again.');
       return;
     }
@@ -538,6 +542,8 @@ export function createDesktopAssistant(deps: {
     try {
       const target = await controlClick.inspect(hwnd, label, current, abort.signal);
       if (!currentThinkingTurn(id)) return;
+      if (!target && tasks && current()) { askOwner(id); return; }
+      if (tasks) sendToOwner({ kind: 'discard-speech', id });
       const geometry = target && highlightBounds(target);
       if (!target || !geometry) {
         nextTurn('I couldn’t find one visible button or link with that name. Try the label shown on screen.');
@@ -954,7 +960,7 @@ export function createDesktopAssistant(deps: {
     return (await found.resolved.launch()).status === 'opened';
   }
 
-  async function openInstalledApp(id: string, name: string, review = false) {
+  async function openInstalledApp(id: string, name: string, review = false, several = false) {
     if (!currentThinkingTurn(id) || (review ? working !== 'answering' : Boolean(working))) return;
     working = 'opening';
     update({ phase: 'thinking', id, activity: 'opening', message: lastResult });
@@ -964,6 +970,8 @@ export function createDesktopAssistant(deps: {
       let found = await lookUpApp(name, current, canLaunch);
       if (!found) return;
       let approximate = false;
+      // Only an app with exactly that name is opened: a similar one would open and drop the rest of the request.
+      if (several && !('resolved' in found) && !('message' in found)) { askOwner(id); return; }
       if ('missing' in found) {
         // Not an exact Start menu name: match it against the installed names ("comet browser" → Comet).
         const [classic, registered] = await Promise.all([
@@ -999,7 +1007,8 @@ export function createDesktopAssistant(deps: {
         nextTurn('Couldn’t check installed apps. Try again.');
       }
     } catch {
-      if (current()) nextTurn('Could not check installed apps. Try again.');
+      if (current() && several) askOwner(id);
+      else if (current()) nextTurn('Could not check installed apps. Try again.');
     }
   }
 
@@ -1010,6 +1019,7 @@ export function createDesktopAssistant(deps: {
     if (msg.phase === 'agent-reply') { agentTask.reply(msg); return; }
     if (!state || !started) return;
     if (msg.id !== state.id) return;
+    if (msg.phase === 'speech') { if (state.phase === 'listening') agentTask.speech(); return; }
     const id = state.id;
     if (regionAnswerId === id && msg.phase !== 'region-answered') return;
     if (msg.phase === 'image-target') {
@@ -1038,7 +1048,10 @@ export function createDesktopAssistant(deps: {
         agentTask.answer(msg.text.trim());
         return;
       }
-      if (msg.phase === 'empty-turn' || msg.phase === 'too-long') { listenForTask(lastResult ?? '', msg.phase === 'empty-turn'); return; }
+      if (msg.phase === 'empty-turn' || msg.phase === 'too-long') {
+        if (agentTask.heardNothing()) listenForTask(lastResult ?? '', msg.phase === 'empty-turn');
+        return;
+      }
     }
     if (msg.phase === 'level') {
       if (state.phase === 'listening' && overlay?.isVisible() && Number.isFinite(msg.level) && msg.level >= 0 && msg.level <= 1) {
@@ -1047,7 +1060,8 @@ export function createDesktopAssistant(deps: {
     } else if (msg.phase === 'listening' && state.phase === 'starting') {
       update({ phase: 'listening', id, message: state.message, offer: state.offer });
     } else if (msg.phase === 'thinking' && state.phase === 'listening') {
-      update({ phase: 'thinking', id, message: lastResult });
+      if (agentTask.asking()) agentTask.transcribing();
+      else update({ phase: 'thinking', id, message: lastResult });
     } else if (msg.phase === 'error' && !working && (state.phase === 'starting' || state.phase === 'listening' || state.phase === 'thinking')
       && Object.hasOwn(errors, msg.code)) {
       stopCapture();
@@ -1081,8 +1095,9 @@ export function createDesktopAssistant(deps: {
       // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
       const request = desktopAssistantRequest(msg.text);
       // What one click cannot do may be a task. The owner answers with a task, or with the offer to turn tasks on.
-      const asTask = request.kind === 'click-unavailable' && 'task' in request && agentTask.known();
-      if (!asTask && request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
+      const tasks = agentTask.known();
+      const asTask = request.kind === 'click-unavailable' && 'task' in request && tasks;
+      if (!asTask && !(request.kind === 'click' && tasks) && request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
         sendToOwner({ kind: 'discard-speech', id });
       }
       switch (request.kind) {
@@ -1093,10 +1108,10 @@ export function createDesktopAssistant(deps: {
         case 'diagnostic': showActionPreview(id, { diagnostic: request.diagnostic }); break;
         case 'app-query': void findInstalledApps(id, request.query); break;
         case 'open-target': void openCommand(id, request.command); break;
-        case 'open-app': void openInstalledApp(id, request.name); break;
+        case 'open-app': void openInstalledApp(id, request.name, false, tasks && mayHoldSecondAction(request.name)); break;
         case 'mark-screen': startDrawing(); break;
         case 'highlight': void highlight(id, request.label); break;
-        case 'click': void previewControlClick(id, request.label); break;
+        case 'click': void previewControlClick(id, request.label, tasks); break;
         case 'click-own-settings': void previewOwnedClick(id); break;
         case 'click-unavailable': if (asTask) askOwner(id); else nextTurn('I click one named button or link at a time, and never ones that delete, send, pay, install or sign in. Click it yourself, or name another control.'); break;
         case 'ask': askOwner(id); break;

@@ -119,18 +119,24 @@ declare global {
 }
 
 async function requestThroughDesktop(
-  request: (requestId?: string) => Promise<HttpResponsePayload>,
+  request: (requestId?: string) => Promise<HttpResponsePayload | null>,
   signal?: AbortSignal,
 ): Promise<HttpResponsePayload> {
   signal?.throwIfAborted();
   const cancel = window.yapyap?.cancelApiRequest;
-  if (!signal || !cancel) return request();
+  // The main process answers a cancelled request with null.
+  const reply = (response: HttpResponsePayload | null) => {
+    if (response) return response;
+    signal?.throwIfAborted();
+    throw new DOMException('The request was cancelled', 'AbortError');
+  };
+  if (!signal || !cancel) return reply(await request());
 
   const requestId = crypto.randomUUID();
   const abort = () => cancel(requestId);
   signal.addEventListener('abort', abort, { once: true });
   try {
-    return await request(requestId);
+    return reply(await request(requestId));
   } finally {
     signal.removeEventListener('abort', abort);
   }

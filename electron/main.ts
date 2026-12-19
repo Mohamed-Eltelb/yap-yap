@@ -19,6 +19,8 @@ import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierS
 import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator, transformAccelerator, usableTransformShortcuts, type TransformShortcut } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
 import { startHangWatchdog, waitForReplacedProcess } from './hangWatchdog';
+import { createEscapeCancel } from './escapeCancel';
+import { cancelProviderRequest, runProviderRequest } from './providerRequest';
 import { createDesktopAssistant } from './desktopAssistant';
 import {
   launchedHiddenAtLogin,
@@ -128,33 +130,6 @@ function fromMainFrame(event: Electron.IpcMainInvokeEvent): boolean {
   return event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
 }
 
-const providerRequests = new WeakMap<Electron.WebContents, Map<string, AbortController>>();
-
-async function runProviderRequest<T>(
-  sender: Electron.WebContents,
-  requestId: string | undefined,
-  request: (signal?: AbortSignal) => Promise<T>,
-  timeout?: AbortSignal,
-): Promise<T> {
-  if (typeof requestId !== 'string' || !requestId) return request(timeout);
-
-  let requests = providerRequests.get(sender);
-  if (!requests) {
-    requests = new Map();
-    providerRequests.set(sender, requests);
-  }
-  const controller = new AbortController();
-  requests.set(requestId, controller);
-  const abort = () => controller.abort();
-  sender.once('destroyed', abort);
-  try {
-    return await request(timeout ? AbortSignal.any([controller.signal, timeout]) : controller.signal);
-  } finally {
-    sender.removeListener('destroyed', abort);
-    if (requests.get(requestId) === controller) requests.delete(requestId);
-  }
-}
-
 type Appearance = 'light' | 'dark' | 'system';
 const DARK_BG = '#242121';
 const LIGHT_BG = '#ffffff';
@@ -201,31 +176,16 @@ const desktopAssistant = createDesktopAssistant({
   canStart: () => !isQuitting && !shortcutEditorOpen && !['armed', 'recording', 'processing', 'transform-picker'].includes(hudPayload.state?.status ?? ''),
   isDev,
   onActiveChange: () => syncEscapeCancel(),
-  pauseEscape: paused => { escapePaused = paused; syncEscapeCancel(); },
+  pauseEscape: paused => escapeCancel.pause(paused),
 });
-let escapeRegistered = false;
-/** A task is pressing Esc in another app, so Yap Yap must not catch it. */
-let escapePaused = false;
-
-/** Esc cancels a recording or its processing from anywhere, and is left alone the rest of the time. */
-function syncEscapeCancel() {
-  const state = hudPayload.state;
-  // Esc also cancels a dictation still processing.
-  const recording = state?.status === 'recording' || state?.status === 'processing' || state?.status === 'transform-picker';
-  const needsEscape = !escapePaused && (recording || desktopAssistant.isActive());
-  if (needsEscape === escapeRegistered) return;
-  if (needsEscape) {
-    escapeRegistered = globalShortcut.register('Escape', () => {
-      const status = hudPayload.state?.status;
-      if (status === 'recording' || status === 'processing' || status === 'transform-picker') {
-        mainWindow?.webContents.send('hud:action', { type: 'cancel' } satisfies HudAction);
-      } else if (desktopAssistant.isActive() && !desktopAssistant.stopTask()) desktopAssistant.cancel();
-    });
-  } else {
-    globalShortcut.unregister('Escape');
-    escapeRegistered = false;
-  }
-}
+const escapeCancel = createEscapeCancel({
+  register: press => globalShortcut.register('Escape', press),
+  unregister: () => globalShortcut.unregister('Escape'),
+  hudStatus: () => hudPayload.state?.status,
+  cancelHud: () => mainWindow?.webContents.send('hud:action', { type: 'cancel' } satisfies HudAction),
+  assistant: () => desktopAssistant,
+});
+const syncEscapeCancel = () => escapeCancel.sync();
 
 /** The page that owns the HUD state is gone, so nothing would ever clear it. */
 function resetHud() {
@@ -727,7 +687,7 @@ function createTray(): void {
 function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformShortcut[]): boolean {
   const unique = removeDuplicateShortcuts(shortcuts, process.platform);
   globalShortcut.unregisterAll();
-  escapeRegistered = false;
+  escapeCancel.released();
   // Electron requires shortcut handling to be active when adding registrations.
   globalShortcut.setSuspended(false);
   const modifierShortcuts: Parameters<typeof registerModifierShortcuts>[0] = [];
@@ -1680,7 +1640,7 @@ app.whenReady().then(() => {
   });
 
   ipcMain.on('api:request-cancel', (event, requestId: string) => {
-    providerRequests.get(event.sender)?.get(requestId)?.abort();
+    cancelProviderRequest(event.sender, requestId);
   });
 
   ipcMain.handle(
