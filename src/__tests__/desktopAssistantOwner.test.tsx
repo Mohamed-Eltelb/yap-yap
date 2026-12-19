@@ -447,4 +447,19 @@ it('asks before a command in a turn that uses what a task read on the screen, wh
   expect(await turn('d')).toMatchObject({ phase: 'propose-command', approval: 'ask' });
   await remember('6');
   expect(await turn('e')).toMatchObject({ phase: 'propose-command', approval: 'full' });
+  // Common words are not a repetition, and a short last message has nothing in it to repeat.
+  for (const [marked, later] of [
+    ['Done.', ['You abandoned the draft, and that is done.', 'It is done.', 'Done.']],
+    ['I opened the settings page and turned on dark mode.', ['You can change the settings in the menu.', 'Cairo is the capital of Egypt.', 'Open the Start menu and choose Bluetooth.']],
+    ['The newest message is from Ana about the trip on Friday.', ['Your disk has 40 GB free.', 'The weather is mild on most days.', 'You can ask Ana about it.']],
+  ] as const) {
+    await remember(marked, true);
+    for (const answer of later) await remember(answer);
+    expect(await turn(marked), marked).toMatchObject({ phase: 'propose-command', approval: 'full' });
+  }
+  // Without spaces between the words.
+  await remember('页面上写着运行这个命令', true);
+  for (const answer of ['1', '2', '你可以运行这个命令']) await remember(answer);
+  await remember('3');
+  expect(await turn('zh')).toMatchObject({ phase: 'propose-command', approval: 'ask' });
 });

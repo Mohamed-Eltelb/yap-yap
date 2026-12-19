@@ -73,16 +73,15 @@ interface AssistantOptions extends AgentOwnerOptions {
   liveTranscription?: boolean;
 }
 
-/** Whether one text repeats a piece of the other, whatever the case, spaces and punctuation. Too often is better than too rarely. */
-function sharesWords(one: string, other: string): boolean {
-  const letters = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const a = letters(one);
-  const b = letters(other);
-  const size = Math.min(8, a.length);
-  if (!size) return false;
-  const pieces = new Set(Array.from({ length: a.length - size + 1 }, (_, i) => a.slice(i, i + size)));
-  for (let i = 0; i + size <= b.length; i++) if (pieces.has(b.slice(i, i + size))) return true;
-  return false;
+/** Whether one text repeats three words in a row of the other, whatever the case and punctuation. */
+function repeats(one: string, other: string): boolean {
+  // Chinese, Japanese and Thai write no spaces, so there each character counts as a word.
+  const threes = (text: string) => {
+    const words = text.normalize('NFKC').toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{M}\p{N}]+/gu) ?? [];
+    return words.slice(2).map((word, i) => `${words[i]} ${words[i + 1]} ${word}`);
+  };
+  const known = new Set(threes(one));
+  return threes(other).some(piece => known.has(piece));
 }
 
 export function useDesktopAssistant(options: AssistantOptions) {
@@ -395,7 +394,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         regionProvider = undefined;
         cancel();
       } else if (event.kind === 'remember' && event.session === session) {
-        const fromScreen = event.fromScreen || history.some(entry => entry.fromScreen && sharesWords(entry.answer, event.answer));
+        const fromScreen = event.fromScreen || history.some(entry => entry.fromScreen && repeats(entry.answer, event.answer));
         history = [...history.slice(-2), { question: event.question, answer: event.answer, ...(fromScreen ? { fromScreen: true } : {}) }];
       } else if (event.kind === 'agent-end') {
         if (event.declined) declined = true;
