@@ -5,7 +5,10 @@ import { spawn } from 'node:child_process';
 import { win32 as path } from 'node:path';
 import type { AgentActResult, AgentDriver } from './desktopAssistantAgent';
 import {
+  AGENT_ENTER_REFUSED,
   agentActionRisk,
+  agentEnterField,
+  agentEnterFolder,
   isSecretAgentField,
   type AgentAction,
   type AgentElement,
@@ -55,6 +58,7 @@ const FEW_ELEMENTS = 3;
 
 const windowId = /^-?[1-9]\d{0,18}$/;
 const stampFormat = /^-?\d+(?:,-?\d+){0,30}\|-?\d+,-?\d+,-?\d+,-?\d+\|[0-9a-f]{64}$/;
+const markFormat = /^\d{1,9}:[0-9a-f]{64}$/;
 // The window's own buttons say nothing about whether its content can be read.
 const CAPTION_IDS = new Set(['minimize', 'maximize', 'restore', 'close', 'minimize-restore', 'maximize-restore']);
 
@@ -86,7 +90,8 @@ function parseElement(value: unknown): Parsed | undefined {
   // A name that was too long to send may end in anything: the element counts as unnamed, and a field as protected.
   const cut = raw.cut === true;
   const secret = raw.password === true || raw.cutId === true || (cut && editable) || isSecretAgentField(name, automationId);
-  const fieldValue = str(raw.value, 1_000);
+  const fieldValue = str(raw.value, 5_000);
+  const mark = str(raw.mark, 100);
   return {
     offscreen: raw.offscreen === true || bounds.right === bounds.left || bounds.bottom === bounds.top,
     element: {
@@ -94,12 +99,15 @@ function parseElement(value: unknown): Parsed | undefined {
       kind,
       name: cut ? '' : name,
       ...(!secret && fieldValue !== undefined ? { value: fieldValue } : {}),
+      ...(!secret && raw.valueCut === true ? { valueCut: true as const } : {}),
+      ...(!secret && mark && markFormat.test(mark) ? { valueMark: mark } : {}),
       ...(raw.focused === true ? { focused: true as const } : {}),
       ...(editable ? { editable: true as const } : {}),
       ...(raw.multiline === true ? { multiline: true as const } : {}),
       ...(secret ? { secret: true as const } : {}),
       ...(raw.terminal === true ? { terminal: true as const } : {}),
       ...(raw.frame === true ? { frame: true as const } : {}),
+      ...(raw.ownUi === true ? { ownUi: true as const } : {}),
       ...(automationId ? { automationId } : {}),
       ...(context && !cut ? { context } : {}),
       bounds,
@@ -239,6 +247,8 @@ const no = (kind: Failure['kind'], reason: string): Failure => ({ ok: false, kin
 /** Every last word the script can print other than OK. The model reads the reasons. */
 const WORDS: Record<string, Failure> = {
   STALE: no('stale', 'The control changed or the focus moved.'),
+  CHANGED: no('stale', 'The text in the field changed.'),
+  COMMAND: no('failed', AGENT_ENTER_REFUSED),
   WINDOW: no('window', 'Another window came to the front.'),
   MOVED: no('moved', 'The mouse was moved.'),
   BLOCKED: no('failed', 'This is a terminal. I never type or press keys in a terminal.'),
@@ -260,7 +270,7 @@ const WORDS: Record<string, Failure> = {
   ERROR: no('failed', 'The control could not be read.'),
 };
 /** These end a step before its input, unless part of a text had already gone in. */
-const NOTHING_SENT = new Set(['STALE', 'WINDOW', 'HELD', 'SCALED', 'LATE']);
+const NOTHING_SENT = new Set(['STALE', 'CHANGED', 'COMMAND', 'WINDOW', 'HELD', 'SCALED', 'LATE']);
 const resultLine = /^([A-Z]+)(?: (-?\d{1,6}),(-?\d{1,6}))?$/;
 
 export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
@@ -330,7 +340,9 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   const act = async (action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult> => {
     if (signal.aborted) return WORDS.CANCELLED;
     // The loop has already refused these. Checked again, because this is the last place that knows the field's name.
-    if (agentActionRisk(action, observation) === 'blocked') return no('failed', 'I never type into password or payment fields or into a terminal.');
+    const risk = agentActionRisk(action, observation);
+    if (risk === 'blocked') return no('failed', 'I never type into password or payment fields or into a terminal.');
+    if (risk === 'refused') return WORDS.COMMAND;
     const one = (id: string | undefined) => {
       const found = observation.elements.filter((e) => (id === undefined ? e.focused : e.id === id));
       return found.length === 1 ? found[0] : undefined;
@@ -366,7 +378,13 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         const names = action.combo.split('+');
         const keys = names.map((name) => (Object.prototype.hasOwnProperty.call(KEY_CODES, name) ? KEY_CODES[name] : 0));
         if (keys.includes(0)) return no('failed', 'That key is not allowed.');
-        const env = { ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(',') };
+        // What was judged, and shown on the card, is the text as it was then. The script compares it right before the key.
+        const field = agentEnterField(action, observation);
+        const folder = agentEnterFolder(action, observation);
+        const env = {
+          ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
+          ...(folder ? { YAPYAP_AGENT_FOLDER: Buffer.from(folder, 'utf8').toString('base64') } : {}),
+        };
         if (!names.includes('esc')) return runAction('keys', observation, env, signal);
         // Yap Yap's own Escape shortcut would take the key and stop the task. It is off only from the moment the script is
         // ready to press, so that the user can stop the task with it until then.

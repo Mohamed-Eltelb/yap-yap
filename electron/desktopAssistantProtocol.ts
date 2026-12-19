@@ -19,6 +19,8 @@ export type AgentCard = {
   says?: string;
   /** The whole text that will be typed, with line breaks and hidden characters made visible. */
   text?: string;
+  /** What is in the field that Enter acts on, written out the same way. */
+  field?: string;
   notes: string[];
   /** On the offer: where the task would send things. The panel writes out what is sent. */
   destinations?: AgentDestinations;

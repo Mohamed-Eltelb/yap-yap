@@ -330,6 +330,13 @@ describe('tasks', () => {
     expect(card.querySelector('a, b, strong')).toBeNull();
   });
 
+  it('shows what Enter would send, apart from text that is still to be typed', () => {
+    render(<DesktopAssistantPanelView control={vi.fn()} state={stepCard({ field: 'see you **soon**↵\nAna' })} />);
+    expect(screen.getByLabelText('Text in the field').textContent).toBe('see you **soon**↵\nAna');
+    expect(screen.getByLabelText('Text in the field').tabIndex).toBe(0);
+    expect(screen.queryByLabelText('Text to type')).toBeNull();
+  });
+
   it('shows a question from a task as plain text, with Stop and without Mark screen', () => {
     const control = vi.fn();
     const message = 'Open **[this](https://example.com)**?';

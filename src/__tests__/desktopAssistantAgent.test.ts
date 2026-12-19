@@ -164,6 +164,17 @@ describe('runDesktopAssistantAgent', () => {
       expect(t.hooks.approve).toHaveBeenCalledTimes(2);
     });
 
+    it('refuses Enter where typed text is run, tells the model, and lets it try another way', async () => {
+      const explorer: AgentObservation = { ...page, window: { hwnd: '1', title: 'Files', process: 'explorer' }, elements: [el({ id: 'e1', name: 'Address Bar', editable: true, focused: true, value: 'cmd' })] };
+      const t = setup(['{"action":"keys","combo":"enter"}', done('ok')], { observation: explorer });
+      expect((await t.run()).outcome).toBe('done');
+      expect(t.hooks.approve).not.toHaveBeenCalled();
+      expect(t.driver.act).not.toHaveBeenCalled();
+      expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: 'Pressing Enter in Explorer', outcome: expect.stringMatching(/^failed: .*local folder/) }]);
+      const stubborn = setup(Array(5).fill('{"action":"keys","combo":"enter"}'), { observation: explorer });
+      expect(await stubborn.run()).toMatchObject({ outcome: 'failed', steps: 3 });
+    });
+
     it('never acts on a blocked step', async () => {
       const t = setup(['{"action":"type","text":"hunter2"}', done('ok')], { observation: passwordPage });
       const result = await t.run();

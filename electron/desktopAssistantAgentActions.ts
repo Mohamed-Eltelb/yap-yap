@@ -12,6 +12,10 @@ export type AgentElement = {
   kind: string;
   name: string;
   value?: string;
+  /** There is more text than `value` holds. */
+  valueCut?: true;
+  /** Opaque: stands for the whole text of the focused field, so that a later change can be seen. */
+  valueMark?: string;
   focused?: true;
   editable?: true;
   multiline?: true;
@@ -21,6 +25,8 @@ export type AgentElement = {
   terminal?: true;
   /** Has the focus, but is only the frame of the app: which part of it would get the keys is unknown. */
   frame?: true;
+  /** Part of the app itself: no web page lies around it. Missing also when that could not be told. */
+  ownUi?: true;
   automationId?: string;
   /** Name of the nearest dialog around the element. */
   context?: string;
@@ -39,7 +45,10 @@ export type AgentObservation = {
 type Common = {
   risky?: boolean;
   say?: string;
-  /** By the model's word, in English: the name of what is pressed, and what the press does there. Only judged: they can add a card, and are never shown or typed. */
+  /**
+   * By the model's word, in English: the name of what is pressed, and what the press does there. They can only add a card.
+   * When they are the one reason for it, the card quotes them as the AI's words, never as the name of the control.
+   */
   english?: string;
   effect?: string;
 };
@@ -70,6 +79,7 @@ const NAME_CHARS = 80;
 const VALUE_CHARS = 200;
 const LABEL_TEXT_CHARS = 60;
 const STATED_CHARS = 200;
+const QUOTED_CHARS = 120;
 
 // --- Small helpers ---------------------------------------------------------------------------------------------
 
@@ -487,10 +497,68 @@ const NAMED_KINDS = new Set([
 const PLAIN_KINDS = new Set(['listitem', 'treeitem', 'tabitem']);
 
 const WHOLE_AREAS = new Set(['document', 'window', 'pane', 'group']);
+/** Holds other controls, so its name does not say which of them would get a key. */
+export const isAgentWholeArea = (element: AgentElement) => WHOLE_AREAS.has(element.kind.toLowerCase());
 const SAFE_PLAIN_KEYS = new Set(['tab', 'esc', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown']);
 const SAFE_COMBOS = new Set(['shift+tab', 'ctrl+a', 'ctrl+f', 'ctrl+tab', 'ctrl+shift+tab']);
 const BROWSER_COMBOS = new Set(['ctrl+w', 'ctrl+t', 'ctrl+l', 'alt+left', 'alt+right']);
 const SECRET_FRIENDLY_COMBOS = new Set(['tab', 'shift+tab', 'esc']);
+
+// Beyond the launchers, "Run new task" in Task Manager starts what is typed.
+const RUNS_TYPED = new Set([...LAUNCHERS, 'taskmgr']);
+/** These also have a box that only searches. */
+const ALSO_SEARCHES = new Set(['explorer', 'taskmgr']);
+/** The address bar of Windows' own file dialogs, which starts programs like the one in File Explorer. */
+const FILE_DIALOG_ADDRESS = '41477';
+const RUN_BOX = '12298';
+const RUN_BOX_OK = '1';
+export const AGENT_ENTER_REFUSED = 'This place runs whatever is typed, so I only press Enter here on the full path of a local folder, such as C:\\Users. Do it another way.';
+
+/** A field where Enter runs or opens what is typed. Which apps have one is known; anything in them that is not clearly a search counts. */
+function runsWhatIsTyped(element: AgentElement, observation: AgentObservation, process: string): boolean {
+  if (!element.editable && judgedText(element.kind).toLowerCase() !== 'combobox') return false;
+  const name = judgedText(element.name).toLowerCase();
+  if (RUNS_TYPED.has(process)) return !(ALSO_SEARCHES.has(process) && /\bsearch\b/.test(name) && !/\b(?:address|open|run|command)\b/.test(name));
+  return Boolean(observation.window.dialog) && (element.automationId === FILE_DIALOG_ADDRESS || (!BROWSERS.has(process) && /^address(?: bar)?:?$/.test(name)));
+}
+
+/** "C:\Users\Ana": nothing that could be a program, an option, a variable, another computer or a way around these. The script also checks that it exists. */
+function isPlainFolderPath(text: string | undefined): text is string {
+  if (text === undefined || text.length > 240 || !/^[a-z]:\\(?:[^\\/:*?"<>|%\p{C}]+\\)*[^\\/:*?"<>|%\p{C}]*$/iu.test(text)) return false;
+  return text.slice(3).split('\\').every((part) => !/^\s|[\s.]$|\.[a-z][a-z0-9]{1,4}$/i.test(part));
+}
+
+/** The one thing with the focus, when Enter would act on its text. */
+export function agentEnterField(action: AgentAction, observation: AgentObservation): AgentElement | undefined {
+  if (action.action !== 'keys') return undefined;
+  const normal = normalizeCombo(action.combo);
+  const target = pressedElement(action, observation);
+  if ('error' in normal || normal.key !== 'enter' || !target || isSecret(target)) return undefined;
+  return target.editable || target.value !== undefined || target.valueMark !== undefined ? target : undefined;
+}
+
+/** The folder that Enter may open where typed text is otherwise run. The script makes sure that it is one. */
+export function agentEnterFolder(action: AgentAction, observation: AgentObservation): string | undefined {
+  const field = agentEnterField(action, observation);
+  return field && isPlainFolderPath(field.value) && runsWhatIsTyped(field, observation, processKey(observation.window.process)) ? field.value : undefined;
+}
+
+/** Whether the step would run typed text. That would go around the user's setting for commands, so not even a card allows it. */
+function wouldRunTyped(action: AgentAction, observation: AgentObservation, process: string): boolean {
+  if (action.action === 'type') {
+    return typeof action.text === 'string' && LINE_BREAK_OR_TAB.test(action.text) && typeTargets(action, observation).some((e) => runsWhatIsTyped(e, observation, process));
+  }
+  if (!agentActionPresses(action)) return false;
+  const target = pressedElement(action, observation);
+  // The OK of the Run box does what Enter does there.
+  if (target && ALSO_SEARCHES.has(process) && observation.window.dialog && target.automationId === RUN_BOX_OK
+    && observation.elements.some((e) => e.automationId === RUN_BOX)) return true;
+  if (action.action !== 'keys') return false;
+  const normal = normalizeCombo(action.combo);
+  if ('error' in normal || normal.key !== 'enter') return false;
+  if (!target) return RUNS_TYPED.has(process) && !ALSO_SEARCHES.has(process);
+  return runsWhatIsTyped(target, observation, process) && !(normal.combo === 'enter' && !target.valueCut && isPlainFolderPath(target.value));
+}
 
 /** A control's name, already through judgedText. Going forward in a browser is the one harmless "Forward". */
 const isBrowserForward = (plain: string, process: string) => BROWSERS.has(process) && plain.toLowerCase() === 'forward';
@@ -576,6 +644,8 @@ const NOT_A_SEARCH = /\b(?:message|chat|e-?mail|mail|comment|reply|post|command|
 
 function enterInFieldRisk(element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' {
   if (observation.window.dialog || element.multiline) return 'risky';
+  // Only the path of a folder gets this far, and File Explorer just shows it. A launcher may have found something else.
+  if (runsWhatIsTyped(element, observation, process)) return process === 'explorer' ? 'safe' : 'risky';
   const name = judgedText(element.name);
   const context = judgedText(element.context);
   if (wordsRisky(name) || (context && wordsRisky(context))) return 'risky';
@@ -601,7 +671,7 @@ function keysRisk(combo: string, observation: AgentObservation, process: string)
     if (!target) return 'risky';
     if (!target.editable) {
       // The key goes to whatever this area decides, which its name does not say.
-      return WHOLE_AREAS.has(target.kind.toLowerCase()) ? 'risky' : clickRisk(target, observation, process);
+      return isAgentWholeArea(target) ? 'risky' : clickRisk(target, observation, process);
     }
     return key === 'enter' ? enterInFieldRisk(target, observation, process) : 'safe';
   }
@@ -644,7 +714,10 @@ export function agentActionPresses(action: AgentAction): boolean {
   return 'error' in normal || normal.key === 'enter' || normal.key === 'space';
 }
 
-export function agentActionRisk(action: AgentAction, observation: AgentObservation): 'risky' | 'blocked' | 'safe' {
+/** 'blocked' ends the task. 'refused' only means that this step is not done: the model may find another way. */
+export type AgentRisk = 'risky' | 'blocked' | 'refused' | 'safe';
+
+export function agentActionRisk(action: AgentAction, observation: AgentObservation): AgentRisk {
   try {
     return judgeRisk(action, observation);
   } catch {
@@ -653,7 +726,22 @@ export function agentActionRisk(action: AgentAction, observation: AgentObservati
   }
 }
 
-function judgeRisk(action: AgentAction, observation: AgentObservation): 'risky' | 'blocked' | 'safe' {
+/**
+ * Why there is a card, when nothing but the model's own words asks for one. Undefined when the code has its own reason,
+ * which the card's title shows, or when there is no card.
+ */
+export function agentStatedReason(action: AgentAction, observation: AgentObservation): { says: string } | { note: string } | undefined {
+  if (agentActionRisk(action, observation) !== 'risky') return undefined;
+  if (agentActionRisk({ ...action, risky: false, english: 'Open', effect: 'Open the page' }, observation) !== 'safe') return undefined;
+  const { english = '', effect = '' } = action;
+  if (!agentActionPresses(action)) return effect ? { says: cut(effect, QUOTED_CHARS) } : { note: 'The AI marked this step as risky.' };
+  // Without its whole answer there is nothing to quote that would explain the card.
+  if (action.risky === undefined || !hasLatinWord(judgedText(effect)) || !english) return { note: 'The AI didn’t say clearly what this does, so I’m asking you.' };
+  const enough = action.risky || statedWordsRisky(judgedText(effect));
+  return { says: cut(enough ? effect : `${english}: ${effect}`, QUOTED_CHARS) };
+}
+
+function judgeRisk(action: AgentAction, observation: AgentObservation): AgentRisk {
   const process = processKey(observation.window.process);
 
   if (action.action === 'type' || action.action === 'keys') {
@@ -669,6 +757,7 @@ function judgeRisk(action: AgentAction, observation: AgentObservation): 'risky' 
     // Without a known app there is no telling whether it is a shell.
     if (!process) return 'risky';
   }
+  if (wouldRunTyped(action, observation, process)) return 'refused';
 
   if (action.risky === true || (agentActionPresses(action) && statedRisk(action, pressedElement(action, observation), process))) return 'risky';
 
@@ -763,8 +852,9 @@ export const isPaste = (combo: string) => {
 
 /**
  * One line for the progress strip ('progress': "Clicking Leave call in Discord") or the approval card ('approval':
- * "Click Leave call in Discord"). Nothing typed into a protected field is ever repeated. On the card, a click that
- * is risky because of its surroundings says so: "Click OK in Delete message (Discord)".
+ * "Click Leave call in Discord"). Nothing typed into a protected field is ever repeated. On the card, a press that
+ * is risky because of its surroundings says so: "Click OK in Delete message (Discord)". A key says what it acts on:
+ * "Press Space on Pay now in Chrome".
  */
 export function describeAgentAction(action: AgentAction, observation: AgentObservation, form: 'progress' | 'approval' = 'progress'): string {
   const v = (progress: string, approval: string) => (form === 'approval' ? approval : progress);
@@ -774,6 +864,13 @@ export function describeAgentAction(action: AgentAction, observation: AgentObser
   const elementName = (e: AgentElement) => label(e.name, LABEL_TEXT_CHARS) || `an unnamed ${label(e.kind, 30) || 'element'}`;
   const byId = (id: string | undefined) => (id === undefined ? undefined : observation.elements.filter((e) => e.id === id));
   const focused = observation.elements.filter((e) => e.focused);
+  /** The app, or what around the control makes a press risky. */
+  const surroundings = (e: AgentElement) => {
+    const concern = clickConcern(e, observation, processKey(observation.window.process));
+    const why = typeof concern === 'object' ? concern.why
+      : e.editable ? lineText(e.context) || (observation.window.dialog ? observation.window.title : '') : '';
+    return why ? ` in ${label(why, NAME_CHARS)}${app ? ` (${app})` : ''}` : where;
+  };
 
   switch (action.action) {
     case 'open_app':
@@ -785,11 +882,7 @@ export function describeAgentAction(action: AgentAction, observation: AgentObser
     case 'click': {
       const matches = byId(action.element) ?? [];
       if (matches.length !== 1) return `${v('Clicking', 'Click')} an unknown element${where}`;
-      const concern = form === 'approval' ? clickConcern(matches[0], observation, processKey(observation.window.process)) : 'safe';
-      if (typeof concern === 'object') {
-        return `${v('Clicking', 'Click')} ${elementName(matches[0])} in ${label(concern.why, NAME_CHARS)}${app ? ` (${app})` : ''}`;
-      }
-      return `${v('Clicking', 'Click')} ${elementName(matches[0])}${where}`;
+      return `${v('Clicking', 'Click')} ${elementName(matches[0])}${form === 'approval' ? surroundings(matches[0]) : where}`;
     }
     case 'click_at':
       return `${v('Clicking', 'Click')} the screen at (${Math.round(action.x)}, ${Math.round(action.y)})${where}`;
@@ -806,7 +899,12 @@ export function describeAgentAction(action: AgentAction, observation: AgentObser
       if (isPaste(action.combo)) {
         return `${v('Pasting', 'Paste')} your clipboard into ${target ? elementName(target) : 'the focused field'}${where}`;
       }
-      return `${v('Pressing', 'Press')} ${comboLabel(action.combo)}${where}`;
+      const pressed = `${v('Pressing', 'Press')} ${comboLabel(action.combo)}`;
+      if (form !== 'approval') return pressed + where;
+      if (target && /^(?:(?:ctrl|shift)\+)*(?!f\d)[a-z0-9]+$/.test(action.combo.toLowerCase())) {
+        return `${pressed} ${target.editable ? 'in' : 'on'} ${elementName(target)}${surroundings(target)}`;
+      }
+      return pressed + (agentActionPresses(action) ? ' on an unknown control' : '') + where;
     }
     case 'scroll': {
       const matches = byId(action.element);

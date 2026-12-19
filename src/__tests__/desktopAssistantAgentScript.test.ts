@@ -54,8 +54,15 @@ public class FakePattern {
   public FakeElement Of;
   public void Invoke() { World.Send("invoke:" + Of.Name); }
 }
+// What a control holds, as both patterns that can be asked for it.
+public class FakeText {
+  public string Value;
+  public FakeText Current { get { return this; } }
+  public FakeText DocumentRange { get { return this; } }
+  public string GetText(int max) { return Value.Length > max ? Value.Substring(0, max) : Value; }
+}
 public class FakeElement {
-  public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "";
+  public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "", Text;
   public bool IsPassword, IsOffscreen, IsEnabled = true, IsKeyboardFocusable = true, HasValue, ReadOnly, HasText, Dialog, Invokable, Gone;
   public int NativeWindowHandle; public int[] Box = new int[] { 0, 0, 10, 10 };
   public FakeElement Parent, Source; public List<FakeElement> Children = new List<FakeElement>();
@@ -82,7 +89,7 @@ public class FakeElement {
   }
   public void SetFocus() { World.Focus = Live; World.Send("focus:" + Live.AutomationId); }
   public bool TryGetCurrentPattern(object pattern, out object found) { found = Live.Invokable ? new FakePattern { Of = Live } : null; return Live.Invokable; }
-  public object GetCurrentPattern(object pattern) { World.Event("value:" + Live.AutomationId); throw new InvalidOperationException(); }
+  public object GetCurrentPattern(object pattern) { World.Event("value:" + Live.AutomationId); if (Live.Text == null) throw new InvalidOperationException(); return new FakeText { Value = Live.Text }; }
   public FakeElement[] FindAll(object scope, object condition) {
     if (Live.Gone) throw new System.Windows.Automation.ElementNotAvailableException();
     var all = new List<FakeElement>(); foreach (var child in Live.Children) all.Add(child.Look()); return all.ToArray();
@@ -159,12 +166,13 @@ $stamps = {
   function Get-FakeStamp($element) { if (!$element) { return 'none' } return (Get-StampNow (Read-Again $element)) }
   $env:YAPYAP_AGENT_TARGET = if ($target) { Get-FakeStamp $target } else { '' }
   $env:YAPYAP_AGENT_FOCUS = Get-FakeStamp ([World]::Focus)
+  if ($env:YAPYAP_AGENT_VALUE -eq 'now') { $env:YAPYAP_AGENT_VALUE = Get-Mark (Get-Text (Read-Again ([World]::Focus)) 100000) }
   [Console]::SetOut([World]::Said)
   [World]::Start()
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'FOLDER') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -202,6 +210,8 @@ const GO = on('sleep', 1, "[World]::Input.Say('G')");
 const COVER = on('move', 10, '[World]::Under = $search');
 const PAY = "$next.Name = 'Pay'";
 const DIALOG = "$box = New-Fake 'box' @{ Kind = 'Pane'; Name = 'Delete this?'; Dialog = $true }; $next.Parent = $box";
+const FILLED = "$search.Text = 'hello'";
+const ENTER = { mode: 'keys', env: { KEYS: '13', VALUE: 'now' } };
 const CODE = "[World]::Path = 'C:\\apps\\Code.exe'";
 const PAGE = "[World]::Focus = New-Fake 'RootWebArea' @{ Kind = 'Document'; Name = 'README.md - my-app'; HasText = $true; HasValue = $true; ReadOnly = $true }";
 const focus = (kind: string, more = '', id = 'w') => `[World]::Focus = New-Fake '${id}' @{ Kind = '${kind}'; Name = 'README.md'${more} }`;
@@ -274,6 +284,20 @@ const cases: Case[] = [
   { name: 'Esc without the go-ahead', mode: 'keys', env: { KEYS: '27', WAIT: '1' }, said: ['READY', 'LATE'], sent: [] },
   { name: 'Esc when the focus moved while waiting', mode: 'keys', env: { KEYS: '27', WAIT: '1' }, then: on('sleep', 1, "[World]::Input.Say('G'); [World]::Focus = $message"), said: ['READY', 'STALE'], sent: [] },
 
+  // What is in the field belongs to the Enter that was judged
+  { name: 'Enter with the text that was judged', ...ENTER, before: FILLED, said: 'OK', sent: ['combo:13'], tail: ['value:search', 'focused', 'cursor', 'held', 'front'] },
+  { name: 'Enter after the text was edited', ...ENTER, before: FILLED, then: "$search.Text = 'hello all'", said: 'CHANGED', sent: [] },
+  { name: 'Enter after the text was edited during the last walk', ...ENTER, before: FILLED, then: on('read:root', 1, "$search.Text = 'hello all'"), said: 'CHANGED', sent: [] },
+  { name: 'Enter after only the case of the text changed', ...ENTER, before: FILLED, then: "$search.Text = 'Hello'", said: 'CHANGED', sent: [] },
+  { name: 'Enter after a change far into a long text', ...ENTER, before: "$search.Text = 'a' * 9000", then: "$search.Text = ('a' * 8999) + 'b'", said: 'CHANGED', sent: [] },
+  { name: 'Enter after the text became unreadable', ...ENTER, before: FILLED, then: '$search.Text = $null', said: 'CHANGED', sent: [] },
+  { name: 'Enter where the text was never readable', ...ENTER, said: 'OK', sent: ['combo:13'] },
+  { name: 'Enter where the text can suddenly be read', ...ENTER, then: FILLED, said: 'CHANGED', sent: [] },
+  { name: 'Enter in a document', ...ENTER, before: "$search.Kind = 'Document'; $search.Text = 'hello'", then: "$search.Text = 'hullo'", said: 'CHANGED', sent: [] },
+  { name: 'Enter in a password field never reads it', mode: 'keys', env: { KEYS: '13', VALUE: 'none' }, before: "[World]::Focus = New-Fake 'secret' @{ IsPassword = $true; HasValue = $true; Text = 'hunter2' }", said: 'SECRET', sent: [] },
+  { name: 'Enter on the path of a folder that exists', mode: 'keys', env: { KEYS: '13', VALUE: 'now', FOLDER: b64('C:\\Windows\\System32') }, before: "$search.Text = 'C:\\Windows\\System32'", said: 'OK', sent: ['combo:13'], tail: ['value:search', 'focused', 'cursor', 'held', 'front'] },
+  { name: 'Enter on what is no folder', mode: 'keys', env: { KEYS: '13', VALUE: 'now', FOLDER: b64('C:\\Windows\\System32\\cmd') }, before: "$search.Text = 'C:\\Windows\\System32\\cmd'", said: 'COMMAND', sent: [] },
+
   // Where nobody can tell what has the focus
   { name: 'the window itself has the focus', ...keys, before: '[World]::Focus = $window', said: 'FRAME', sent: [] },
   { name: 'the window itself, even when it has text', ...keys, before: '[World]::Focus = $window; $window.HasText = $true', said: 'FRAME', sent: [] },
@@ -339,6 +363,11 @@ const cases: Case[] = [
   { name: 'reads the whole window', mode: 'observe', said: /"complete":true/, sent: [] },
   { name: 'a part that cannot be read', mode: 'observe', before: "$broken = New-Fake 'g' @{ Kind = 'Group' }", then: '$broken.Gone = $true', said: /"complete":false/, sent: [] },
   { name: 'a focus that cannot be read', mode: 'observe', then: '[World]::FocusThrows = $true', said: /"complete":false/, sent: [] },
+  { name: 'the text of the focused field, with its mark', mode: 'observe', before: FILLED, said: /"value":"hello"/, sent: [] },
+  { name: 'the focused field is marked', mode: 'observe', before: FILLED, said: /"mark":"5:[0-9a-f]{64}"/, sent: [] },
+  { name: 'a long text says that it is cut', mode: 'observe', before: "$search.Text = 'a' * 6000", said: /"valueCut":true/, sent: [] },
+  { name: 'a field that is part of the app itself', mode: 'observe', before: "$search.Name = 'Address and search bar'", said: /^(?!.*"ownUi":false).*"ownUi":true/, sent: [] },
+  { name: 'a field in a page, also inside a dialog there', mode: 'observe', before: "$page = New-Fake 'RootWebArea' @{ Kind = 'Document'; Name = 'News' }; $box = New-Fake 'box' @{ Kind = 'Pane'; Name = 'Sign up'; Dialog = $true; Parent = $page }; [World]::Focus = New-Fake 'urlbar-input' @{ Name = 'Address bar'; Parent = $box }; $window.Children.Clear(); [void]$window.Children.Add($page)", said: /^(?!.*urlbar-input[^}]*"ownUi":true)(?!.*"ownUi":true[^}]*urlbar-input)/, sent: [] },
   { name: 'a password field, whose text is never asked for', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; HasValue = $true }", said: /"password":true/, sent: [] },
   { name: 'a native password box that offers its text as its name', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; Name = 'swordfish7'; NativeWindowHandle = 9; ClassName = 'Edit' }; [World]::Focus = $secret", said: /^(?!.*swordfish7).*"password":true/, sent: [] },
   { name: 'a password box in a page keeps its label', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; Name = 'Your password' }", said: /Your password/, sent: [] },

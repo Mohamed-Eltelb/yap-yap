@@ -2,6 +2,7 @@
 // act, and look again. It is plain TypeScript over an injected driver and hooks, so it never touches Electron or
 // Windows and is tested with fakes. It never rejects: every ending is a result the panel can show.
 import {
+  AGENT_ENTER_REFUSED,
   agentActionPresses,
   agentActionRisk,
   describeAgentAction,
@@ -265,6 +266,12 @@ export async function runDesktopAssistantAgent(
 
       const risk = agentActionRisk(action, current);
       if (risk === 'blocked') return result('failed', SAY.blocked);
+      if (risk === 'refused') {
+        steps++;
+        remember(label, `failed: ${AGENT_ENTER_REFUSED}`);
+        if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
+        continue;
+      }
       if (risk === 'risky' || (askBeforePressing && agentActionPresses(action))) {
         const approvalLabel = describeAgentAction(action, current, 'approval');
         const answer = await waitOnUser((s) => hooks.approve(action, approvalLabel, current, s));

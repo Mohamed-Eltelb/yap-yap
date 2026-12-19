@@ -2,7 +2,7 @@
 // place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
 import { randomUUID } from 'node:crypto';
 import { runDesktopAssistantAgent, type AgentDriver, type AgentHooks } from './desktopAssistantAgent';
-import { isPaste, modelObservation, type AgentAction, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
+import { agentActionPresses, agentEnterField, agentStatedReason, isAgentWholeArea, isPaste, modelObservation, redactAgentValue, type AgentAction, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
 export const AGENT_CARD_MS = 45_000;
@@ -81,11 +81,12 @@ const LINE_BREAKS = /\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]/g;
 export function visibleAgentText(text: string): string {
   return text.replace(LINE_BREAKS, '↵\n').replace(/\t/g, '⇥\t')
     // The joiners (200C, 200D) are part of normal Persian, Arabic and emoji.
-    .replace(/[\p{Cc}\p{Cf}]/gu, char => (/[\n\t\u200c\u200d]/.test(char) ? char : `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`));
+    // Some blanks and fillers are no control characters, and look like nothing all the same. FE0F is part of emoji.
+    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, char => (/[\n\t\u200c\u200d\ufe0f]/.test(char) ? char : `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`));
 }
 
-/** The place a step acts on, for the glow. */
-function spotOf(action: AgentAction, observation: AgentObservation): AgentRect | undefined {
+/** The place a step acts on, for the glow. `forCard` also finds where a key goes; without a card, keys are too quick for a glow. */
+function spotOf(action: AgentAction, observation: AgentObservation, forCard = false): AgentRect | undefined {
   if (action.action === 'click_at') {
     const shot = observation.screenshot;
     if (!shot) return undefined;
@@ -94,9 +95,19 @@ function spotOf(action: AgentAction, observation: AgentObservation): AgentRect |
     const y = Math.round(top + (action.y * (bottom - top)) / shot.height);
     return { left: Math.max(left, x - SPOT), top: Math.max(top, y - SPOT), right: Math.min(right, x + SPOT), bottom: Math.min(bottom, y + SPOT) };
   }
+  if (forCard && action.action === 'keys') {
+    const focused = observation.elements.filter(e => e.focused);
+    return focused.length === 1 ? focused[0].bounds : undefined;
+  }
   if (action.action !== 'click' && action.action !== 'type' && action.action !== 'scroll') return undefined;
   const found = observation.elements.filter(e => (action.element === undefined ? action.action === 'type' && e.focused : e.id === action.element));
   return found.length === 1 ? found[0].bounds : undefined;
+}
+
+/** One named control with the focus, and not just an area that holds the one that gets the key. */
+function focusedControl(observation: AgentObservation): boolean {
+  const focused = observation.elements.filter(e => e.focused);
+  return focused.length === 1 && Boolean(focused[0].name.trim()) && (focused[0].editable === true || !isAgentWholeArea(focused[0]));
 }
 
 function cardFor(action: AgentAction, observation: AgentObservation, destinations: AgentDestinations): AgentCard {
@@ -106,9 +117,18 @@ function cardFor(action: AgentAction, observation: AgentObservation, destination
     notes.push(`What you paste will be sent to ${destinations.text}${destinations.image ? ` and ${destinations.image}` : ''}.`);
   }
   if (action.action === 'type' && action.text.search(LINE_BREAKS) >= 0) notes.push('The line break may send the message.');
+  const field = agentEnterField(action, observation);
+  if (field?.value === '') notes.push('The field is empty.');
+  else if (field && field.value === undefined) notes.push('I can’t read what is in the field.');
+  else if (field?.valueCut) notes.push('The field holds more text than is shown here.');
+  if (action.action === 'keys' && agentActionPresses(action) && !field && !focusedControl(observation)) notes.push('I can’t tell which control this presses.');
+  const reason = agentStatedReason(action, observation);
+  if (reason && 'note' in reason) notes.push(reason.note);
   return {
     kind: 'step',
     notes,
+    ...(field?.value ? { field: visibleAgentText(redactAgentValue(field.value)) } : {}),
+    ...(reason && 'says' in reason ? { says: visibleAgentText(reason.says) } : {}),
     ...(action.action === 'type' ? { text: visibleAgentText(action.text) } : {}),
     ...(action.action === 'click_at'
       ? { says: action.say?.trim() ? visibleAgentText(action.say.trim()) : 'The AI didn’t say what is there. Look at the marked spot.' } : {}),
@@ -173,7 +193,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         });
       }),
       approve: async (action, label, observation, signal) => {
-        const spot = spotOf(action, observation);
+        const spot = spotOf(action, observation, true);
         const pointed = spot ? glow(task, spot, observation.window.hwnd, signal) : Promise.resolve(false);
         // The card for a bare spot means nothing without the glow that shows where it is.
         if (action.action === 'click_at' && !(await pointed)) throw new Error('The spot could not be shown');

@@ -32,6 +32,11 @@ export const AGENT_CODE_EDITORS: readonly string[] = [
 
 /** Longer names are not sent whole, so the driver has to treat the element as unnamed. */
 const NAME_CAP = 2000;
+/** How much of a field's text is sent. The focused one can end up on a card, which has to show what Enter would send. */
+const VALUE_CAP = 1000;
+const FOCUSED_VALUE_CAP = 5000;
+/** How far into the focused field's text a change is noticed. */
+const MARK_CAP = 100_000;
 
 const list = (words: readonly string[]) => words.map((word) => `'${word}'`).join(', ');
 
@@ -262,14 +267,22 @@ function Get-Up($node) {
   return $node.Up
 }
 # Name of the nearest dialog or window around the control, below the front window itself. $null when it cannot be told.
+# On the way it notes whether the control is the app's own: with a document around it, it belongs to a page, which can call
+# a field whatever it likes.
 function Get-Context($node) {
+  $context = ''
+  $found = $inPage = $false
   $up = Get-Up $node
   for ($depth = 0; $up -and $up.Id -ne $rootId; $depth++) {
-    if ($depth -ge 80) { return $null }
-    if ($up.Kind -eq 'Window' -or $up.Dialog) { return $up.Name }
+    if ($found -and $inPage) { break }
+    if ($depth -ge 80) { $inPage = $true; if (!$found) { $context = $null }; break }
+    if ($up.Kind -eq 'Document') { $inPage = $true }
+    if (!$found -and ($up.Kind -eq 'Window' -or $up.Dialog)) { $context = $up.Name; $found = $true }
     $up = Get-Up $up
   }
-  return ''
+  # Without the front window at the top nobody knows what was above.
+  $node.OwnUi = !$inPage -and [bool]$up
+  return $context
 }
 $terminalNames = @(${list(AGENT_TERMINAL_RULE.nameWords)})
 $terminalIds = @(${list(AGENT_TERMINAL_RULE.idWords)})
@@ -294,7 +307,7 @@ function Get-DialogTitle {
 # Equal stamps mean that the risk decision and the approved card still describe this control.
 function Get-Stamp($node, $context, $dialog) {
   if ($null -eq $context) { $context = '?' }
-  $parts = foreach ($part in @($node.Kind, $node.Name, $node.AutomationId, $context, $node.Password, $node.Enabled, $dialog)) {
+  $parts = foreach ($part in @($node.Kind, $node.Name, $node.AutomationId, $context, $node.Password, $node.Enabled, $node.OwnUi, $dialog)) {
     $text = [string]$part
     # With its length in front, no text can pass for the end of one part and the start of the next.
     '{0}:{1}' -f $text.Length, $text
@@ -335,6 +348,22 @@ function Test-Frame($node) {
   if ($inCodeEditor -and $node.Kind -eq 'Document' -and @('', 'RootWebArea') -contains $node.AutomationId) { return !(Test-Editable $node) }
   return $false
 }
+# Never called for a password field. $null when it cannot be read.
+function Get-Text($node, [int]$max) {
+  try {
+    if ($node.Kind -eq 'Document') {
+      return $node.Element.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText($max)
+    }
+    if ($node.HasValue) { return Get-Short ($node.Element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value) $max }
+  } catch {}
+  return $null
+}
+# Stands for a text without holding it. Equal marks mean that nothing in it changed.
+function Get-Mark($text) {
+  if ($null -eq $text) { return 'none' }
+  $hash = $hasher.ComputeHash([Text.Encoding]::Unicode.GetBytes([string]$text))
+  return '{0}:{1}' -f ([string]$text).Length, ([BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+}
 function Get-Short([string]$text, [int]$max) { if ($text.Length -gt $max) { return $text.Substring(0, $max) } return $text }
 function Get-AppOf([uint32]$process) {
   $file = [YapYapAgent]::PathOf($process)
@@ -346,16 +375,6 @@ function Get-AppOf([uint32]$process) {
 `;
 
 const OBSERVE = String.raw`
-# Never called for a password field.
-function Get-Text($node) {
-  try {
-    if ($node.Kind -eq 'Document') {
-      return $node.Element.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(1000)
-    }
-    if ($node.HasValue) { return $node.Element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
-  } catch {}
-  return $null
-}
 function Show-Observation {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $always = @('Button', 'Hyperlink', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem', 'ListItem', 'SplitButton', 'TreeItem', 'ComboBox', 'Edit', 'Slider', 'Spinner', 'DataItem', 'HeaderItem')
@@ -425,13 +444,19 @@ function Show-Observation {
         $item.focused = $true
         if (Test-Frame $node) { $item.frame = $true }
       }
+      if ($node.OwnUi) { $item.ownUi = $true }
       if (Test-Terminal $node) { $item.terminal = $true }
       $editable = Test-Editable $node
       if ($editable) { $item.editable = $true }
       if ($node.Password) { $item.password = $true }
       elseif ($editable -or $node.Kind -eq 'Edit' -or $node.Kind -eq 'ComboBox') {
-        $value = Get-Text $node
-        if ($null -ne $value) { $item.value = Get-Short $value 1000 }
+        $isFocused = $focused -and $node.Id -eq $focused.Id
+        $value = Get-Text $node $(if ($isFocused) { ${MARK_CAP} } else { ${VALUE_CAP} })
+        if ($null -ne $value) {
+          $item.value = Get-Short $value $(if ($isFocused) { ${FOCUSED_VALUE_CAP} } else { ${VALUE_CAP} })
+          if ($isFocused) { $item.mark = Get-Mark $value }
+          if ($item.value.Length -lt $value.Length) { $item.valueCut = $true }
+        }
       }
       if ($editable -and ($node.Kind -eq 'Document' -or ($node.EditWindow -and ($node.Style -band 4)) -or $item.value -match '[\r\n]')) { $item.multiline = $true }
       $item
@@ -599,6 +624,15 @@ function Invoke-Keys {
   # Tab, Shift+Tab and Esc only leave a password field.
   if ($node -and $node.Password -and @('9', '16,9', '27') -notcontains $env:YAPYAP_AGENT_KEYS) { Stop-With 'SECRET' }
   if ($env:YAPYAP_AGENT_WAIT) { Wait-Go }
+  if ($env:YAPYAP_AGENT_FOLDER) {
+    # Without this, "C:\tools\x" could start x.exe.
+    $folder = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_FOLDER))
+    if (![IO.Directory]::Exists($folder) -or [IO.DriveInfo]::new($folder.Substring(0, 3)).DriveType -eq 'Network') { Stop-With 'COMMAND' }
+  }
+  # Enter sends or opens what is in the field, so that has to be the text that was judged and shown.
+  if ($env:YAPYAP_AGENT_VALUE) {
+    if (!$node -or $node.Password -or (Get-Mark (Get-Text $node ${MARK_CAP})) -cne $env:YAPYAP_AGENT_VALUE) { Stop-With 'CHANGED' }
+  }
   $now = Get-Focused
   $same = if ($node -and $now) { (Get-Own $now) -ceq (Get-Own $node) } else { !$node -and !$now }
   if (!$same) { Stop-With 'STALE' }

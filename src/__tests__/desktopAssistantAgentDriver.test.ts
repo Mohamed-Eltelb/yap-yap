@@ -62,9 +62,10 @@ it('never reads a secret value', () => {
     raw(4, { kind: 'Edit', name: 'City', editable: true, value: 'Cairo' }),
   ]);
   expect(elements.map((e) => [e.secret, e.value])).toEqual([[true, undefined], [true, undefined], [true, undefined], [undefined, 'Cairo']]);
-  // In the script the text is read in one place only, in the branch for everything that is not a password field.
-  expect(AGENT_SCRIPT.match(/Get-Text \$node/g)).toHaveLength(1);
-  expect(AGENT_SCRIPT).toMatch(/if \(\$node\.Password\) \{ \$item\.password = \$true \}\s+elseif \([^\n]+\) \{\s+\$value = Get-Text \$node/);
+  // In the script the text is read in two places only, both for what is not a password field.
+  expect(AGENT_SCRIPT.match(/Get-Text \$node/g)).toHaveLength(2);
+  expect(AGENT_SCRIPT).toMatch(/if \(\$node\.Password\) \{ \$item\.password = \$true \}\s+elseif \([^\n]+\) \{\s+[^\n]+\s+\$value = Get-Text \$node/);
+  expect(AGENT_SCRIPT).toMatch(/if \(!\$node -or \$node\.Password -or \(Get-Mark \(Get-Text \$node/);
   expect(AGENT_SCRIPT).not.toContain('ValuePattern]::ValueProperty');
 });
 
@@ -449,4 +450,31 @@ it('keeps the script plain ASCII with the shared glide, and the starter short', 
   expect(AGENT_SCRIPT).toContain(GLIDE_SCRIPT);
   expect(AGENT_SCRIPT).not.toContain('undefined');
   expect(Buffer.from(AGENT_BOOTSTRAP, 'utf16le').toString('base64').length).toBeLessThan(4_000);
+});
+
+it('sends what was in the field along with Enter, and only with Enter', async () => {
+  const mark = `4:${'b'.repeat(64)}`;
+  const envFor = async (element: Raw, combo: string, window: Raw = {}) => {
+    const { driver, runScript } = setup('OK');
+    const observation = seen([raw(1, { kind: 'Edit', name: 'Message', editable: true, focused: true, ...element })], window);
+    const result = await driver.act({ action: 'keys', combo }, observation, signal);
+    return { env: runScript.mock.calls.at(-1)?.[1], result };
+  };
+  for (const combo of ['enter', 'ctrl+enter', 'shift+enter']) expect((await envFor({ value: 'cats', mark }, combo)).env).toMatchObject({ YAPYAP_AGENT_VALUE: mark });
+  expect((await envFor({}, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: 'none' });
+  expect((await envFor({ kind: 'ComboBox', editable: false, value: 'cats', mark }, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: mark });
+  expect((await envFor({ value: 'cats', mark }, 'tab')).env).not.toHaveProperty('YAPYAP_AGENT_VALUE');
+  expect((await envFor({ kind: 'Button', editable: false }, 'enter')).env).not.toHaveProperty('YAPYAP_AGENT_VALUE');
+  // A place that runs what is typed: nothing starts for a command, and the script checks that a path is a folder.
+  const explorer = { window: { hwnd: HWND, title: 'Files', process: 'explorer', dialog: false } };
+  expect(await envFor({ name: 'Address Bar', value: 'cmd', mark }, 'enter', explorer)).toMatchObject({ env: undefined, result: { ok: false, kind: 'failed', reason: expect.stringContaining('local folder') } });
+  expect((await envFor({ name: 'Address Bar', value: 'C:\\Users', mark }, 'enter', explorer)).env).toMatchObject({ YAPYAP_AGENT_VALUE: mark, YAPYAP_AGENT_FOLDER: Buffer.from('C:\\Users').toString('base64') });
+  // A mark that is not one is dropped, and so is everything about a protected field.
+  expect((await envFor({ value: 'cats', mark: '$(calc)' }, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: 'none' });
+  expect(JSON.stringify(seen([raw(1, { kind: 'Edit', name: 'CVV', editable: true, value: '123', mark, valueCut: true })]))).not.toContain('bbb');
+});
+
+it('looks again when the text in the field changed before Enter', async () => {
+  const { driver } = setup('CHANGED');
+  expect(await driver.act({ action: 'keys', combo: 'enter' }, seen([search]), signal)).toEqual({ ok: false, kind: 'stale', reason: 'The text in the field changed. Nothing was sent.' });
 });

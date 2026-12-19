@@ -345,6 +345,59 @@ describe('approval', () => {
     expect(t.card()!.card).toEqual({ kind: 'step', notes: ['The line break may send the message.'], text: `one↵\n${long}` });
   });
 
+  /** One focused field or control, and nothing that makes the code refuse keys there. */
+  const focusedOn = async (element: object) => {
+    const t = setup();
+    t.driver.observe.mockImplementation(async () => ({ ...observation(), elements: [{ id: 'e1', stamp, kind: 'Edit', name: 'Message', focused: true, bounds: box, ...element }] }));
+    await t.begin();
+    return t;
+  };
+
+  it('shows the text that Enter would send, with a glow on the field', async () => {
+    const text = `hi Ana\n${'x'.repeat(3_000)}\u202e`;
+    const t = await focusedOn({ editable: true, value: text });
+    await t.decide({ action: 'keys', combo: 'enter' });
+    expect(t.card()).toMatchObject({ title: 'Press Enter in Message in Discord', card: { kind: 'step', notes: [], field: `hi Ana↵\n${'x'.repeat(3_000)}⟨U+202E⟩` } });
+    expect(t.host.glow).toHaveBeenCalledExactlyOnceWith(box, expect.any(Function));
+    t.card()!.answer(true);
+    await t.flush();
+    expect(t.driver.act).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, object, string | undefined, string[]]>([
+    ['it is empty', { editable: true, value: '' }, undefined, ['The field is empty.']],
+    ['it cannot be read', { editable: true }, undefined, ['I can’t read what is in the field.']],
+    ['it is too long to show', { editable: true, value: 'abc', valueCut: true }, 'abc', ['The field holds more text than is shown here.']],
+    ['it holds a card number', { editable: true, value: 'pay 4111 1111 1111 1111' }, 'pay [hidden number]', []],
+    ['nothing says what it is', { kind: 'Pane', name: 'Chat' }, undefined, ['I can’t tell which control this presses.']],
+  ])('says so on the card for Enter when %s', async (_name, element, field, notes) => {
+    const t = await focusedOn(element);
+    await t.decide({ action: 'keys', combo: 'enter' });
+    expect(t.card()!.card).toEqual({ kind: 'step', notes, ...(field === undefined ? {} : { field }) });
+  });
+
+  it('does not show a field for Space or another key, or the content of a protected one', async () => {
+    const t = await focusedOn({ editable: true, value: 'hello' });
+    await t.decide({ action: 'keys', combo: 'ctrl+s' });
+    expect(t.card()!.card).toEqual({ kind: 'step', notes: [] });
+    const secret = await focusedOn({ editable: true, secret: true, name: 'PIN', value: '1234' });
+    await secret.decide({ action: 'keys', combo: 'enter' });
+    expect(secret.card()).toBeUndefined();
+  });
+
+  it('gives the AI’s words as the AI’s when they are the only reason to ask', async () => {
+    const t = await focusedOn({ kind: 'Button', name: 'Enviar' });
+    await t.decide({ action: 'keys', combo: 'space', effect: 'Delete the\u202e message' });
+    expect(t.card()).toMatchObject({ title: 'Press Space on Enviar in Discord', card: { says: 'Delete the⟨U+202E⟩ message' } });
+  });
+
+  it('does not light every key that needs no card', async () => {
+    const t = await focusedOn({ editable: true, value: 'hello' });
+    await t.decide({ action: 'keys', combo: 'tab' });
+    expect(t.driver.act).toHaveBeenCalledOnce();
+    expect(t.host.glow).not.toHaveBeenCalled();
+  });
+
   it('marks the exact spot of a click without a control, with the model’s words as its words', async () => {
     const t = setup();
     t.driver.observe.mockResolvedValue({ ...observation(), screenshot: picture });

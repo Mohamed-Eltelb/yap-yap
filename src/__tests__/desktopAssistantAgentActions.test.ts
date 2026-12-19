@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_KEYS,
   agentActionRisk,
+  agentStatedReason,
   describeAgentAction,
   isSecretAgentField,
   modelObservation,
@@ -298,11 +299,7 @@ describe('agentActionRisk', () => {
     expect(risk(enter, field('Find in page', 'chrome'))).toBe('safe');
     expect(risk(enter, field('Address and search bar', 'chrome'))).toBe('safe');
     expect(risk(enter, field('Search or enter web address', 'msedge'))).toBe('safe');
-    expect(risk(enter, field('Address', 'explorer'))).toBe('risky');
     expect(risk(enter, field('Search', 'explorer'))).toBe('risky');
-    expect(risk(enter, field('Search', 'SearchHost'))).toBe('risky');
-    expect(risk(enter, field('Search box', 'StartMenuExperienceHost.exe'))).toBe('risky');
-    expect(risk(enter, field('Search', 'SearchApp'))).toBe('risky');
     expect(risk(enter, field('Address', 'Discord'))).toBe('risky');
     expect(risk(enter, field('Search', 'Discord', { multiline: true }))).toBe('risky');
     expect(risk(enter, field('Search', 'Discord', {}, win('Discord', 'Find', true)))).toBe('risky');
@@ -443,7 +440,7 @@ describe('describeAgentAction', () => {
     expect(describeAgentAction({ action: 'type', element: 'e2', text: 'hello' }, discord)).toBe('Typing "hello" into Message #general in Discord');
     expect(describeAgentAction({ action: 'type', text: 'hello' }, discord, 'approval')).toBe('Type "hello" into Message #general in Discord');
     expect(describeAgentAction({ action: 'keys', combo: 'control+shift+tab' }, discord)).toBe('Pressing Ctrl+Shift+Tab in Discord');
-    expect(describeAgentAction({ action: 'keys', combo: 'Return' }, discord, 'approval')).toBe('Press Enter in Discord');
+    expect(describeAgentAction({ action: 'keys', combo: 'Return' }, discord, 'approval')).toBe('Press Enter in Message #general in Discord');
     expect(describeAgentAction({ action: 'scroll', direction: 'down' }, discord)).toBe('Scrolling down in Discord');
     expect(describeAgentAction({ action: 'wait', seconds: 3 }, discord)).toBe('Waiting 3 seconds');
     expect(describeAgentAction({ action: 'open_app', name: 'Spotify' }, discord, 'approval')).toBe('Open Spotify');
@@ -563,7 +560,7 @@ describe('review fixes', () => {
       expect(risk(keys('enter'), obs(f, win(p))), p).toBe('blocked');
     }
     for (const p of ['searchui', 'shellexperiencehost', 'flow.launcher', 'powertoys.powerlauncher', 'powertoys.cmdpal.ui', 'raycast', 'everything', 'listary', 'keypirinha']) {
-      expect(risk(keys('enter', { risky: false }), obs([el({ id: 'e1', name: 'Search', editable: true, focused: true })], win(p))), p).toBe('risky');
+      expect(risk(keys('enter', { risky: false }), obs([el({ id: 'e1', name: 'Search', editable: true, focused: true })], win(p))), p).toBe('refused');
     }
   });
 
@@ -841,5 +838,81 @@ describe('a window about paying', () => {
   it('is not fooled by words that only look alike, or by other risky words in a title', () => {
     for (const title of ['Playback', 'Repay', 'Payload viewer', 'Display settings', 'Keyboard layout', 'Buyer guide', 'Check the outline', 'Sort order',
       'How to delete a file - Chrome']) for (const action of press) expect(risk(action, on(title, 'Button', 'Next')), title).toBe('safe');
+  });
+});
+
+describe('what Enter and Space act on', () => {
+  const press = (combo: string, extra: object = {}) => ({ action: 'keys', combo, ...PLAIN, ...extra }) as AgentAction;
+  const on = (element: Partial<AgentElement>, window = win('chrome')) => obs([el({ id: 'e1', focused: true, ...element })], window);
+  const title = (combo: string, o: AgentObservation) => describeAgentAction(press(combo), o, 'approval');
+
+  it('names the focused control on the card, worded like a click', () => {
+    expect(title('space', on({ kind: 'Button', name: 'Pay now' }))).toBe('Press Space on Pay now in Chrome');
+    expect(title('enter', on({ name: 'Message #general', editable: true }, win('Discord')))).toBe('Press Enter in Message #general in Discord');
+    expect(title('enter', on({ kind: 'Button', name: 'OK', context: 'Delete message' }, win('Discord')))).toBe('Press Enter on OK in Delete message (Discord)');
+    expect(title('space', on({ kind: 'Button', name: 'OK' }, win('explorer', 'Delete this file?', true)))).toBe('Press Space on OK in Delete this file? (Explorer)');
+    expect(title('enter', on({ name: 'File name', editable: true }, win('notepad', 'Save As', true)))).toBe('Press Enter in File name in Save As (Notepad)');
+    expect(title('delete', on({ kind: 'ListItem', name: 'report.docx' }, win('explorer')))).toBe('Press Delete on report.docx in Explorer');
+    expect(title('alt+f4', on({ kind: 'ListItem', name: 'report.docx' }, win('explorer')))).toBe('Press Alt+F4 in Explorer');
+  });
+
+  it('says plainly when nothing can be named', () => {
+    expect(title('enter', on({ kind: 'Button', name: '' }))).toBe('Press Enter on an unnamed Button in Chrome');
+    expect(title('enter', obs([], win('chrome')))).toBe('Press Enter on an unknown control in Chrome');
+    expect(title('space', obs([el({ id: 'e1', kind: 'Button', name: 'A', focused: true }), el({ id: 'e2', kind: 'Button', name: 'B', focused: true })], win('chrome')))).toBe('Press Space on an unknown control in Chrome');
+    expect(title('enter', on({ name: 'PIN', secret: true, editable: true }))).toBe('Press a key in a protected field in Chrome');
+  });
+
+  it('refuses every Enter where what is typed gets run, except for the path of a local folder', () => {
+    const address = (value: string | undefined, process = 'explorer', more: Partial<AgentElement> = {}, w = win(process)) =>
+      on({ name: 'Address Bar', editable: true, ...(value === undefined ? {} : { value }), ...more }, w);
+    for (const value of [undefined, '', 'cmd', 'calc.exe', 'powershell -c x', 'C:\\Windows\\System32\\cmd.exe', '"C:\\Windows"', 'C:\\Windows /c x', '%TEMP%\\x', '\\\\server\\share',
+      '\\\\?\\C:\\x', 'C:\\a\\..\\b', 'C:\\a\nb', 'C:\\x\u202egnp', 'C:', 'C:x', 'ms-settings:', 'https://example.com', ' C:\\Windows', 'C:\\Windows ', 'C:\\a:b', 'C:\\a.\\b', 'C:\\tool.bat', '1:\\x']) {
+      for (const combo of ['enter', 'ctrl+enter', 'shift+enter', 'alt+enter', 'ctrl+shift+enter']) expect(risk(press(combo), address(value)), `${combo} ${value}`).toBe('refused');
+    }
+    for (const value of ['C:\\', 'C:\\Users\\Ana\\Downloads', 'D:\\My files\\v1.2\\', 'C:\\Users\\محمد']) {
+      expect(risk(press('enter'), address(value)), value).toBe('safe');
+      expect(risk(press('ctrl+shift+enter'), address(value)), value).toBe('refused');
+      // The Run box and Start show what they found first, so they still ask.
+      expect(risk(press('enter'), address(value, 'SearchHost'))).toBe('risky');
+      expect(risk(press('enter'), address(value, 'explorer', { name: 'Open:' }, win('explorer', 'Run', true)))).toBe('risky');
+    }
+    // Cut off, so the rest is unknown.
+    expect(risk(press('enter'), address('C:\\Users', 'explorer', { valueCut: true }))).toBe('refused');
+    for (const process of ['SearchHost', 'SearchApp', 'StartMenuExperienceHost.exe', 'PowerToys.CmdPal.UI', 'raycast']) {
+      expect(risk(press('enter'), address('notepad', process, { name: 'Search' })), process).toBe('refused');
+      expect(risk(press('enter'), obs([], win(process))), process).toBe('refused');
+    }
+    // "Run new task" in Task Manager, and the address bar inside another app's file dialog.
+    expect(risk(press('enter'), address('cmd', 'Taskmgr', { name: 'Open:' }, win('Taskmgr', 'Create new task', true)))).toBe('refused');
+    expect(risk(press('enter'), address('cmd', 'notepad', { name: 'Address' }, win('notepad', 'Open', true)))).toBe('refused');
+    expect(risk(press('enter'), address('cmd', 'notepad', { name: 'Adresse', automationId: '41477' }, win('notepad', 'Öffnen', true)))).toBe('refused');
+    expect(risk({ action: 'type', element: 'e1', text: 'cmd\n' }, address('', 'PowerToys.CmdPal.UI', { multiline: true }))).toBe('refused');
+    // Searching for files, opening one, and a page's own form are other things.
+    expect(risk(press('enter'), address('cats', 'explorer', { name: 'Search Documents' }))).toBe('risky');
+    expect(risk(press('enter'), on({ kind: 'ListItem', name: 'Photos' }, win('explorer')))).toBe('safe');
+    expect(risk(press('enter'), address('1 Main Street', 'chrome', { name: 'Address' }))).toBe('risky');
+  });
+
+  it('does not press the OK of the Run box either', () => {
+    const run = (id: string, name: string) => obs([el({ id: 'e1', kind: 'Button', name, automationId: id, focused: true }), el({ id: 'e2', kind: 'ComboBox', name: 'Öffnen:', automationId: '12298' })], win('explorer', 'Ausführen', true));
+    for (const action of [{ action: 'click', element: 'e1', ...PLAIN } as AgentAction, press('enter'), press('space')]) {
+      expect(risk(action, run('1', 'OK'))).toBe('refused');
+      expect(risk(action, run('2', 'Abbrechen'))).toBe('safe');
+    }
+  });
+
+  it('says in the AI’s own words why it asks, when only those words are the reason', () => {
+    const ok = on({ kind: 'Button', name: 'Enviar' }, win('Mensajes'));
+    const why = (extra: object, o = ok) => agentStatedReason(press('enter', extra), o);
+    expect(why({ effect: 'Delete the message' })).toEqual({ says: 'Delete the message' });
+    expect(why({ risky: true, effect: 'Close the note' })).toEqual({ says: 'Close the note' });
+    expect(why({ english: 'Send', effect: 'Finish this' })).toEqual({ says: 'Send: Finish this' });
+    expect(why({ effect: undefined })).toEqual({ note: 'The AI didn’t say clearly what this does, so I’m asking you.' });
+    expect(why({ effect: `Delete ${'x'.repeat(190)}` })).toEqual({ says: `Delete ${'x'.repeat(113)}` });
+    expect(agentStatedReason({ action: 'scroll', direction: 'down', risky: true }, ok)).toEqual({ note: 'The AI marked this step as risky.' });
+    // The code has its own reason, or there is no card at all.
+    expect(why({ effect: 'Delete the message' }, on({ kind: 'Button', name: 'Send' }))).toBeUndefined();
+    expect(why({})).toBeUndefined();
   });
 });

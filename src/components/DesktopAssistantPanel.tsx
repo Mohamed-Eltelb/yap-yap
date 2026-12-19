@@ -203,6 +203,12 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 {state.command && <p className="yy-assistant-command-where" dir="auto">In {state.command}</p>}
                 {agent.says && <p dir="auto">The AI says: {agent.says}</p>}
                 {agent.text !== undefined && <code dir="auto" tabIndex={0} aria-label="Text to type">{agent.text}</code>}
+                {agent.field !== undefined && (
+                  <>
+                    <p>In the field now:</p>
+                    <code dir="auto" tabIndex={0} aria-label="Text in the field">{agent.field}</code>
+                  </>
+                )}
                 {agent.notes.map(note => <p key={note}>{note}</p>)}
               </div>
             ) : state.click
