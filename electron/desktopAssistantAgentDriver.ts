@@ -405,7 +405,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       const now = foreground();
       if (windowId.test(now) && now !== before && !deps.ownWindow(now) && shown(now)) return { ok: true };
       await pause(OPEN_POLL_MS, signal);
-      if (signal.aborted) return WORDS.CANCELLED;
+      if (signal.aborted) return { ...WORDS.CANCELLED, already: 'opened' };
     }
     return there ? { ok: true } : { ok: true, note: 'Its window has not come to the front yet.' };
   };

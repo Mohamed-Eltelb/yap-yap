@@ -12,7 +12,7 @@ import {
 } from './desktopAssistantAgentActions';
 
 /** What had already happened when a step did not finish. */
-export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'unknown';
+export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'opened' | 'unknown';
 /** `note`: it worked, but the model should know something about it. */
 export type AgentActResult = { ok: true; note?: string } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string; already?: AgentAlready };
 
@@ -82,10 +82,11 @@ const ALREADY: Record<AgentAlready, string> = {
   'maybe-pressed': 'The key may already have been pressed.',
   clicked: 'The click had already happened.',
   'maybe-clicked': 'The click may already have happened.',
+  opened: 'The app was already opened.',
   unknown: 'The last step may already have happened.',
 };
 /** What a step that worked has done, when the task was stopped before it could say so. */
-const DONE_BY: Partial<Record<AgentAction['action'], AgentAlready>> = { click: 'clicked', click_at: 'clicked', keys: 'pressed', type: 'typed-all' };
+const DONE_BY: Partial<Record<AgentAction['action'], AgentAlready>> = { click: 'clicked', click_at: 'clicked', keys: 'pressed', type: 'typed-all', open_app: 'opened' };
 /** The last message, with what cannot be undone instead of a "nothing else". */
 export function withAlready(message: string, already: AgentAlready | undefined): string {
   if (!already) return message;

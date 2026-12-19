@@ -766,6 +766,8 @@ describe('runDesktopAssistantAgent', () => {
       ['a key', '{"action":"keys","combo":"tab"}', { ok: true }, 'Stopped. The key was already pressed.'],
       ['a whole text', '{"action":"type","element":"e2","text":"hi"}', { ok: true }, 'Stopped. The text was already typed.'],
       ['half a text', '{"action":"type","element":"e2","text":"hi"}', { ok: false, kind: 'failed', reason: 'Stopped.', already: 'typed' }, 'Stopped. Part of the text was already typed.'],
+      ['an app that opened', '{"action":"open_app","name":"Paint"}', { ok: true }, 'Stopped. The app was already opened.'],
+      ['an app whose window was still being waited for', '{"action":"open_app","name":"Paint"}', { ok: false, kind: 'failed', reason: 'Stopped.', already: 'opened' }, 'Stopped. The app was already opened.'],
       ['scrolling', '{"action":"scroll","direction":"down"}', { ok: true }, STOPPED],
     ])('says truthfully what a stop came too late for: %s', async (_name, reply, late, message) => {
       const act = vi.fn((_a: AgentAction, _o: AgentObservation, signal: AbortSignal) => new Promise<AgentActResult>((resolve) => signal.addEventListener('abort', () => setTimeout(() => resolve(late), 60))));

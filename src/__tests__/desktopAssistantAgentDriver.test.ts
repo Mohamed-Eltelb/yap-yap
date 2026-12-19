@@ -512,7 +512,7 @@ describe('after opening an app', () => {
     const t = open();
     await t.after(1_000);
     t.stop.abort();
-    expect(await t.after(0)).toMatchObject({ ok: false, reason: 'Stopped.' });
+    expect(await t.after(0)).toMatchObject({ ok: false, reason: 'Stopped.', already: 'opened' });
     expect(await open({ openApp: async () => false }).after(0)).toMatchObject({ ok: false, kind: 'failed' });
   });
 });
