@@ -235,6 +235,15 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     });
   });
 
+  it('leaves no taskbar button behind after the card of an ordinary click', async () => {
+    const { t } = await spoken('unknown', 'click Next');
+    expect(t.state()).toMatchObject({ phase: 'preview', click: true });
+    const panel = t.panel as unknown as TestWindow;
+    expect(panel).toMatchObject({ focusable: false, onTaskbar: false });
+    t.press('reject', (t.state() as { token: string }).token);
+    expect(panel).toMatchObject({ focusable: true, onTaskbar: false });
+  });
+
   it('changes nothing when the setting was never received', async () => {
     const close = async (text: string) => {
       const { t } = await spoken('unknown', text);

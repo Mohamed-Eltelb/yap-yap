@@ -143,9 +143,7 @@ export function createDesktopAssistant(deps: {
     closeGlow: () => markup.close(),
     setPassive: passive => {
       if (!overlay || overlay.isDestroyed()) return;
-      overlay.setFocusable(!passive);
-      // On Windows that also gives a focusable window a taskbar button, which the panel never has.
-      overlay.setSkipTaskbar(true);
+      setPanelFocusable(!passive);
       // If the user clicked the panel before, the window behind it is the one the task is about.
       if (passive && overlay.isFocused()) overlay.blur();
     },
@@ -467,7 +465,15 @@ export function createDesktopAssistant(deps: {
     if (!clickPreview) return;
     clickPreview = false;
     markup.close();
-    if (overlay && !overlay.isDestroyed()) overlay.setFocusable(true);
+    setPanelFocusable(true);
+  }
+
+  /** Off while a click on the panel must not take the focus from the window being worked on. */
+  function setPanelFocusable(on: boolean) {
+    if (!overlay || overlay.isDestroyed()) return;
+    overlay.setFocusable(on);
+    // On Windows that also gives a focusable window a taskbar button, which the panel never has.
+    overlay.setSkipTaskbar(true);
   }
 
   function highlightBounds(physical: { left: number; top: number; right: number; bottom: number }) {
@@ -796,7 +802,7 @@ export function createDesktopAssistant(deps: {
     } else if ('ownedButton' in action) {
       // Clicking Approve must not itself move focus away from the verified app.
       clickPreview = true;
-      overlay?.setFocusable(false);
+      setPanelFocusable(false);
       update({ id, phase: 'preview', token, title: 'Click Settings', command: 'Yap Yap', click: true });
     } else if ('shell' in action) {
       // The prompt asks for read-only commands, but only code can be trusted to say when one is not.
@@ -805,7 +811,7 @@ export function createDesktopAssistant(deps: {
         ...(isReadOnlyDesktopAssistantCommand(action.shell) && !reachesAnotherComputer(action.shell) ? {} : { changes: true as const }) });
     } else if ('control' in action) {
       clickPreview = true;
-      overlay?.setFocusable(false);
+      setPanelFocusable(false);
       update({ id, phase: 'preview', token, title: `Click ${action.control.name}`, command: action.control.window || 'Active window', click: true });
     } else {
       update({ id, phase: 'preview', token, title: 'Open this installed app', command: action.app.label, opening: true });
