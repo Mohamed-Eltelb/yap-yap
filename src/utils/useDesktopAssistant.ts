@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
-import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
+import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { askDesktopAssistantImage, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
@@ -8,6 +8,7 @@ import { startAudioRecording, type RecorderSession, type RecorderTaps } from './
 import { startLiveTranscription, type LiveTranscription } from '../services/live';
 import { transcribeRecording } from '../services/live/transcribe';
 import { MicrophoneBusyError } from './microphoneLease';
+import { createDesktopAssistantAgentOwner, type AgentOwnerOptions } from './desktopAssistantAgentOwner';
 import { boundDesktopAssistantAnswer, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
 
 export const ASSISTANT_QUIET_LEAD_IN_MS = 15_000;
@@ -28,7 +29,7 @@ interface Turn {
   voicedFrames: number;
 }
 
-interface AssistantOptions {
+interface AssistantOptions extends AgentOwnerOptions {
   active: boolean;
   provider: ProviderConfig | undefined;
   answerProvider?: ProviderConfig;
@@ -51,6 +52,7 @@ interface AssistantOptions {
 export function useDesktopAssistant(options: AssistantOptions) {
   const latest = useRef(options);
   latest.current = options;
+  const agentOwner = useRef<ReturnType<typeof createDesktopAssistantAgentOwner>>(undefined);
   useEffect(() => {
     const bridge = window.yapyap?.desktopAssistant;
     if (!options.active || !bridge) return;
@@ -58,6 +60,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
     let session: string | undefined;
     let regionProvider: { id: string; target: DesktopAssistantImageTarget } | undefined;
     let previous: { question: string; answer: string }[] = [];
+    const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current);
     const clearTimers = (current: Turn) => {
       clearTimeout(current.idle);
       clearTimeout(current.max);
@@ -219,7 +222,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
         let lastPreview = '';
         const result = await processTranscriptWithLlm(transcript, 'ask', provider, {
           targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
-          desktopAssistant: { previous, appNotFound, commands: latest.current.commands },
+          desktopAssistant: { previous, appNotFound, commands: latest.current.commands,
+            ...(latest.current.agent === undefined ? {} : { agent: latest.current.agent ? 'on' : 'offer' }) },
           signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]),
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted) return;
@@ -245,6 +249,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
           return;
         }
         if (!result.searchedWeb) {
+          const marker = desktopAssistantTaskMarker(output);
+          if (marker && agent.propose(current.id, marker, previous)) return;
           if (output.trim() === desktopAssistantDrawMarker) {
             bridge?.ownerUpdate({ id: current.id, phase: 'mark-screen' });
             return;
@@ -307,6 +313,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
     }
 
     const stop = bridge.onOwnerEvent(event => {
+      agent.onEvent(event);
       if (event.kind === 'start') {
         regionProvider = undefined;
         if (session !== event.session) previous = [];
@@ -359,6 +366,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
     });
     bridge.ownerReady();
-    return () => { stop(); cancel(); };
+    return () => { stop(); cancel(); agent.stop(); agentOwner.current = undefined; };
   }, [options.active]);
+  // After the effect above, so that main hears "ready" first.
+  useEffect(() => agentOwner.current?.settingChanged());
 }

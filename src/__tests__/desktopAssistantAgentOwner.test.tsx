@@ -1,0 +1,213 @@
+// @vitest-environment jsdom
+import { act, cleanup, render } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
+import type { ModelObservation } from '../../electron/desktopAssistantAgentActions';
+import { createDefaultProviders } from '../services/providers/catalog';
+import type { ProviderConfig } from '../types/app';
+import { desktopAssistantAgentDestinations } from '../utils/desktopAssistantAgentOwner';
+import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS } from '../utils/useDesktopAssistant';
+
+const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), next: vi.fn() }));
+vi.mock('../services/live', () => ({ startLiveTranscription: vi.fn() }));
+vi.mock('../utils/audioRecorder', () => ({ startAudioRecording: mocks.record }));
+vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, nextDesktopAssistantAgentStep: mocks.next }));
+
+const openai: ProviderConfig = { ...createDefaultProviders().openai, apiKey: 'fixture-key', llmModel: 'model-a' };
+const imageTarget = (destination: string) => ({ target: { provider: { ...openai }, model: 'eyes', base: 'https://example.com', destination } });
+const observation = { window: { title: 'T', process: 'p' }, elements: [], windows: [] } as unknown as ModelObservation;
+
+type Props = { agent?: boolean; provider?: ProviderConfig; image?: ReturnType<typeof imageTarget> | { reason: string }; onEnableAgent?: () => void; active?: boolean };
+function Owner({ agent, provider = openai, image, onEnableAgent, active = true }: Props) {
+  useDesktopAssistant({
+    active, agent, onEnableAgent, provider: openai, answerProvider: provider, imageModel: image,
+    microphoneId: 'default', strongNoiseReduction: false, spokenLanguages: [], languageVariants: [],
+  });
+  return null;
+}
+
+let emit: (event: AssistantOwnerEvent) => void;
+let reports: AssistantOwnerUpdate[];
+type WithPhase<U, P> = U extends { phase: infer Q } ? (P extends Q ? U : never) : never;
+const of = <P extends AssistantOwnerUpdate['phase']>(phase: P) => reports.filter(r => r.phase === phase) as WithPhase<AssistantOwnerUpdate, P>[];
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  vi.resetAllMocks();
+  reports = [];
+  Object.defineProperty(window, 'yapyap', { configurable: true, value: { desktopAssistant: {
+    ownerReady: () => reports.push({ phase: 'ready' } as never), ownerUpdate: (u: AssistantOwnerUpdate) => reports.push(u),
+    onOwnerEvent: (cb: typeof emit) => { emit = cb; return vi.fn(); },
+  } } });
+});
+afterEach(() => { cleanup(); delete window.yapyap; vi.useRealTimers(); });
+
+/** Says something, and lets the model answer it with `reply`. */
+async function ask(reply: string, id = 'a', searchedWeb = false) {
+  mocks.record.mockResolvedValueOnce({ cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
+    stop: async () => ({ blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true }) });
+  mocks.transcribe.mockResolvedValueOnce('Mute me in the call.');
+  mocks.answer.mockResolvedValueOnce({ finalText: reply, answer: reply, searchedWeb });
+  await act(async () => emit({ kind: 'start', id, session: 's' }));
+  const frame = mocks.record.mock.calls.at(-1)![2].onSpeechFrame;
+  frame(true); frame(true); frame(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+  await act(async () => emit({ kind: 'ask', id }));
+}
+const step = (task: string, id = 'step-1', extra = {}) => act(async () => emit({
+  kind: 'agent-step', id: 'a', session: 's', task, step: id, request: 'Mute me in the call.', steps: [], observation, ...extra }));
+
+it('says nothing about tasks, to main or to the model, without the option', async () => {
+  render(<Owner />);
+  await ask('[[YAP_TASK]]');
+  expect(of('agent-setting')).toEqual([]);
+  expect(mocks.answer.mock.calls[0][3].desktopAssistant).not.toHaveProperty('agent');
+  expect(of('propose-task')).toEqual([]);
+  expect(JSON.stringify(reports)).not.toContain('YAP_TASK');
+});
+
+it.each([[true, 'on'], [false, 'offer']] as const)('tells the model about tasks when the setting is %s', async (agent, expected) => {
+  render(<Owner agent={agent} />);
+  await ask('Hello.');
+  expect(mocks.answer.mock.calls[0][3].desktopAssistant).toMatchObject({ agent: expected });
+});
+
+it('proposes a task or the offer with its destinations, and only for its own marker', async () => {
+  const image = imageTarget('Gemini · eyes');
+  const view = render(<Owner agent image={image} />);
+  await ask('[[YAP_TASK]]');
+  expect(of('propose-task')).toEqual([{ phase: 'propose-task', id: 'a', task: expect.any(String), destinations: { text: 'OpenAI · model-a', image: 'Gemini · eyes' } }]);
+  await ask('[[YAP_TASK_OFFER]]', 'b');
+  expect(of('task-offer')).toEqual([]);
+  view.rerender(<Owner agent={false} image={image} />);
+  await ask('[[YAP_TASK]]', 'c');
+  expect(of('propose-task')).toHaveLength(1);
+  await ask('[[YAP_TASK_OFFER]]', 'd');
+  expect(of('task-offer')).toEqual([{ phase: 'task-offer', id: 'd', task: expect.any(String), destinations: { text: 'OpenAI · model-a', image: 'Gemini · eyes' } }]);
+  expect(of('task-offer')[0].task).not.toBe(of('propose-task')[0].task);
+});
+
+it.each([['[[YAP_TASK]]', true], ['[[YAP_TASK_OFFER]]', false]])('ignores %s after a web search and never shows it', async (marker, agent) => {
+  render(<Owner agent={agent} />);
+  await ask(marker, 'a', true);
+  expect([...of('propose-task'), ...of('task-offer')]).toEqual([]);
+  expect(JSON.stringify(reports)).not.toContain('YAP_TASK');
+  expect(of('answered')).toHaveLength(1);
+});
+
+it('answers a step from the frozen copies, whatever changes in the settings', async () => {
+  const before = { ...openai };
+  const image = imageTarget('Gemini · eyes');
+  const view = render(<Owner agent provider={before} image={image} />);
+  await ask('[[YAP_TASK]]');
+  const { task } = of('propose-task')[0];
+  // Also when the settings object itself is changed in place.
+  before.apiKey = 'changed-in-place';
+  image.target.model = 'changed-in-place';
+  const other = { ...createDefaultProviders().groq, apiKey: 'other-key', llmModel: 'model-z', baseUrl: 'https://other.example' };
+  view.rerender(<Owner agent provider={other} image={imageTarget('Other · eyes')} />);
+  mocks.next.mockResolvedValue('{"action":"done"}');
+  await step(task, 'step-1', { pngDataUrl: 'data:image/png;base64,AA' });
+  const [provider, request, steps, seen, signal, , picture] = mocks.next.mock.calls[0];
+  expect(provider).toMatchObject({ id: 'openai', apiKey: 'fixture-key', llmModel: 'model-a' });
+  expect([request, steps, seen]).toEqual(['Mute me in the call.', [], observation]);
+  expect(signal).toBeInstanceOf(AbortSignal);
+  expect(picture).toEqual({ target: expect.objectContaining({ model: 'eyes', destination: 'Gemini · eyes' }), pngDataUrl: 'data:image/png;base64,AA' });
+  expect(of('agent-reply')).toEqual([{ phase: 'agent-reply', id: 'a', task, step: 'step-1', text: '{"action":"done"}' }]);
+
+  await ask('[[YAP_TASK]]', 'b');
+  const second = of('propose-task')[1];
+  expect(second.destinations).toEqual({ text: expect.stringContaining('other.example'), image: 'Other · eyes' });
+  await step(second.task, 'step-2');
+  expect(mocks.next.mock.calls[1][0]).toMatchObject({ id: 'groq', apiKey: 'other-key' });
+  expect(mocks.next.mock.calls[1][6]).toBeUndefined();
+
+  await act(async () => emit({ kind: 'agent-end', task }));
+  await step(task, 'step-3');
+  expect(mocks.next).toHaveBeenCalledTimes(2);
+  expect(of('agent-reply').at(-1)).toEqual({ phase: 'agent-reply', id: 'a', task, step: 'step-3' });
+});
+
+it('replies without text when the provider fails or the task is unknown', async () => {
+  render(<Owner agent />);
+  await ask('[[YAP_TASK]]');
+  const { task } = of('propose-task')[0];
+  mocks.next.mockRejectedValueOnce(new Error('secret detail'));
+  await step(task);
+  await step('unknown', 'step-2');
+  expect(of('agent-reply')).toEqual([{ phase: 'agent-reply', id: 'a', task, step: 'step-1' }, { phase: 'agent-reply', id: 'a', task: 'unknown', step: 'step-2' }]);
+  expect(mocks.next).toHaveBeenCalledOnce();
+});
+
+it('aborts the request in flight when the task ends, the setting goes off or the session is cancelled', async () => {
+  for (const how of ['end', 'setting', 'cancel'] as const) {
+    reports = [];
+    const view = render(<Owner agent />);
+    await ask('[[YAP_TASK]]');
+    const { task } = of('propose-task')[0];
+    let answer: (text: string) => void = () => {};
+    mocks.next.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await step(task);
+    const signal: AbortSignal = mocks.next.mock.calls.at(-1)![4];
+    expect(signal.aborted).toBe(false);
+    if (how === 'end') await act(async () => emit({ kind: 'agent-end', task }));
+    else if (how === 'cancel') await act(async () => emit({ kind: 'cancel', id: 'a', session: 's' }));
+    else view.rerender(<Owner agent={false} />);
+    expect(signal.aborted).toBe(true);
+    await act(async () => answer('{"action":"done"}'));
+    expect(of('agent-reply')).toEqual([]);
+    view.unmount();
+  }
+});
+
+it('tells main about the setting when ready, on every change, and when it stops being the owner', () => {
+  const view = render(<Owner agent={false} />);
+  expect(reports).toEqual([{ phase: 'ready' }, { phase: 'agent-setting', on: false }]);
+  view.rerender(<Owner agent={false} />);
+  expect(of('agent-setting')).toHaveLength(1);
+  view.rerender(<Owner agent />);
+  expect(of('agent-setting').at(-1)).toEqual({ phase: 'agent-setting', on: true, destinations: { text: 'OpenAI · model-a' } });
+  view.rerender(<Owner agent provider={{ ...openai, llmModel: 'model-b' }} />);
+  expect(of('agent-setting').at(-1)?.destinations).toEqual({ text: 'OpenAI · model-b' });
+  view.rerender(<Owner agent provider={{ ...openai, llmModel: 'model-b' }} image={imageTarget('Gemini · eyes')} />);
+  expect(of('agent-setting').at(-1)?.destinations).toEqual({ text: 'OpenAI · model-b', image: 'Gemini · eyes' });
+  expect(of('agent-setting')).toHaveLength(4);
+  view.rerender(<Owner agent active={false} />);
+  expect(of('agent-setting').at(-1)).toEqual({ phase: 'agent-setting', on: false });
+});
+
+it('confirms "Turn on" only once the setting reads on, with the nonce and the destinations of the card', async () => {
+  const onEnableAgent = vi.fn();
+  const view = render(<Owner agent={false} onEnableAgent={onEnableAgent} />);
+  await ask('[[YAP_TASK_OFFER]]');
+  const { task, destinations } = of('task-offer')[0];
+  view.rerender(<Owner agent={false} onEnableAgent={onEnableAgent} provider={{ ...openai, llmModel: 'model-b' }} />);
+  await act(async () => emit({ kind: 'enable-agent', id: 'a', session: 's', task, nonce: 'nonce-1' }));
+  expect(onEnableAgent).toHaveBeenCalledOnce();
+  expect(of('agent-setting').every(s => !s.on)).toBe(true);
+  view.rerender(<Owner agent onEnableAgent={onEnableAgent} provider={{ ...openai, llmModel: 'model-b' }} />);
+  // First the confirmation for this task, then what the settings say now, which is what the next task is compared with.
+  expect(of('agent-setting').filter(s => s.on)).toEqual([
+    { phase: 'agent-setting', on: true, destinations, confirms: 'nonce-1' },
+    { phase: 'agent-setting', on: true, destinations: { text: 'OpenAI · model-b' } },
+  ]);
+  view.rerender(<Owner agent onEnableAgent={onEnableAgent} />);
+  expect(of('agent-setting').filter(s => s.confirms)).toHaveLength(1);
+  mocks.next.mockResolvedValueOnce('{}');
+  await step(task);
+  expect(mocks.next.mock.calls[0][0]).toMatchObject({ llmModel: 'model-a' });
+});
+
+it('does not turn anything on for a task it does not know', async () => {
+  const onEnableAgent = vi.fn();
+  render(<Owner agent={false} onEnableAgent={onEnableAgent} />);
+  await ask('Hello.');
+  await act(async () => emit({ kind: 'enable-agent', id: 'a', session: 's', task: 'unknown', nonce: 'n' }));
+  expect(onEnableAgent).not.toHaveBeenCalled();
+});
+
+it('names a destination by provider, address when it is not the usual one, and model', () => {
+  expect(desktopAssistantAgentDestinations(openai, undefined)).toEqual({ text: 'OpenAI · model-a' });
+  expect(desktopAssistantAgentDestinations({ ...openai, baseUrl: 'https://proxy.example/v1' }, { reason: 'none' })).toEqual({ text: 'OpenAI (proxy.example) · model-a' });
+  expect(desktopAssistantAgentDestinations({ ...openai, apiKey: '' }, undefined)).toBeUndefined();
+  expect(desktopAssistantAgentDestinations(undefined, undefined)).toBeUndefined();
+});

@@ -1,0 +1,127 @@
+// The renderer's half of agent mode. Main drives the mouse and keyboard; this page holds the AI providers. It keeps a
+// frozen copy of them for each task, so changing the settings never redirects a task that has started.
+import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
+import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
+import { nextDesktopAssistantAgentStep, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import type { ProviderConfig } from '../types/app';
+
+type ImageModel = { target: DesktopAssistantImageTarget } | { reason: string };
+type Previous = readonly { question: string; answer: string }[];
+
+export type AgentOwnerOptions = {
+  /** The saved setting. Undefined means this build does not offer tasks, and nothing here says a word. */
+  agent?: boolean;
+  /** Saves the setting as on. The task waits until `agent` reads true. */
+  onEnableAgent?(): void;
+  answerProvider?: ProviderConfig;
+  imageModel?: ImageModel;
+};
+
+/** Where a task's requests would go, in the words the user reads. Undefined when no AI provider can take them. */
+export function desktopAssistantAgentDestinations(provider: ProviderConfig | undefined, imageModel: ImageModel | undefined): AgentDestinations | undefined {
+  if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) return undefined;
+  const meta = PROVIDER_CATALOG[provider.id];
+  const usual = (meta.defaultBaseUrl ?? '').replace(/\/+$/, '');
+  const base = (provider.baseUrl?.trim() || usual).replace(/\/+$/, '');
+  let host = '';
+  try { host = new URL(base).host; } catch { /* the request itself reports a bad address */ }
+  const where = host && (provider.id === 'custom' || base !== usual) ? `${provider.name} (${host})` : provider.name;
+  const model = provider.llmModel?.trim() || meta.llmModels[0]?.id || '';
+  return {
+    text: `${where} · ${model}`.slice(0, 120),
+    ...(imageModel && 'target' in imageModel ? { image: imageModel.target.destination } : {}),
+  };
+}
+
+const OFF = 'off';
+
+type Frozen = {
+  provider: ProviderConfig;
+  image?: DesktopAssistantImageTarget;
+  destinations: AgentDestinations;
+  previous: Previous;
+  request?: AbortController;
+};
+
+export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUpdate) => void, options: () => AgentOwnerOptions) {
+  const tasks = new Map<string, Frozen>();
+  /** What main was told last: OFF, or the destinations. */
+  let said: string | undefined;
+  let confirming: { task: string; nonce: string } | undefined;
+
+  function forget(task: string) {
+    tasks.get(task)?.request?.abort();
+    tasks.delete(task);
+    if (confirming?.task === task) confirming = undefined;
+  }
+  const forgetAll = () => { for (const task of [...tasks.keys()]) forget(task); };
+
+  async function answerStep(event: Extract<AssistantOwnerEvent, { kind: 'agent-step' }>) {
+    const reply = (text?: string) => send({ phase: 'agent-reply', id: event.id, task: event.task, step: event.step, ...(text !== undefined ? { text } : {}) });
+    const frozen = tasks.get(event.task);
+    if (!frozen) { reply(); return; }
+    frozen.request?.abort();
+    const request = frozen.request = new AbortController();
+    let text: string | undefined;
+    try {
+      text = await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
+        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl } : undefined);
+    } catch { /* main says that there was no answer */ }
+    if (!request.signal.aborted) reply(text);
+  }
+
+  return {
+    /** Tells main about the saved setting when it or a destination changed. Call it after every render. */
+    settingChanged() {
+      const { agent, answerProvider, imageModel } = options();
+      if (agent === undefined && said === undefined) return;
+      if (agent !== true) {
+        // Stops this page's own request at once, without waiting for main.
+        if (said !== undefined && said !== OFF) forgetAll();
+        if (said !== OFF) send({ phase: 'agent-setting', on: false });
+        said = OFF;
+        return;
+      }
+      const frozen = confirming && tasks.get(confirming.task);
+      if (confirming && frozen) {
+        send({ phase: 'agent-setting', on: true, destinations: frozen.destinations, confirms: confirming.nonce });
+        said = JSON.stringify(frozen.destinations);
+      }
+      confirming = undefined;
+      const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
+      const now = JSON.stringify(destinations ?? null);
+      if (now === said) return;
+      said = now;
+      send({ phase: 'agent-setting', on: true, ...(destinations ? { destinations } : {}) });
+    },
+    /** Passes the model's marker on as a task. False when the setting does not allow that marker. */
+    propose(id: string, marker: 'task' | 'offer', previous: Previous): boolean {
+      const { agent, answerProvider, imageModel } = options();
+      if (agent !== (marker === 'task')) return false;
+      const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
+      if (!answerProvider || !destinations) return false;
+      const task = crypto.randomUUID();
+      tasks.set(task, structuredClone({
+        provider: answerProvider, destinations, previous: [...previous],
+        ...(imageModel && 'target' in imageModel ? { image: imageModel.target } : {}),
+      }));
+      send({ phase: marker === 'task' ? 'propose-task' : 'task-offer', id, task, destinations });
+      return true;
+    },
+    onEvent(event: AssistantOwnerEvent) {
+      if (event.kind === 'agent-step') void answerStep(event);
+      else if (event.kind === 'agent-end') forget(event.task);
+      else if (event.kind === 'cancel') forgetAll();
+      else if (event.kind === 'enable-agent' && tasks.has(event.task) && options().agent !== undefined) {
+        confirming = { task: event.task, nonce: event.nonce };
+        if (options().agent) this.settingChanged();
+        else options().onEnableAgent?.();
+      }
+    },
+    /** This page no longer owns the assistant. */
+    stop() {
+      forgetAll();
+      if (said !== undefined && said !== OFF) send({ phase: 'agent-setting', on: false });
+    },
+  };
+}
