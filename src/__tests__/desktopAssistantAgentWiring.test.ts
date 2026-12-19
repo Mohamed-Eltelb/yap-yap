@@ -107,7 +107,7 @@ function setup(setting: 'on' | 'off' | 'unknown' = 'on') {
   // The model sees nothing wrong with a press, so a card can only come from the code.
   const decide = async (action: object) => {
     const { id, task, step } = of('agent-step').at(-1)!;
-    tell({ phase: 'agent-reply', id, task, step, text: JSON.stringify({ risky: false, english: 'Open', ...action }) });
+    tell({ phase: 'agent-reply', id, task, step, text: JSON.stringify({ risky: false, english: 'Open', effect: 'Open the page', ...action }) });
     await flush();
   };
   /** The glow is a window of its own, which reports when it is on the screen. */

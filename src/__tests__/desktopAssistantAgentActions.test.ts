@@ -26,7 +26,7 @@ const shot = { pngDataUrl: 'data:image/png;base64,AAAA', width: 1000, height: 60
 const notepadDoc = el({ id: 'e1', kind: 'Document', name: 'Text editor', editable: true, multiline: true, focused: true });
 const risk = (action: AgentAction, o: AgentObservation) => agentActionRisk(action, o);
 /** What a model that sees nothing wrong says about a press, so that a card can only come from the rule under test. */
-const PLAIN = { risky: false, english: 'Open' };
+const PLAIN = { risky: false, english: 'Open', effect: 'Open the page' };
 
 describe('parseAgentAction', () => {
   const o = obs([el({ id: 'e3', kind: 'Button', name: 'Next' }), notepadDoc], win('notepad'), { screenshot: shot });
@@ -71,11 +71,11 @@ describe('parseAgentAction', () => {
     expect(parseAgentAction('{"action":"click","element":"e1"}', undefined as unknown as AgentObservation)).toHaveProperty('error');
   });
 
-  it('keeps the English name of what is pressed, and drops one that cannot be judged', () => {
+  it.each(['english', 'effect'] as const)('keeps "%s" of a press, and drops one that cannot be judged', field => {
     const english = (value: unknown) => {
-      const r = parseAgentAction(JSON.stringify({ action: 'click', element: 'e3', risky: false, english: value }), o);
+      const r = parseAgentAction(JSON.stringify({ action: 'click', element: 'e3', risky: false, [field]: value }), o);
       if ('error' in r) throw new Error(r.error);
-      return r.action.english;
+      return r.action[field];
     };
     expect(english(' Send ')).toBe('Send');
     // Not an error: the click still gets its card, and the user decides.
@@ -86,7 +86,9 @@ describe('parseAgentAction', () => {
 
   it('says what is wrong when a reply holds several actions, and takes none of them', () => {
     const several = ['{"action":"click","element":"e3"}\n{"action":"done","message":"ok"}', '{"action":"done","message":"a } b"} {"action":"done","message":"ok"}',
-      '[{"action":"click","element":"e3"},{"action":"done","message":"ok"}]', '```json\n{"action":"click","element":"e3"}\n```\n```json\n{"action":"wait","seconds":1}\n```'];
+      '[{"action":"click","element":"e3"},{"action":"done","message":"ok"}]', '```json\n{"action":"click","element":"e3"}\n```\n```json\n{"action":"wait","seconds":1}\n```',
+      // A second one that was cut off: the first was written with more to come, so it does not run either.
+      '{"action":"click","element":"e3"}\n{"action":"type","element":"e1","text":"hel', '{"action":"click","element":"e3"} {', '[{"action":"click","element":"e3"},{"action":"do'];
     for (const reply of several) expect(parseAgentAction(reply, o), reply).toEqual({ error: expect.stringMatching(/more than one action/) });
     // Broken for another reason: a text that was cut off, or a real line break inside it.
     for (const reply of ['{"action":"type","text":"a}', '{"action":"type","element":"e1","text":"a\nb"}']) {
@@ -721,29 +723,63 @@ describe('what the model must say about every press', () => {
   const press = { click: { action: 'click', element: 'e1' }, enter: { action: 'keys', combo: 'enter' }, space: { action: 'keys', combo: 'Space' } };
   const on = (name: string, kind = 'Button', process = 'Mensajes') => obs([el({ id: 'e1', kind, name, focused: true })], win(process));
   const says = (base: object, fields: object) => ({ ...base, ...fields }) as AgentAction;
+  const OPEN = { risky: false, english: 'Open', effect: 'Open the page' };
+  const RISKY_WORDS = ['Send', 'Delete', 'Post it now', 'Hang up', 'S\u0435nd', 'Ｓｅｎｄ', 'Sen\u200bd',
+    // Inflected, split or joined words are the same words.
+    'Sends message', 'Deletes the note', 'Sending', 'Submitting', 'Submitted', 'Pays', 'Publishes', 'Replies to Ana', 'Removed', 'Sent', 'Hangs up', 'Logs out', 'Moves to the trash',
+    'S e n d', 'S e n d the message', 'S.e.n.d', 'Sen d it', 'D e l e t e s', 'send_message', 'sendMessage'];
 
-  it.each(Object.entries(press))('asks before %s when its English name is risky, whatever the screen calls it', (_name, base) => {
-    for (const [name, english] of [['Enviar', 'Send'], ['Löschen', 'Delete'], ['Publicar', 'Post it now'], ['Auflegen', 'Hang up'], ['Enviar', 'S\u0435nd'], ['Enviar', 'Ｓｅｎｄ'], ['Enviar', 'Sen\u200bd']]) {
-      expect(risk(says(base, { risky: false, english }), on(name)), english).toBe('risky');
+  it.each(Object.entries(press))('asks before %s when its English name or its effect is risky, whatever the screen calls it', (_name, base) => {
+    for (const words of RISKY_WORDS) {
+      expect(risk(says(base, { ...OPEN, english: words }), on('Enviar')), `english ${words}`).toBe('risky');
+      expect(risk(says(base, { ...OPEN, effect: words }), on('Enviar')), `effect ${words}`).toBe('risky');
     }
-    for (const [name, english] of [['Suivant', 'Next'], ['Weiter', 'Continue'], ['Next', 'Next']]) {
-      expect(risk(says(base, { risky: false, english }), on(name)), english).toBe('safe');
+    for (const [name, english, effect] of [['Suivant', 'Next', 'Go to the next page'], ['Weiter', 'Continue', 'Show the next chapter'], ['Next', 'Next', 'Go to the next page'],
+      ['Ana', 'Ana', 'Open the chat with Ana'], ['Abspielen', 'Play', 'Play the song'], ['山田', 'Yamada', 'Open the chat with 山田']]) {
+      const kind = name === '山田' ? 'ListItem' : 'Button';
+      expect(risk(says(base, { risky: false, english, effect }), on(name, kind)), effect).toBe('safe');
+    }
+  });
+
+  it.each(Object.entries(press))('asks before %s in a foreign dialog or on a foreign paying page, from what it does there', (_name, base) => {
+    const button = (name: string) => [el({ id: 'e1', kind: 'Button', name, focused: true })];
+    for (const [o, english, effect] of [
+      [obs(button('OK'), win('Mensajes', '¿Eliminar el mensaje?', true)), 'OK', 'Delete the message'],
+      [obs(button('Ja'), win('Notizen', 'Notiz löschen', true)), 'Yes', 'Delete the note'],
+      [obs(button('Continuar'), win('chrome', 'Pago - Tienda - Chrome')), 'Continue', 'Pay for the order'],
+    ] as const) {
+      expect(risk(says(base, { risky: false, english, effect }), o), effect).toBe('risky');
+      expect(risk(says(base, { risky: false, english }), o), 'no effect').toBe('risky');
     }
   });
 
   it.each(Object.entries(press))('asks before %s when a field is missing or cannot be used', (_name, base) => {
-    for (const fields of [{}, { risky: false }, { english: 'Next' }, { risky: false, english: '' }, { risky: false, english: '\u200b' }, { risky: false, english: 5 }, { risky: 'false', english: 'Next' },
-      // Not English: the words cannot be read here.
-      { risky: false, english: 'إرسال' }, { risky: false, english: '送信' }]) {
-      expect(risk(says(base, fields), on('Suivant')), JSON.stringify(fields)).toBe('risky');
+    for (const field of ['risky', 'english', 'effect']) {
+      const { [field as 'risky']: _left, ...rest } = OPEN;
+      expect(risk(says(base, rest), on('Suivant')), `no ${field}`).toBe('risky');
+    }
+    expect(risk(says(base, { ...OPEN, risky: 'false' }), on('Suivant'))).toBe('risky');
+    for (const field of ['english', 'effect']) {
+      // Not words, or not words that can be read here.
+      for (const value of ['', '\u200b', 5, null, '.', '123', '...', 'x', 'N e x t', 'إرسال', '送信']) {
+        expect(risk(says(base, { ...OPEN, [field]: value }), on('Suivant')), `${field} ${JSON.stringify(value)}`).toBe('risky');
+      }
     }
     // Also where the name on screen may be in any script.
-    expect(risk(says(base, { risky: false, english: 'أحمد' }), on('أحمد', 'ListItem'))).toBe('risky');
-    expect(risk(says(base, { risky: false, english: 'Ahmed' }), on('أحمد', 'ListItem'))).toBe('safe');
+    expect(risk(says(base, { ...OPEN, english: 'أحمد' }), on('أحمد', 'ListItem'))).toBe('risky');
+    expect(risk(says(base, { ...OPEN, english: 'Ahmed' }), on('أحمد', 'ListItem'))).toBe('safe');
+  });
+
+  it.each(Object.entries(press))('lets %s repeat a name that is only digits or symbols, but still wants its effect in words', (_name, base) => {
+    for (const name of ['7', '+', '٣']) {
+      expect(risk(says(base, { ...OPEN, english: name, effect: 'Enter the number' }), on(name)), name).toBe('safe');
+      expect(risk(says(base, { ...OPEN, english: name, effect: name }), on(name)), name).toBe('risky');
+      expect(risk(says(base, { ...OPEN, english: 'Send' }), on(name)), name).toBe('risky');
+    }
   });
 
   it('can only add a card, never remove one or unblock anything', () => {
-    const calm = { risky: false, english: 'Next' };
+    const calm = { risky: false, english: 'Next', effect: 'Go to the next page' };
     for (const base of Object.values(press)) {
       for (const name of ['Send', 'إرسال', '']) expect(risk(says(base, calm), on(name)), name).toBe('risky');
       expect(risk(says(base, { ...calm, risky: true }), on('Next'))).toBe('risky');
@@ -760,15 +796,17 @@ describe('what the model must say about every press', () => {
   });
 
   it('treats the browser’s own Forward button alike in every language', () => {
-    expect(risk(says(press.click, { risky: false, english: 'Forward' }), on('Avanzar', 'Button', 'chrome'))).toBe('safe');
-    expect(risk(says(press.click, { risky: false, english: 'Forward' }), on('Reenviar', 'Button', 'Correo'))).toBe('risky');
+    const forward = { risky: false, english: 'Forward', effect: 'Go forward to the next page' };
+    expect(risk(says(press.click, forward), on('Avanzar', 'Button', 'chrome'))).toBe('safe');
+    expect(risk(says(press.click, forward), on('Reenviar', 'Button', 'Correo'))).toBe('risky');
+    expect(risk(says(press.click, { ...forward, effect: 'Forward the message' }), on('Reenviar', 'Button', 'chrome'))).toBe('risky');
   });
 
   it('shows the name on the screen, never the translation', () => {
     for (const form of ['approval', 'progress'] as const) {
-      const label = describeAgentAction(says(press.click, { risky: false, english: 'Send' }), on('Enviar'), form);
+      const label = describeAgentAction(says(press.click, { risky: false, english: 'Send', effect: 'Send the message' }), on('Enviar'), form);
       expect(label).toContain('Enviar');
-      expect(label).not.toContain('Send');
+      expect(label).not.toMatch(/send/i);
     }
   });
 });

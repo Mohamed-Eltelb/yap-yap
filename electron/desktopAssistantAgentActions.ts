@@ -39,8 +39,9 @@ export type AgentObservation = {
 type Common = {
   risky?: boolean;
   say?: string;
-  /** What a press does, in English by the model's word. Only judged: it can add a card, and is never shown or typed. */
+  /** By the model's word, in English: the name of what is pressed, and what the press does there. Only judged: they can add a card, and are never shown or typed. */
   english?: string;
+  effect?: string;
 };
 export type AgentAction = (
   | { action: 'open_app'; name: string }
@@ -68,7 +69,7 @@ const MAX_WAIT_SECONDS = 5;
 const NAME_CHARS = 80;
 const VALUE_CHARS = 200;
 const LABEL_TEXT_CHARS = 60;
-const ENGLISH_CHARS = 200;
+const STATED_CHARS = 200;
 
 // --- Small helpers ---------------------------------------------------------------------------------------------
 
@@ -292,7 +293,7 @@ export function parseAgentAction(reply: string, observation: AgentObservation): 
   }
 }
 
-/** Whether the text starts with one whole JSON object and another follows. Models sometimes write all their steps at once. */
+/** Whether the text starts with one whole JSON object and another begins after it, also one that was cut off. Models sometimes write all their steps at once. */
 function holdsSeveralObjects(text: string): boolean {
   const pieces = text.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/g);
   let depth = 0;
@@ -306,15 +307,16 @@ function holdsSeveralObjects(text: string): boolean {
 function parseUnchecked(reply: string, observation: AgentObservation): { action: AgentAction } | { error: string } {
   if (typeof reply !== 'string') return { error: 'The reply is not text' };
   const start = reply.indexOf('{');
+  if (start >= 0 && holdsSeveralObjects(reply.slice(start))) {
+    return { error: 'The reply holds more than one action. Send only the next one; you see the window again after it' };
+  }
   const end = reply.lastIndexOf('}');
   if (start < 0 || end < start) return { error: 'The reply is not a JSON action' };
   let raw: unknown;
   try {
     raw = JSON.parse(reply.slice(start, end + 1));
   } catch {
-    return { error: holdsSeveralObjects(reply.slice(start, end + 1))
-      ? 'The reply holds more than one action. Send only the next one; you see the window again after it'
-      : 'The reply is not valid JSON' };
+    return { error: 'The reply is not valid JSON' };
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'The reply must be one JSON object' };
   const fields = raw as Fields;
@@ -330,10 +332,15 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
   const say = field('say');
   if (say !== undefined && typeof say !== 'string') return { error: '"say" must be text' };
   // One that cannot be judged is left out, and a press without one gets a card.
-  const said = field('english');
-  const english = typeof said === 'string' && said.length <= ENGLISH_CHARS ? said.trim() : '';
+  const stated = (key: string) => {
+    const said = field(key);
+    return typeof said === 'string' && said.length <= STATED_CHARS ? said.trim() : '';
+  };
+  const english = stated('english');
+  const effect = stated('effect');
   const common: Common = {
     ...(risky !== undefined ? { risky } : {}), ...(say?.trim() ? { say: cut(say.trim(), 200) } : {}), ...(english ? { english } : {}),
+    ...(effect ? { effect } : {}),
   };
 
   const elements = Array.isArray(observation?.elements) ? observation.elements : [];
@@ -486,15 +493,61 @@ const BROWSER_COMBOS = new Set(['ctrl+w', 'ctrl+t', 'ctrl+l', 'alt+left', 'alt+r
 const SECRET_FRIENDLY_COMBOS = new Set(['tab', 'shift+tab', 'esc']);
 
 /** A control's name, already through judgedText. Going forward in a browser is the one harmless "Forward". */
-const nameRisky = (plain: string, process: string) => wordsRisky(plain) && !(BROWSERS.has(process) && plain.toLowerCase() === 'forward');
+const isBrowserForward = (plain: string, process: string) => BROWSERS.has(process) && plain.toLowerCase() === 'forward';
+const nameRisky = (plain: string, process: string) => wordsRisky(plain) && !isBrowserForward(plain, process);
+
+// The first words of the risky phrases above, in their base form.
+const RISKY_VERBS = new Set(('send submit pay purchase buy confirm authorize grant allow install uninstall execute run transfer order reset format erase delete '
+  + 'remove leave hang disconnect end call discard post publish share accept decline reject overwrite replace block paste sign log move empty clear reply '
+  + 'forward tweet check subscribe unsubscribe donate join answer trash').split(' '));
+const OTHER_FORMS: Record<string, string> = {
+  sent: 'send', paid: 'pay', bought: 'buy', ran: 'run', hung: 'hang', overwrote: 'overwrite', overwritten: 'overwrite',
+  deletion: 'delete', removal: 'remove', submission: 'submit', authorise: 'authorize', authorises: 'authorize', authorising: 'authorize', authorised: 'authorize',
+};
+/** "deletes", "submitting" and "replied" as "delete", "submit" and "reply"; any other word as it is. */
+function baseForm(word: string): string {
+  if (Object.hasOwn(OTHER_FORMS, word)) return OTHER_FORMS[word];
+  const stem = word.replace(/(?:ing|ed|es|s)$/, '');
+  return [word, word.replace(/s$/, ''), stem, stem + 'e', stem.replace(/(.)\1$/, '$1'), stem.replace(/i$/, 'y')].find((form) => RISKY_VERBS.has(form)) ?? word;
+}
+
+/**
+ * Whether English words written by the model are risky. Unlike a name on the screen, these may come inflected ("Deletes
+ * the note") or in pieces ("S e n d"), so base forms and neighbouring pieces put together are judged too.
+ */
+function statedWordsRisky(plain: string): boolean {
+  if (wordsRisky(plain)) return true;
+  const words = plain.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (wordsRisky(words.map(baseForm).join(' '))) return true;
+  return words.some((_, from) => {
+    let joined = words[from];
+    for (const next of words.slice(from + 1, from + 12)) {
+      // A foreign name after an English word is two words, not one in disguise.
+      if (hasOnlyForeignLetters(next)) return false;
+      if (wordsRisky(baseForm(joined += next))) return true;
+    }
+    return false;
+  });
+}
+
+const hasLatinWord = (plain: string) => /\p{Script=Latin}{2}/u.test(plain);
 
 /**
  * Whether what the model says about a press asks for a card. The words above are English, and the screen may not be, so
- * the model must name in English what it presses. Its word is never enough to leave a card out.
+ * the model must say in English what it presses and what that does there: an "OK" can delete or pay. Its word is never
+ * enough to leave a card out.
  */
-function statedRisk(action: AgentAction, process: string): boolean {
+function statedRisk(action: AgentAction, pressed: AgentElement | undefined, process: string): boolean {
+  if (action.risky !== false) return true;
   const english = judgedText(action.english);
-  return action.risky !== false || !english || nameRisky(english, process) || hasOnlyForeignLetters(english);
+  const effect = judgedText(action.effect);
+  // A key named "7" has no other name in English.
+  const name = judgedText(pressed?.name);
+  const wordless = Boolean(name) && !/\p{L}/u.test(name);
+  if (!english || !(wordless || hasLatinWord(english)) || !hasLatinWord(effect)) return true;
+  if (!isBrowserForward(english, process) && statedWordsRisky(english)) return true;
+  // The browser's own Forward button again, which goes forward and forwards nothing.
+  return statedWordsRisky(BROWSERS.has(process) ? effect.replace(/\bgo(?:es|ing)? forward\b/gi, 'go on') : effect);
 }
 
 const isSecret = (e: AgentElement) => e.secret === true || secretByName(e.name, e.automationId, e.editable === true);
@@ -577,6 +630,12 @@ function typeRisk(action: Extract<AgentAction, { action: 'type' }>, observation:
 const typeTargets = (action: { element?: string }, observation: AgentObservation) =>
   action.element !== undefined ? observation.elements.filter((e) => e.id === action.element) : observation.elements.filter((e) => e.focused);
 
+/** The one element a press goes to, if that is known. */
+function pressedElement(action: AgentAction, observation: AgentObservation): AgentElement | undefined {
+  const found = observation.elements.filter((e) => (action.action === 'click' ? e.id === action.element : action.action === 'keys' && e.focused));
+  return found.length === 1 ? found[0] : undefined;
+}
+
 /** A click, or a key that can press what has the focus. */
 export function agentActionPresses(action: AgentAction): boolean {
   if (action.action === 'click' || action.action === 'click_at') return true;
@@ -611,7 +670,7 @@ function judgeRisk(action: AgentAction, observation: AgentObservation): 'risky' 
     if (!process) return 'risky';
   }
 
-  if (action.risky === true || (agentActionPresses(action) && statedRisk(action, process))) return 'risky';
+  if (action.risky === true || (agentActionPresses(action) && statedRisk(action, pressedElement(action, observation), process))) return 'risky';
 
   switch (action.action) {
     case 'click_at':
