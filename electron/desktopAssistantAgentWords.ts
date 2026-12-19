@@ -8,7 +8,7 @@ import { isRiskyDesktopAssistantControl } from './desktopAssistantRequest';
 // Text is judged after it is made plain: look-alike, invisible and odd-width characters must not hide a word.
 export const CONTROLS = /\p{Cc}/gu;
 const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
-const STROKE_LETTERS: Record<string, string> = {
+const STROKE_LETTING: Record<string, string> = {
   đ: 'd', Đ: 'D', ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', ħ: 'h', Ħ: 'H', ŧ: 't', Ŧ: 'T', ı: 'i', ƀ: 'b', ƶ: 'z', Ƶ: 'Z', ǥ: 'g', Ǥ: 'G',
   ð: 'd', Ð: 'D', þ: 'p', Þ: 'P', ŋ: 'n', Ŋ: 'N',
 };
@@ -24,7 +24,7 @@ export function judgedText(text: unknown): string {
     .replace(INVISIBLE, '')
     .normalize('NFD')
     .replace(/[\p{M}\u0640]/gu, '')
-    .replace(/[đĐłŁøØħĦŧŦıƀƶƵǥǤðÐþÞŋŊ]/g, (c) => STROKE_LETTERS[c])
+    .replace(/[đĐłŁøØħĦŧŦıƀƶƵǥǤðÐþÞŋŊ]/g, (c) => STROKE_LETTING[c])
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -67,34 +67,41 @@ const NOUN_ACTS = list('post order call like share block format run book bid rep
 /** On the screen these say what a press does when they stand alone; "like" is in far too many names. */
 const SCREEN_NOUN_ACTS = NOUN_ACTS.filter((word) => !['like', 'order', 'format', 'run', 'book', 'bid', 'report'].includes(word));
 
+const MACHINE = '(?:it|everything|(?:(?:the|this|your|my)\\s+)?(?:pc|computer|laptop|phone|device|machine|system|server|router))';
 /** Acts made of several words. They are the same in both readers. */
 const PHRASES = new RegExp('\\b(?:' + [
-  'hang(?:ing)?[\\s-]*up', 'sign(?:ing)?[\\s-]*(?:in|up|out|off)', 'log(?:ging)?[\\s-]*(?:in|out|off)', 'check[\\s-]*out', 'payments?', 'without saving', 'don[\'’]?t save',
-  'shut(?:ting)?[\\s-]*down', '(?:turn|switch|power)(?:ing)?[\\s-]*off', 'force (?:stop|close)', 'go(?:ing)? live',
+  'hang(?:ing)?[\\s-]*up', 'sign(?:ing)?[\\s-]*(?:in|up|out|off)', 'log(?:ging)?[\\s-]*(?:in|out|off)', 'check[\\s-]*out', 'payments?', 'without saving', '(?:don[\'’ ]?t|do not) save',
+  'shut(?:ting)?[\\s-]*down', '(?:turn|switch|power)(?:ing)?[\\s-]*off',
+  `(?:turn|switch|power)(?:ing)? ${MACHINE} off`, `shut(?:ting)? ${MACHINE} down`, 'kill(?:s|ing)? (?:(?:the|this|all)\\s+)?(?:process(?:es)?|tasks?|apps?|programs?)',
+  'clos(?:e|es|ing) (?:(?:the|this|your|my)\\s+)?accounts?(?! (?:menu|page|tab|panel|window|dialog|settings|list)\\b)', 'sells?', '(?:issu|giv|process)(?:e|es|ing)? (?:(?:an?|the|full|partial)\\s+){0,2}refunds?', 'force (?:stop|close)', 'go(?:ing)? live',
   'end(?:ing)?[\\s-]*(?:(?:the|this|all|your|my)\\s+)?(?:calls?|tasks?|process(?:es)?|meeting|session|chat|stream|broadcast|subscription)',
   'move to (?:the )?(?:trash|bin|recycle bin)', 'empty\\b.{0,20}\\b(?:bin|trash)', 'clear\\b.{0,30}\\b(?:history|data|all)',
-  'cancel(?:l?ing)?\\s+(?:\\S+\\s+){0,3}(?:subscription|membership|order|booking|reservation|plan|trial|appointment|meeting|event|account|ticket|flight|trip|delivery|payment|transfer)s?',
+  'cancel(?:l?ing)?\\s+(?:\\S+\\s+){0,3}(?:subscription|membership|order|booking|reservation|plan|trial|appointment|meeting|event(?! notifications?\\b)|account|ticket|flight|trip|delivery|payment|transfer)s?',
   '(?:join|answer)(?:ing)?\\s+(?:\\w+\\s+){0,2}(?:call|meeting)', 'renew (?:now|(?:\\w+ )?(?:subscription|membership|plan))',
   // "the order" is only a thing, but placing it is not.
-  '(?:plac|complet|finish|finali[sz]|mak|start|begin|creat|return|increas|rais)\\w*\\s+(?:(?:an?|the|this|your|my|new|video|voice|phone|group)\\s+){0,3}(?:orders?|calls?|bids?|posts?|bookings?|reservations?)',
+  '(?:plac|complet|finish|finali[sz]|mak|start|begin|creat|initiat|return|increas|rais)\\w*\\s+(?:(?:an?|the|this|your|my|new|missed|video|voice|phone|group)\\s+){0,3}(?:orders?|calls?|bids?|posts?|bookings?|reservations?|runs?|formats?|tweets?)',
+  '(?:re)?dial(?:s|ling|ing)? (?:(?:the|this|your|a)\\s+)?(?:missed )?calls?',
+  'open(?:s|ing)? (?:an?|the|new) (?:new )?(?:video|voice|phone|audio|group) call',
   'book (?:now|it|this|an?|the|my|your|online|tickets?|flights?|hotels?|rooms?|tables?|appointments?|seats?)', 'bid (?:now|on)', 'report (?:user|post|message|comment|spam|abuse|this|the|a)',
 ].join('|') + ')\\b', 'i');
 
 /** Everyday phrases around the words above. They are taken out before anything is judged. */
 const HARMLESS = new RegExp('\\b(?:' + [
-  'find (?:and|&) replace', '(?:skip|fast|step|go|goes|seek|jump|play|move)[\\s-]*forward', 'forward \\d+', 'missed (?:video |voice )?call', '(?:copy )?invite link',
+  'find (?:and|&) replace', '(?:skip|fast|step|go|goes|seek|jump|play|move)[\\s-]*forward', 'forward \\d+ ?(?:s|secs?|seconds?|m|mins?|minutes?)',
+  // Returning one calls back.
+  '(?<!\\b(?:return|call|dial|redial)(?:s|ing|ling)? (?:back )?(?:the |a |this |your )?)missed (?:video |voice )?calls?', 'report a bug', '^payments$', 'payments (?:page|tab|section|menu)', '^voting$', '(?:copy )?invite link',
   'merg(?:e|ing) (?:(?:&|and) cent(?:er|re)|across|cells?|layers?|shapes?|down)', 'kick[\\s-]*(?:off|start|drum)', 'dial pad',
   'restart (?:the |this )?(?:video|song|track|episode|music|playback|slide ?show|from)',
   // Their own button turns these on again.
-  '(?:turn(?:ing)?[\\s-]*off|disable) (?:the |your |my |this )?(?:camera|webcam|video|mic|microphone|captions?|subtitles?|shuffle|repeat|autoplay|dark mode)',
+  '(?:turn(?:ing)?[\\s-]*off|disable) (?:the |your |my |this )?(?:camera|webcam|video|mic|microphone|captions?|subtitles?|shuffle|repeat|autoplay|dark mode|notifications?|wi-?fi)',
 ].join('|') + ')\\b', 'gi');
 /** Pairs that name a place or a thing. Kept short: "Share screen" and "Post status" are acts. */
 const THINGS: Record<string, string> = {
-  call: 'history|logs?|list|settings|options|details|quality|center|centre|view', post: 'office|history|settings|options|title|type|by', order: 'history|status|details?|summary|numbers?|confirmation|list|type|by',
+  call: 'history|ended|logs?|list|settings|options|details|quality|center|centre|view', post: 'office|history|settings|options|title|type|by', order: 'history|status|details?|summary|numbers?|confirmation|list|type|by',
   block: 'list|quote|editor|type', share: 'prices?|options|settings|menu|count|history', book: 'club|shelf|store|cover|title|list|review|by', format: 'options|settings|painter|menu|type|list',
   run: 'history|settings|options|list|time', bid: 'history|list', invite: 'list', upgrade: 'history|options', report: 'history|list|title|type|by', reply: 'count|settings', vote: 'count', merge: 'conflicts?',
 };
-const THING = new RegExp(`\\b(?:${Object.entries(THINGS).map(([noun, after]) => `${noun} (?:${after})`).join('|')})\\b`, 'gi');
+const THING = new RegExp(`\\b(?:${Object.entries(THINGS).map(([noun, after]) => `${noun}(?:s|ing)? (?:${after})`).join('|')})\\b`, 'gi');
 /** "report.docx" */
 const FILE_NAME = new RegExp(`\\b(?:${NOUN_ACTS.join('|')})\\.[a-z][a-z0-9]{1,4}\\b`, 'gi');
 
@@ -150,8 +157,22 @@ const JOINED = new RegExp(`^(${[...ACTS, ...NOUN_ACTS].join('|')})(?:the|this|it
 
 /** What a verb is done to starts like this. "Posts the comment" does something; "Posts" is a tab. */
 const STARTS_AN_OBJECT = new Set(list('the a an this that these those your my his her their our its it all to everyone everything'));
+/** What follows a name: "Orders history", "Posts by Ana", "Posts and replies". Any other word after "Orders" is what gets ordered. */
+const AFTER_A_NAME = new Set(list(`
+  and or by of in from about near you that which are is was per history list page tab section menu button icon link view overview dashboard panel screen feed area column filter folder
+  archive settings options panel count number left received made sent liked today yesterday apps tasks background
+`));
 /** A verb stands at the start of a sentence or after one of these. */
 const BEFORE_A_VERB = new Set(list('and to then or please will &'));
+/** These can come before the verb: "It posts the comment", "Also post it", "Permanently block Ana". */
+const SUBJECTS = new Set(list('it this that which clicking pressing button'));
+const NOT_HOW = new Set(list('daily weekly monthly yearly quarterly hourly early family friendly only reply apply supply july'));
+const saysHow = (word: string) => word === 'also' || (/ly$/.test(word) && !NOT_HOW.has(word));
+/** "Start sharing the file" and "Let Ana call the number". */
+const STARTERS = new Set(list('start starts begin begins'));
+const LETTING = new Set(list('let lets have has help helps'));
+/** Things whose name before "sent" or "deleted" makes that the result of the press: "Message sent". */
+const DONE_TO = new Set(list('message messages mail email file form payment order request account comment post app'));
 /** "The message will be sent." */
 const PASSIVE = new Set(list('is are be been being gets get was were'));
 /** "Left" is a place more often than it is the past of "leave". */
@@ -170,7 +191,7 @@ export function statedWordsRisky(plain: string): boolean {
     .replace(THING, NEUTRAL)
     .replace(FILE_NAME, NEUTRAL)
     // Looking something up changes nothing, whatever verb it is given.
-    .replace(/\b(?:run|submit|execute|send|start|perform|confirm)(?:s|ning|ting)? (?:the |a |this |your |my )?search(?: query)?\b/gi, 'search')
+    .replace(/\b(?:run|submit|execute|send|start|perform|confirm)(?:s|ning|ting)? (?:the |a |this |your |my )?search(?: query)?\b(?! (?:query|results?|links?|history|to(?! (?:find|show|see|look|get)\b))\b)/gi, 'search')
     // What does not happen, or is called off. Leaving something unsaved is another matter.
     .replace(/\bwithout (?!saving)\w+ing\b(?: (?:the |any |this |your )?\w+)?/gi, ' ')
     .replace(/\bcancel(?:s|l?ing)? (?:the |this )?(?:deletion|removal|installation|submission)\b/gi, ' ');
@@ -191,18 +212,25 @@ export function statedWordsRisky(plain: string): boolean {
   tokens.forEach((token, i) => {
     const before = tokens[i - 1];
     const after = tokens[i + 1];
-    const verbPlace = before === undefined || before === '' || BEFORE_A_VERB.has(before);
     const joined = JOINED.exec(token);
     const form: Form | undefined = joined ? { base: joined[1], form: 'noun' } : formOf(token);
+    let from = i - 1;
+    while (from >= 0 && (saysHow(tokens[from]) || (form?.form === 's' && SUBJECTS.has(tokens[from])) || (tokens[from] === 'quick' && form?.base === 'format'))) from--;
+    const verbPlace = from < 0 || tokens[from] === '' || BEFORE_A_VERB.has(tokens[from])
+      || (form?.form === 'base' && LETTING.has(tokens[from - 1]) && after !== undefined && STARTS_AN_OBJECT.has(after));
+    // "Calls Ana" does something. "Likes 12" is a count.
+    const doneTo = after !== undefined && after !== '' && !AFTER_A_NAME.has(after) && !(/^\d/.test(after) && !tokens[i + 2] && form?.base !== 'call');
     forPhrases.push(form && (form.form !== 'past' || verbPlace) ? form.base : token);
     if (!form || PHRASE_STARTS.has(form.base)) { alone.push(token); return; }
     const acts = form.form === 'noun' ? true
       : token === 'left' ? verbPlace && (!after || STARTS_AN_OBJECT.has(after) || LEFT_WHAT.has(after))
-      : form.form === 'past' ? (before !== undefined && PASSIVE.has(before)) || (verbPlace && after !== undefined && STARTS_AN_OBJECT.has(after))
+      : form.form === 'past' ? (before !== undefined && (PASSIVE.has(before) || (!after && DONE_TO.has(before) && ACT_SET.has(form.base)))) || (verbPlace && after !== undefined && STARTS_AN_OBJECT.has(after))
       : ACT_SET.has(form.base) ? true
-      : verbPlace && (form.form === 'base' ? token !== 'report' || after !== undefined : after !== undefined && STARTS_AN_OBJECT.has(after));
+      : verbPlace && (form.form === 'base' ? token !== 'report' || after !== undefined : doneTo) || (form.form === 'ing' && STARTERS.has(tokens[i - 1]));
     alone.push(acts ? form.base : NEUTRAL);
   });
+  // As the name of a control this makes the call.
+  if (/^(?:video|voice|audio|phone|group) call\b/.test(tokens.join(' ')) && !/\bthing\b/.test(tokens.join(' '))) return true;
   return alone.some((word) => ACT_SET.has(word) || NOUN_SET.has(word)) || PHRASES.test(forPhrases.join(' '));
 }
 
@@ -228,7 +256,7 @@ function joinPieces(words: string[]): string[] {
 /** A window whose title says it is about paying: there a plain "Continue" can be the step that pays. */
 export const PAYING_TITLE = new RegExp('(?:' + [
   // Not "git checkout", "checkout.ts" or "src/checkout/...", and not "Check out this video".
-  '(?<!\\bgit )(?<![\\w./\\\\-])checkouts?\\b(?![\\w./\\\\-]|\\s+(?:an?|the|this|that|our|branch|code|command)\\b)',
+  '(?<!\\bgit )(?<![\\w/\\\\-])checkouts?\\b(?!\\.(?!(?:[\\w-]+\\.)*(?:com|net|org|io|co|shop|store|app|eu|uk|de|fr)\\b)\\w|[-/\\\\]\\S*\\.\\w|\\s+(?:an?|the(?! (?:cart|order|bag|basket)\\b)|this|that|our|branch|code|command)\\b)',
   '\\bcheck(?:ing)?[\\s-]+outs?\\b(?=\\s*(?:$|[^\\w\\s]|now\\b|securely\\b))',
   '\\b(?:payments?|pay(?:ing)?|purchas(?:e|es|ing)|buying|billing)\\b', '(?<!\\bbest )\\bbuy\\b',
   '\\b(?:review|complet|confirm|plac|submit|finish|finali[sz])(?:e|ing|ting)?\\s+(?:\\S+\\s+){0,3}orders?\\b', '\\borders?\\s+(?:summar(?:y|ies)|review)\\b',

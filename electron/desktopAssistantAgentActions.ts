@@ -543,6 +543,16 @@ function lacksAddressBar(observation: AgentObservation, process: string): boolea
     && observation.elements.some((e) => FILE_CELL.test(e.automationId ?? '') || (e.kind === 'ListItem' && /^\d+$/.test(e.automationId ?? '')));
 }
 
+/** `Go to "cmd /c x"` and the suggestions under an address bar, for a window where that field is not on the list. */
+function namesCommand(element: AgentElement, observation: AgentObservation, process: string): boolean {
+  const kind = judgedText(element.kind).toLowerCase();
+  if (BROWSERS.has(process) || !(process === 'explorer' || observation.window.dialog)) return false;
+  const name = kind === 'button' ? /["“„«](.+)["”“»]$/.exec(element.name.trim())?.[1] : kind === 'listitem' ? element.name.trim() : undefined;
+  if (!name) return false;
+  const command = (SHELLS.test(name.split(/\s/)[0]) && (kind === 'button' || /\s/.test(name))) || (kind === 'button' && /[/\\:]|\.\w+$/.test(name));
+  return command && !isPlainFolderPath(name);
+}
+
 // --- Program files ------------------------------------------------------------------------------------------------------
 
 const DESKTOP_TITLE = 'Program Manager';
@@ -653,7 +663,7 @@ function clickConcern(element: AgentElement, observation: AgentObservation, proc
   const name = judgedText(element.name);
   if (!name) return 'risky';
   const plainKind = PLAIN_KINDS.has(judgedText(element.kind).toLowerCase());
-  if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name)) || opensProgram(element, observation, process)) return 'risky';
+  if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name)) || opensProgram(element, observation, process) || namesCommand(element, observation, process)) return 'risky';
   // What the list under the address bar offers can be a command from before.
   if (process === 'explorer' && !observation.window.dialog && element.context && FILE_KINDS.has(judgedText(element.kind).toLowerCase()) && !isPlainFolderPath(element.name)) return 'risky';
   // "Cancel" closes a question about deleting. Only in one about cancelling can it be the answer that does it.

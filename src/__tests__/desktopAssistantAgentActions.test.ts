@@ -1029,6 +1029,53 @@ describe('what Enter and Space act on', () => {
     }
   });
 
+  const worded = (name: string, english: string, effect: string, process = 'app') =>
+    risk({ action: 'click', element: 'e1', risky: false, english, effect } as AgentAction, obs([el({ id: 'e1', kind: 'Button', name })], win(process)));
+
+  it('reads an act in the AI’s words however the sentence starts', () => {
+    for (const effect of ['Calls Ana', 'Calls 911', 'Calling Ana', 'Formats C:', 'Runs setup', 'Runs script', 'Orders pizza', 'Posts publicly', 'Shares with everyone', 'Blocks Ana', 'Bids 50 dollars', 'Invites Ana', 'Bans Ana',
+      'Permanently block Ana', 'It posts the comment', 'It calls Ana', 'This shares the file', 'Also post the comment', 'Immediately share the file', 'Publicly post the comment', 'Clicking shares the file', 'Quick format the disk',
+      'Send search results to Ana', 'Send the search query to Ana', 'Forward 3 messages to Ana', 'Return missed call', 'Return the missed call', 'Call back the missed call', 'Dial the missed call', 'Initiate a call', 'Open a video call with Ana',
+      'Message sent', 'Turn the PC off', 'Turns the computer off', 'Shut it down', 'Shut the PC down', 'Kill the process', 'Kills the process', 'Close the account', 'Close your account', 'Sell the stock', 'Sells shares', 'Issue a refund', 'Issues refund',
+      'Button that shares the file', 'Start sharing the file', 'Begin formatting', 'Start the run', 'Start the format', 'Let Ana call the number']) {
+      expect(worded('Knopf', 'Button', effect), effect).toBe('risky');
+    }
+    for (const english of ["Don't save", 'Don’t Save', 'Do not save', 'Video call', 'Voice call', 'Quick format']) expect(worded('Knopf', english, 'Close the document'), english).toBe('risky');
+  });
+
+  it('still takes a name for a name', () => {
+    for (const effect of ['Posts', 'Orders', 'Calls', 'Blocks', 'Orders history', 'Orders overview', 'Posts by Ana', 'Posts and replies', 'Posts you liked', 'Likes 12', 'Shares 30', 'Calls tab', 'Reports dashboard', 'Runs in the background',
+      'Running apps', 'Formatting options', 'Sharing settings', 'Weekly report', 'Quick reply', 'This post', 'Show the post', 'Open the order', 'Recently deleted', 'Show sent items', 'Run the search', 'Submit the search', 'Send search',
+      'Skip forward', 'Show missed calls', 'Skip forward 10 seconds', 'Forward 10 seconds', 'Top selling', 'Best sellers', 'Close the tab', 'Turn the page', 'Refund policy', 'Open the account page', 'Video call history', 'Close the account menu', 'Open the payments page']) {
+      expect(worded('Knopf', 'Button', effect), effect).toBe('safe');
+    }
+  });
+
+  it('asks for the same acts on the screen', () => {
+    for (const name of ['Forward 3 messages', 'Forward 10', 'Return missed call', 'Turn the PC off', 'Shut it down', 'Kill process', 'Kill the process', 'Close account', 'Close my account', 'Sell', 'Issue refund', 'Do not save']) {
+      expect(worded(name, 'Next', 'Open the page'), name).toBe('risky');
+    }
+    for (const name of ['Turn off notifications', 'Turn off Wi-Fi', 'Report a bug', 'Payments', 'Voting', 'Cancel event notifications', 'Forward 10 seconds', 'Forward 30s', 'Missed call', 'Seller', 'Account', 'Close']) {
+      expect(worded(name, name, 'Open it'), name).toBe('safe');
+    }
+    for (const name of ['Make payments', 'Payment', 'Cancel event', 'Report a user', 'Turn off']) expect(worded(name, 'Next', 'Open the page'), name).toBe('risky');
+  });
+
+  it('knows a checkout by its address or path, but not a file or a branch', () => {
+    const go = (title: string) => risk({ action: 'click', element: 'e1', risky: false, english: 'Continue', effect: 'Go on' } as AgentAction, obs([el({ id: 'e1', kind: 'Button', name: 'Continue' })], win('chrome', title)));
+    for (const title of ['Checkout/Review', 'checkout-page', 'checkout.stripe.com', 'checkout.stripe.com/pay', 'Checkout.com', 'Checkout.', 'Shop.Checkout', 'Checkout the cart']) expect(go(title), title).toBe('risky');
+    for (const title of ['checkout.ts - Code', 'checkout.test.ts', 'src/checkout/x.ts', 'checkout/index.ts', 'checkout-flow.tsx - Code', 'git checkout main', 'feature-checkout', 'Checkout branch', 'Check out this video']) expect(go(title), title).toBe('safe');
+  });
+
+  it('asks before a button that names a command, when the field is not on the list', () => {
+    const on = (name: string, kind: string, w = win('explorer', 'Documents')) => risk(click('e1'), obs([el({ id: 'e1', kind, name })], w));
+    const open = win('notepad', 'Open', true);
+    for (const w of [undefined, open]) for (const name of ['Go to "cmd /c calc"', 'Gehe zu „calc.exe“', 'Go to "cmd"']) expect(on(name, 'Button', w), name).toBe('risky');
+    expect(on('cmd /c calc', 'ListItem', open)).toBe('risky');
+    for (const name of ['Up to "Documents"', 'Refresh "Documents" (F5)', 'Go to "C:\\Users"']) expect(on(name, 'Button'), name).toBe('safe');
+    expect(on('AC/DC', 'ListItem', open)).toBe('safe');
+  });
+
   it('says in the AI’s own words why it asks, when only those words are the reason', () => {
     const ok = on({ kind: 'Button', name: 'Enviar' }, win('Mensajes'));
     const why = (extra: object, o = ok) => agentStatedReason(press('enter', extra), o);
