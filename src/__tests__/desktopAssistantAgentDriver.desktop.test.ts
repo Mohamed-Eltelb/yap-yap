@@ -22,6 +22,9 @@ Add-Type -Name Native -Namespace Test -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+public struct POINT { public int X; public int Y; }
+[DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 '@
 [void][Test.Native]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
 $form = [Windows.Forms.Form]::new()
@@ -60,7 +63,14 @@ function Open-Late([int]$after) {
   $opener.Start()
   return $late.Handle.ToInt64()
 }
-function Show-Front { $form.WindowState = 'Minimized'; $form.WindowState = 'Normal'; $form.Activate(); [void][Test.Native]::SetForegroundWindow($form.Handle) }
+# Windows often refuses the front to a program that was started in the background, but never to a click. This one is on an
+# empty spot, and only when nothing lies over it.
+function Show-Front {
+  $at = [Test.Native+POINT]::new(); $at.X = 800; $at.Y = 500
+  [void][Test.Native]::SetCursorPos($at.X, $at.Y)
+  if ([Test.Native]::WindowFromPoint($at) -ne $form.Handle) { throw 'Something lies over the test window' }
+  [Test.Native]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Test.Native]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
 # Does something as soon as the mouse starts to move, which is in the middle of a glide.
 function Set-OnMove([scriptblock]$do) { $script:restAt = [Windows.Forms.Cursor]::Position; $script:onMove = $do }
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
