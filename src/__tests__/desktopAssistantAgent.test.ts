@@ -26,7 +26,7 @@ const passwordPage: AgentObservation = {
   elements: [el({ id: 'e2', kind: 'Edit', name: 'Password', secret: true, focused: true, editable: true })],
 };
 
-const SAFE = '{"action":"click","element":"e1"}';
+const SAFE = '{"action":"click","element":"e1","risky":false,"english":"Play"}';
 const SAFE_ACTION: AgentAction = { action: 'click', element: 'e1' };
 const RISKY = '{"action":"click_at","x":5,"y":6}';
 const done = (message: string) => JSON.stringify({ action: 'done', message });
@@ -159,7 +159,7 @@ describe('runDesktopAssistantAgent', () => {
     });
 
     it('asks when the model flags a safe step as risky, but never skips a card the code asks for', async () => {
-      const t = setup(['{"action":"click","element":"e1","risky":true}', RISKY, done('ok')]);
+      const t = setup(['{"action":"click","element":"e1","risky":true,"english":"Play"}', RISKY, done('ok')]);
       await t.run();
       expect(t.hooks.approve).toHaveBeenCalledTimes(2);
     });

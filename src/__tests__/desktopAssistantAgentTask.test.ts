@@ -62,8 +62,9 @@ function setup() {
   const propose = (task = 'task-1', destinations = TO, request = 'mute me') =>
     agent.propose({ phase: 'propose-task', id: turnId, task, destinations }, request);
   const offer = (task = 'task-1', destinations = TO) => agent.propose({ phase: 'task-offer', id: turnId, task, destinations }, 'mute me');
+  // The model sees nothing wrong with a press, so a card can only come from the code.
   const decide = async (action: object | undefined, from = step()) => {
-    agent.reply({ phase: 'agent-reply', id: from.id, task: from.task, step: from.step, ...(action ? { text: JSON.stringify(action) } : {}) });
+    agent.reply({ phase: 'agent-reply', id: from.id, task: from.task, step: from.step, ...(action ? { text: JSON.stringify({ risky: false, english: 'Open', ...action }) } : {}) });
     await flush();
   };
   const begin = async (destinations = TO) => { setting(true, destinations); propose('task-1', destinations); await flush(); };

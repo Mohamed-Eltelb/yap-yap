@@ -36,7 +36,12 @@ export type AgentObservation = {
   screenshot?: AgentScreenshot;
 };
 
-type Common = { risky?: boolean; say?: string };
+type Common = {
+  risky?: boolean;
+  say?: string;
+  /** What a press does, in English by the model's word. Only judged: it can add a card, and is never shown or typed. */
+  english?: string;
+};
 export type AgentAction = (
   | { action: 'open_app'; name: string }
   | { action: 'switch_to'; window: string }
@@ -63,6 +68,7 @@ const MAX_WAIT_SECONDS = 5;
 const NAME_CHARS = 80;
 const VALUE_CHARS = 200;
 const LABEL_TEXT_CHARS = 60;
+const ENGLISH_CHARS = 200;
 
 // --- Small helpers ---------------------------------------------------------------------------------------------
 
@@ -286,6 +292,17 @@ export function parseAgentAction(reply: string, observation: AgentObservation): 
   }
 }
 
+/** Whether the text starts with one whole JSON object and another follows. Models sometimes write all their steps at once. */
+function holdsSeveralObjects(text: string): boolean {
+  const pieces = text.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/g);
+  let depth = 0;
+  for (const { 0: piece, index } of pieces) {
+    if (piece === '{') depth++;
+    else if (piece === '}' && --depth === 0) return text.includes('{', index);
+  }
+  return false;
+}
+
 function parseUnchecked(reply: string, observation: AgentObservation): { action: AgentAction } | { error: string } {
   if (typeof reply !== 'string') return { error: 'The reply is not text' };
   const start = reply.indexOf('{');
@@ -295,7 +312,9 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
   try {
     raw = JSON.parse(reply.slice(start, end + 1));
   } catch {
-    return { error: 'The reply is not valid JSON' };
+    return { error: holdsSeveralObjects(reply.slice(start, end + 1))
+      ? 'The reply holds more than one action. Send only the next one; you see the window again after it'
+      : 'The reply is not valid JSON' };
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'The reply must be one JSON object' };
   const fields = raw as Fields;
@@ -310,7 +329,12 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
   if (risky !== undefined && typeof risky !== 'boolean') return { error: '"risky" must be true or false' };
   const say = field('say');
   if (say !== undefined && typeof say !== 'string') return { error: '"say" must be text' };
-  const common: Common = { ...(risky !== undefined ? { risky } : {}), ...(say?.trim() ? { say: cut(say.trim(), 200) } : {}) };
+  // One that cannot be judged is left out, and a press without one gets a card.
+  const said = field('english');
+  const english = typeof said === 'string' && said.length <= ENGLISH_CHARS ? said.trim() : '';
+  const common: Common = {
+    ...(risky !== undefined ? { risky } : {}), ...(say?.trim() ? { say: cut(say.trim(), 200) } : {}), ...(english ? { english } : {}),
+  };
 
   const elements = Array.isArray(observation?.elements) ? observation.elements : [];
   const knownElement = (id: unknown, label: string): { id: string } | { error: string } => {
@@ -461,6 +485,18 @@ const SAFE_COMBOS = new Set(['shift+tab', 'ctrl+a', 'ctrl+f', 'ctrl+tab', 'ctrl+
 const BROWSER_COMBOS = new Set(['ctrl+w', 'ctrl+t', 'ctrl+l', 'alt+left', 'alt+right']);
 const SECRET_FRIENDLY_COMBOS = new Set(['tab', 'shift+tab', 'esc']);
 
+/** A control's name, already through judgedText. Going forward in a browser is the one harmless "Forward". */
+const nameRisky = (plain: string, process: string) => wordsRisky(plain) && !(BROWSERS.has(process) && plain.toLowerCase() === 'forward');
+
+/**
+ * Whether what the model says about a press asks for a card. The words above are English, and the screen may not be, so
+ * the model must name in English what it presses. Its word is never enough to leave a card out.
+ */
+function statedRisk(action: AgentAction, process: string): boolean {
+  const english = judgedText(action.english);
+  return action.risky !== false || !english || nameRisky(english, process) || hasOnlyForeignLetters(english);
+}
+
 const isSecret = (e: AgentElement) => e.secret === true || secretByName(e.name, e.automationId, e.editable === true);
 
 /** Why a click on this element needs a card: the text that made it so, or '' when the element itself is the reason. */
@@ -468,8 +504,7 @@ function clickConcern(element: AgentElement, observation: AgentObservation, proc
   const name = judgedText(element.name);
   if (!name) return 'risky';
   const plainKind = PLAIN_KINDS.has(judgedText(element.kind).toLowerCase());
-  const exemptForward = BROWSERS.has(process) && name.toLowerCase() === 'forward';
-  if ((wordsRisky(name) && !exemptForward) || (!plainKind && hasOnlyForeignLetters(name))) return 'risky';
+  if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name))) return 'risky';
   const around = [element.context, observation.window.dialog ? observation.window.title : undefined];
   for (const text of around) {
     const plain = judgedText(text);
@@ -576,7 +611,7 @@ function judgeRisk(action: AgentAction, observation: AgentObservation): 'risky' 
     if (!process) return 'risky';
   }
 
-  if (action.risky === true) return 'risky';
+  if (action.risky === true || (agentActionPresses(action) && statedRisk(action, process))) return 'risky';
 
   switch (action.action) {
     case 'click_at':

@@ -25,6 +25,8 @@ const shot = { pngDataUrl: 'data:image/png;base64,AAAA', width: 1000, height: 60
 
 const notepadDoc = el({ id: 'e1', kind: 'Document', name: 'Text editor', editable: true, multiline: true, focused: true });
 const risk = (action: AgentAction, o: AgentObservation) => agentActionRisk(action, o);
+/** What a model that sees nothing wrong says about a press, so that a card can only come from the rule under test. */
+const PLAIN = { risky: false, english: 'Open' };
 
 describe('parseAgentAction', () => {
   const o = obs([el({ id: 'e3', kind: 'Button', name: 'Next' }), notepadDoc], win('notepad'), { screenshot: shot });
@@ -67,6 +69,29 @@ describe('parseAgentAction', () => {
     }
     expect(parseAgentAction(undefined as unknown as string, o)).toHaveProperty('error');
     expect(parseAgentAction('{"action":"click","element":"e1"}', undefined as unknown as AgentObservation)).toHaveProperty('error');
+  });
+
+  it('keeps the English name of what is pressed, and drops one that cannot be judged', () => {
+    const english = (value: unknown) => {
+      const r = parseAgentAction(JSON.stringify({ action: 'click', element: 'e3', risky: false, english: value }), o);
+      if ('error' in r) throw new Error(r.error);
+      return r.action.english;
+    };
+    expect(english(' Send ')).toBe('Send');
+    // Not an error: the click still gets its card, and the user decides.
+    for (const value of [undefined, null, 5, true, {}, ['Next'], '', '   ']) expect(english(value), JSON.stringify(value)).toBeUndefined();
+    // Cutting a long one could cut off the word that matters.
+    expect(english(`${'Next '.repeat(60)}Send`)).toBeUndefined();
+  });
+
+  it('says what is wrong when a reply holds several actions, and takes none of them', () => {
+    const several = ['{"action":"click","element":"e3"}\n{"action":"done","message":"ok"}', '{"action":"done","message":"a } b"} {"action":"done","message":"ok"}',
+      '[{"action":"click","element":"e3"},{"action":"done","message":"ok"}]', '```json\n{"action":"click","element":"e3"}\n```\n```json\n{"action":"wait","seconds":1}\n```'];
+    for (const reply of several) expect(parseAgentAction(reply, o), reply).toEqual({ error: expect.stringMatching(/more than one action/) });
+    // Broken for another reason: a text that was cut off, or a real line break inside it.
+    for (const reply of ['{"action":"type","text":"a}', '{"action":"type","element":"e1","text":"a\nb"}']) {
+      expect(parseAgentAction(reply, o), reply).toEqual({ error: 'The reply is not valid JSON' });
+    }
   });
 
   it('ignores unknown fields', () => {
@@ -138,8 +163,8 @@ describe('parseAgentAction', () => {
 
 describe('agentActionRisk', () => {
   const type = (text: string, element?: string, extra: Partial<AgentAction> = {}) => ({ action: 'type', text, ...(element ? { element } : {}), ...extra }) as AgentAction;
-  const keys = (combo: string, extra: Partial<AgentAction> = {}) => ({ action: 'keys', combo, ...extra }) as AgentAction;
-  const click = (element: string, extra: Partial<AgentAction> = {}) => ({ action: 'click', element, ...extra }) as AgentAction;
+  const keys = (combo: string, extra: Partial<AgentAction> = {}) => ({ action: 'keys', combo, ...PLAIN, ...extra }) as AgentAction;
+  const click = (element: string, extra: Partial<AgentAction> = {}) => ({ action: 'click', element, ...PLAIN, ...extra }) as AgentAction;
 
   it('treats line breaks as safe only in verified editors', () => {
     const notepad = obs([notepadDoc]);
@@ -284,7 +309,7 @@ describe('agentActionRisk', () => {
   });
 
   it('asks before clicking by coordinates or typing into an unknown place', () => {
-    expect(risk({ action: 'click_at', x: 5, y: 5, risky: false }, obs([], win('Discord'), { screenshot: shot }))).toBe('risky');
+    expect(risk({ action: 'click_at', x: 5, y: 5, ...PLAIN }, obs([], win('Discord'), { screenshot: shot }))).toBe('risky');
     expect(risk(type('hello'), obs([el({ id: 'e1', name: 'Body', editable: true })]))).toBe('risky');
     expect(risk(type('hello', 'e9'), obs([el({ id: 'e1', name: 'Body', editable: true })]))).toBe('risky');
     expect(risk(type('hello', 'e1'), obs([el({ id: 'e1', kind: 'Text', name: 'Label' })]))).toBe('risky');
@@ -465,8 +490,8 @@ describe('AGENT_KEYS', () => {
 });
 
 describe('review fixes', () => {
-  const click = (element: string, extra: Partial<AgentAction> = {}) => ({ action: 'click', element, ...extra }) as AgentAction;
-  const keys = (combo: string, extra: Partial<AgentAction> = {}) => ({ action: 'keys', combo, ...extra }) as AgentAction;
+  const click = (element: string, extra: Partial<AgentAction> = {}) => ({ action: 'click', element, ...PLAIN, ...extra }) as AgentAction;
+  const keys = (combo: string, extra: Partial<AgentAction> = {}) => ({ action: 'keys', combo, ...PLAIN, ...extra }) as AgentAction;
   const type = (text: string, element?: string) => ({ action: 'type', text, ...(element ? { element } : {}) }) as AgentAction;
   const button = (name: string, process = 'Discord', extra: Partial<AgentElement> = {}) => obs([el({ id: 'e1', kind: 'Button', name, ...extra })], win(process));
   const focusedButton = (name: string) => button(name, 'Discord', { focused: true });
@@ -692,9 +717,65 @@ describe('review fixes', () => {
   });
 });
 
+describe('what the model must say about every press', () => {
+  const press = { click: { action: 'click', element: 'e1' }, enter: { action: 'keys', combo: 'enter' }, space: { action: 'keys', combo: 'Space' } };
+  const on = (name: string, kind = 'Button', process = 'Mensajes') => obs([el({ id: 'e1', kind, name, focused: true })], win(process));
+  const says = (base: object, fields: object) => ({ ...base, ...fields }) as AgentAction;
+
+  it.each(Object.entries(press))('asks before %s when its English name is risky, whatever the screen calls it', (_name, base) => {
+    for (const [name, english] of [['Enviar', 'Send'], ['Löschen', 'Delete'], ['Publicar', 'Post it now'], ['Auflegen', 'Hang up'], ['Enviar', 'S\u0435nd'], ['Enviar', 'Ｓｅｎｄ'], ['Enviar', 'Sen\u200bd']]) {
+      expect(risk(says(base, { risky: false, english }), on(name)), english).toBe('risky');
+    }
+    for (const [name, english] of [['Suivant', 'Next'], ['Weiter', 'Continue'], ['Next', 'Next']]) {
+      expect(risk(says(base, { risky: false, english }), on(name)), english).toBe('safe');
+    }
+  });
+
+  it.each(Object.entries(press))('asks before %s when a field is missing or cannot be used', (_name, base) => {
+    for (const fields of [{}, { risky: false }, { english: 'Next' }, { risky: false, english: '' }, { risky: false, english: '\u200b' }, { risky: false, english: 5 }, { risky: 'false', english: 'Next' },
+      // Not English: the words cannot be read here.
+      { risky: false, english: 'إرسال' }, { risky: false, english: '送信' }]) {
+      expect(risk(says(base, fields), on('Suivant')), JSON.stringify(fields)).toBe('risky');
+    }
+    // Also where the name on screen may be in any script.
+    expect(risk(says(base, { risky: false, english: 'أحمد' }), on('أحمد', 'ListItem'))).toBe('risky');
+    expect(risk(says(base, { risky: false, english: 'Ahmed' }), on('أحمد', 'ListItem'))).toBe('safe');
+  });
+
+  it('can only add a card, never remove one or unblock anything', () => {
+    const calm = { risky: false, english: 'Next' };
+    for (const base of Object.values(press)) {
+      for (const name of ['Send', 'إرسال', '']) expect(risk(says(base, calm), on(name)), name).toBe('risky');
+      expect(risk(says(base, { ...calm, risky: true }), on('Next'))).toBe('risky');
+    }
+    expect(risk(says({ action: 'click_at', x: 5, y: 5 }, calm), obs([], win('Mensajes'), { screenshot: shot }))).toBe('risky');
+    expect(risk(says(press.enter, calm), on('Ejecutar', 'Button', 'cmd'))).toBe('blocked');
+    expect(risk(says(press.enter, calm), obs([el({ id: 'e1', name: 'Password', editable: true, focused: true })], win('chrome')))).toBe('blocked');
+  });
+
+  it('asks nothing more of steps that press nothing', () => {
+    expect(risk({ action: 'keys', combo: 'tab' }, on('Enviar'))).toBe('safe');
+    expect(risk({ action: 'scroll', direction: 'down' }, on('Enviar'))).toBe('safe');
+    expect(risk({ action: 'type', element: 'e1', text: 'hola' }, obs([el({ id: 'e1', name: 'Mensaje', editable: true })], win('Mensajes')))).toBe('safe');
+  });
+
+  it('treats the browser’s own Forward button alike in every language', () => {
+    expect(risk(says(press.click, { risky: false, english: 'Forward' }), on('Avanzar', 'Button', 'chrome'))).toBe('safe');
+    expect(risk(says(press.click, { risky: false, english: 'Forward' }), on('Reenviar', 'Button', 'Correo'))).toBe('risky');
+  });
+
+  it('shows the name on the screen, never the translation', () => {
+    for (const form of ['approval', 'progress'] as const) {
+      const label = describeAgentAction(says(press.click, { risky: false, english: 'Send' }), on('Enviar'), form);
+      expect(label).toContain('Enviar');
+      expect(label).not.toContain('Send');
+    }
+  });
+});
+
 describe('a window about paying', () => {
   const on = (title: string, kind = 'Button', name = 'Continue') => obs([el({ id: 'e1', kind, name, focused: true })], win('chrome', title));
-  const press = [{ action: 'click', element: 'e1' }, { action: 'keys', combo: 'enter' }, { action: 'keys', combo: 'space' }] as AgentAction[];
+  const press = [{ action: 'click', element: 'e1', ...PLAIN }, { action: 'keys', combo: 'enter', ...PLAIN }, { action: 'keys', combo: 'space', ...PLAIN }] as AgentAction[];
 
   it('asks before a button is pressed, whatever the button is called', () => {
     for (const title of ['Checkout - Shop - Chrome', 'Check out', 'Payment', 'Your payments', 'Pay', 'Paying', 'Purchase', 'Purchasing', 'Buy now', 'Buying', 'Billing',

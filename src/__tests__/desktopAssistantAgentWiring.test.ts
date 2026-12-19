@@ -104,9 +104,10 @@ function setup(setting: 'on' | 'off' | 'unknown' = 'on') {
     return id;
   };
   const press = (action: string, token?: string) => mocks.events.get('desktop-assistant:control')!(frame(panel), state().id, action, token);
+  // The model sees nothing wrong with a press, so a card can only come from the code.
   const decide = async (action: object) => {
     const { id, task, step } = of('agent-step').at(-1)!;
-    tell({ phase: 'agent-reply', id, task, step, text: JSON.stringify(action) });
+    tell({ phase: 'agent-reply', id, task, step, text: JSON.stringify({ risky: false, english: 'Open', ...action }) });
     await flush();
   };
   /** The glow is a window of its own, which reports when it is on the screen. */
