@@ -153,38 +153,52 @@ it('says when it could not tell, which is not the same as not there', async () =
   expect(await click.check('55', 'Continue', () => true, signal)).toBe('unknown');
 });
 
-// The real search of the script over a pretend window, so no window on this PC is read.
+// The real search of the script over pretend windows, so no window on this PC is read. One process runs every case,
+// so each `exit` of the script only ends its own case.
 const search = desktopAssistantClickScript.slice(desktopAssistantClickScript.indexOf('$target = $env:YAPYAP_CLICK_LABEL'), desktopAssistantClickScript.indexOf('$hit = $found[0]'));
-const pretendWindow = (items: string, front = 5) => String.raw`
+const pretendWindows = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
-class YapYapDesk { static [IntPtr] Front() { return [IntPtr]::new(${front}) } }
+class YapYapDesk { static [int]$InFront = 5; static [IntPtr] Front() { return [IntPtr]::new([YapYapDesk]::InFront) } }
 class Item { $Current; [int[]] GetRuntimeId() { return @(1, 2) } [bool] TryGetCurrentPattern($pattern, [ref]$out) { return $true } }
-class Root { [object[]]$Items; [object[]] FindAll($scope, $match) { if ($null -eq $this.Items) { throw 'gone' }; return $this.Items } }
-function New-Item2([string]$kind, [bool]$hidden = $false) {
+class Root { [object[]]$Items; [object[]] FindAll($scope, $match) { return $this.Items } }
+function New-Control([string]$kind, [bool]$hidden = $false) {
   $item = [Item]::new()
   $item.Current = @{ IsOffscreen = $hidden; IsPassword = $false; IsEnabled = $true; Name = 'Continue'; BoundingRectangle = [Windows.Rect]::new(10, 10, 80, 30); ControlType = @{ ProgrammaticName = "ControlType.$kind" } }
   $item
 }
 $auto = [Windows.Automation.AutomationElement]
 $hwnd = [IntPtr]::new(5)
-$root = [Root]::new()
-$root.Items = ${items}
 $kinds = @('Button')
 $env:YAPYAP_CLICK_LABEL = 'Continue'
-${search}
+function Search-Window($root) {
+${search.replaceAll('exit 0', 'return')}
 'one'
+}
+function Show-Case([string]$name, [object[]]$items, [int]$front = 5) {
+  [YapYapDesk]::InFront = $front
+  $root = [Root]::new()
+  $root.Items = $items
+  '{0}: {1}' -f $name, ((Search-Window $root) -join ',')
+}
+Show-Case 'nothing with that name' @()
+Show-Case 'one button' @(New-Control Button)
+Show-Case 'two buttons' @((New-Control Button), (New-Control Button))
+Show-Case 'a kind it does not click' @(New-Control Pane)
+Show-Case 'a hidden button' @(New-Control Button $true)
+Show-Case 'too many to look through' @(1..33 | ForEach-Object { New-Control Button })
+Show-Case 'another window in front at the end' @() 6
 `;
-it.skipIf(process.platform !== 'win32').each([
-  ['nothing with that name', '@()', 5, 'none'],
-  ['one button', '@(New-Item2 Button)', 5, 'one'],
-  ['two buttons', '@((New-Item2 Button), (New-Item2 Button))', 5, ''],
-  ['something with that name that it does not click', '@(New-Item2 Pane)', 5, ''],
-  ['a hidden button', '@(New-Item2 Button $true)', 5, ''],
-  ['too many to look through', '@(1..33 | ForEach-Object { New-Item2 Button })', 5, ''],
-  ['another window in front at the end', '@()', 6, ''],
-])('the script says “none” only when it looked to the end and nothing has that name: %s', async (_name, items, front, said) => {
-  const encoded = Buffer.from(pretendWindow(items, front), 'utf16le').toString('base64');
+it.skipIf(process.platform !== 'win32')('the script says “none” only when it looked to the end and nothing has that name', async () => {
+  const encoded = Buffer.from(pretendWindows, 'utf16le').toString('base64');
   const { stdout } = await promisify(execFile)(desktopAssistantPowerShell()!, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true });
-  expect(stdout.trim()).toBe(said);
+  expect(stdout.trim().split(/\r?\n/).map(line => line.trim())).toEqual([
+    'nothing with that name: none',
+    'one button: one',
+    'two buttons:',
+    'a kind it does not click:',
+    'a hidden button:',
+    'too many to look through:',
+    'another window in front at the end:',
+  ]);
 }, 20_000);
