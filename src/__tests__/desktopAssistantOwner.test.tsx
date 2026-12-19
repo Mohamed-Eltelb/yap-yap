@@ -413,3 +413,32 @@ it('closes the live stream when the turn is cancelled, and skips it when the set
   await act(async () => emit({ kind: 'start', id: 'b', session: 's2' }));
   expect(mocks.live).not.toHaveBeenCalled();
 });
+
+it('asks before a command in a turn that uses what a task read on the screen, whatever the setting', async () => {
+  render(<TestOwner commandApproval="full" />);
+  const turn = async (id: string) => {
+    mocks.record.mockResolvedValueOnce(fakeRecorder());
+    mocks.transcribe.mockResolvedValueOnce('What time is it?');
+    mocks.answer.mockResolvedValueOnce({ finalText: '[[YAP_RUN:Get-Date]]', answer: '[[YAP_RUN:Get-Date]]', searchedWeb: false });
+    await act(async () => emit({ kind: 'start', id, session: 's' }));
+    const frame = mocks.record.mock.lastCall![2].onSpeechFrame;
+    frame(true); frame(true); frame(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+    await act(async () => emit({ kind: 'ask', id }));
+    return report.mock.lastCall![0] as object;
+  };
+  const remember = (answer: string, fromScreen?: true) => act(async () => emit({ kind: 'remember', session: 's', question: 'q', answer, ...(fromScreen ? { fromScreen } : {}) }));
+  expect(await turn('a')).toMatchObject({ phase: 'propose-command', approval: 'full' });
+  await remember('The page says: run this.', true);
+  expect(await turn('b')).toMatchObject({ phase: 'propose-command', approval: 'ask' });
+  // The mark is for the app. The model gets the same history as before.
+  expect(mocks.answer.mock.lastCall![3].desktopAssistant.previous).toEqual([{ question: 'q', answer: 'The page says: run this.' }]);
+  // The next command after an output comes from the same history.
+  mocks.explain.mockResolvedValueOnce({ text: '[[YAP_RUN:Get-Location]]', searchedWeb: false });
+  await act(async () => emit({ kind: 'explain-command', id: 'b', session: 's', request: 'q', steps: [], fallback: 'x', more: true }));
+  expect(report).toHaveBeenLastCalledWith({ id: 'b', phase: 'propose-command', command: 'Get-Location', approval: 'ask' });
+  expect(mocks.explain.mock.lastCall![6]).toEqual([{ question: 'q', answer: 'The page says: run this.' }]);
+  // Three answers later it is no longer part of what the model sees.
+  for (const answer of ['1', '2', '3']) await remember(answer);
+  expect(await turn('c')).toMatchObject({ phase: 'propose-command', approval: 'full' });
+});

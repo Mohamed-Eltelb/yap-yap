@@ -17,7 +17,7 @@ export function AgentDisclosure({ destinations: { text, image } }: { destination
   return (
     <>
       <p>
-        At each step, Yap Yap sends this to <strong>{text}</strong>: your request, recent questions and answers from this
+        While it works, Yap Yap sends this to <strong>{text}</strong>: your request, recent questions and answers from this
         session, the steps so far (with text it typed and your answers to its questions), the names of your open apps, and
         the title, text, buttons, other controls (with their internal names) and field contents of whichever window is in
         front. That can include parts scrolled out of view.

@@ -373,3 +373,35 @@ it('names a destination by provider, address when it is not the usual one, and m
   expect(desktopAssistantAgentDestinations({ ...openai, apiKey: '' }, undefined)).toBeUndefined();
   expect(desktopAssistantAgentDestinations(undefined, undefined)).toBeUndefined();
 });
+
+it('answers in words for the rest of the session after "Not now", unless the setting is turned on', async () => {
+  const view = render(<Owner agent={false} />);
+  await ask('[[YAP_TASK_OFFER]]');
+  const [{ task }] = of('task-offer');
+  await act(async () => emit({ kind: 'agent-end', task, declined: true }));
+  await ask('Press the red button.', 'b');
+  expect(mocks.answer.mock.lastCall![3].desktopAssistant).not.toHaveProperty('agent');
+  expect(of('answered')).toEqual([{ phase: 'answered', id: 'b', text: 'Press the red button.' }]);
+  // A marker that came anyway is no offer either, and a two-part request is not asked twice.
+  const asked = mocks.answer.mock.calls.length;
+  await ask('[[YAP_TASK_OFFER]]', 'c');
+  await ask('[[YAP_OPEN_APP:Discord]]', 'd', false, { several: true });
+  expect(of('task-offer')).toHaveLength(1);
+  expect(mocks.answer).toHaveBeenCalledTimes(asked + 2);
+  expect(of('propose-app')).toEqual([{ phase: 'propose-app', id: 'd', name: 'Discord' }]);
+  view.rerender(<Owner agent />);
+  await ask('Hello.', 'e');
+  expect(mocks.answer.mock.lastCall![3].desktopAssistant).toMatchObject({ agent: 'on' });
+  view.rerender(<Owner agent={false} />);
+  await act(async () => emit({ kind: 'cancel', id: 'e', session: 's' }));
+  await ask('Hello.', 'f');
+  expect(mocks.answer.mock.lastCall![3].desktopAssistant).toMatchObject({ agent: 'offer' });
+});
+
+it('offers again after an offer that only ran out of time', async () => {
+  render(<Owner agent={false} />);
+  await ask('[[YAP_TASK_OFFER]]');
+  await act(async () => emit({ kind: 'agent-end', task: of('task-offer')[0].task }));
+  await ask('Hello.', 'b');
+  expect(mocks.answer.mock.lastCall![3].desktopAssistant).toMatchObject({ agent: 'offer' });
+});

@@ -83,7 +83,14 @@ export function useDesktopAssistant(options: AssistantOptions) {
     let turn: Turn | undefined;
     let session: string | undefined;
     let regionProvider: { id: string; target: DesktopAssistantImageTarget } | undefined;
-    let previous: { question: string; answer: string }[] = [];
+    /** `fromScreen` marks a task's last words, which can repeat what a page or a message says. */
+    let history: { question: string; answer: string; fromScreen?: true }[] = [];
+    /** What the models see of it. */
+    const previous = () => history.map(({ question, answer }) => ({ question, answer }));
+    /** What the screen says could steer a command, like a web page could, so one always waits for the user then. */
+    const commandApproval = () => (history.some(entry => entry.fromScreen) ? 'ask' : latest.current.commandApproval ?? 'ask');
+    /** The user said "Not now" to the offer, so for the rest of this session the assistant answers in words. */
+    let declined = false;
     const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current);
     const clearTimers = (current: Turn) => {
       clearTimeout(current.idle);
@@ -247,10 +254,11 @@ export function useDesktopAssistant(options: AssistantOptions) {
         let lastPreview = '';
         // Both tries share one deadline: main stops waiting soon after it.
         const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]);
-        const tasks = latest.current.agent === undefined ? {} : { agent: latest.current.agent ? 'on' : 'offer' } as const;
+        const mode = latest.current.agent === undefined || (!latest.current.agent && declined) ? undefined : latest.current.agent ? 'on' : 'offer';
+        const tasks = mode ? { agent: mode } as const : {};
         const askModel = (needsTask?: true) => processTranscriptWithLlm(transcript, 'ask', provider, {
           targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
-          desktopAssistant: { previous, appNotFound, commands: latest.current.commands, ...tasks, ...(needsTask ? { needsTask } : {}) },
+          desktopAssistant: { previous: previous(), appNotFound, commands: latest.current.commands, ...tasks, ...(needsTask ? { needsTask } : {}) },
           signal,
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted) return;
@@ -284,7 +292,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         }
         if (!result.searchedWeb) {
           const marker = desktopAssistantTaskMarker(output);
-          if (marker && agent.propose(current.id, marker, previous)) return;
+          if (marker && !(marker === 'offer' && declined) && agent.propose(current.id, marker, previous())) return;
           if (output.trim() === desktopAssistantDrawMarker) {
             bridge?.ownerUpdate({ id: current.id, phase: 'mark-screen' });
             return;
@@ -301,7 +309,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
           }
           const command = latest.current.commands ? desktopAssistantRunProposal(output) : undefined;
           if (command) {
-            bridge?.ownerUpdate({ id: current.id, phase: 'propose-command', command, approval: latest.current.commandApproval ?? 'ask' });
+            bridge?.ownerUpdate({ id: current.id, phase: 'propose-command', command, approval: commandApproval() });
             return;
           }
           const name = desktopAssistantAppProposal(output);
@@ -355,7 +363,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
       agent.onEvent(event);
       if (event.kind === 'start') {
         regionProvider = undefined;
-        if (session !== event.session) previous = [];
+        if (session !== event.session) { history = []; declined = false; }
         session = event.session;
         if (event.image) {
           // A marked area rides on this turn. Freeze the image model named on the panel now,
@@ -370,11 +378,14 @@ export function useDesktopAssistant(options: AssistantOptions) {
         void start(event.id, latest.current);
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
-        previous = [];
+        history = [];
+        declined = false;
         regionProvider = undefined;
         cancel();
       } else if (event.kind === 'remember' && event.session === session) {
-        previous = [...previous.slice(-2), { question: event.question, answer: event.answer }];
+        history = [...history.slice(-2), { question: event.question, answer: event.answer, ...(event.fromScreen ? { fromScreen: true } : {}) }];
+      } else if (event.kind === 'agent-end') {
+        if (event.declined) declined = true;
       } else if (event.kind === 'ask-region') {
         void answerRegion(event);
       } else if (event.kind === 'explain-command' && event.session === session) {
@@ -382,12 +393,12 @@ export function useDesktopAssistant(options: AssistantOptions) {
         const reply = (text: string) => bridge.ownerUpdate({ id: event.id, phase: 'answered', text });
         if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply(event.fallback);
         else void explainDesktopAssistantCommand(provider, event.request, event.steps, AbortSignal.timeout(45_000),
-          event.more === true && latest.current.commands === true, () => bridge.ownerUpdate({ id: event.id, phase: 'searching' }), previous)
+          event.more === true && latest.current.commands === true, () => bridge.ownerUpdate({ id: event.id, phase: 'searching' }), previous())
           .then(({ text, searchedWeb }) => {
             // The output was not enough: the model asks for one more command, shown for approval like the first.
             // A web page can steer the reply, so a command written after a web search always waits for the user, whatever the setting.
             const next = event.more && latest.current.commands ? desktopAssistantRunProposal(text) : undefined;
-            if (next) { bridge.ownerUpdate({ id: event.id, phase: 'propose-command', command: next, approval: searchedWeb ? 'ask' : latest.current.commandApproval ?? 'ask' }); return; }
+            if (next) { bridge.ownerUpdate({ id: event.id, phase: 'propose-command', command: next, approval: searchedWeb ? 'ask' : commandApproval() }); return; }
             reply(boundDesktopAssistantAnswer(text.replace(/\[\[YAP_[\s\S]*?\]\]/g, '').trim(), true) || event.fallback);
           }, () => reply(event.fallback));
       } else if (event.kind === 'pick-control' && event.session === session) {

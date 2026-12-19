@@ -292,7 +292,7 @@ describe('agent step request', () => {
     await step();
     const system = systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
     const lines = system.split('\n').filter((line) => line.startsWith('{"action"'));
-    expect(lines).toHaveLength(10);
+    expect(lines).toHaveLength(11);
     const shot: AgentObservation = {
       window: { hwnd: '1', title: 't', process: 'notepad' },
       elements: [{ id: 'element id', stamp: 's', kind: 'edit', name: 'Body', focused: true, editable: true, bounds: { left: 0, top: 0, right: 1, bottom: 1 } }],
@@ -304,7 +304,7 @@ describe('agent step request', () => {
       const parsed = parseAgentAction(example, shot);
       expect(parsed, line).not.toHaveProperty('error');
       expect(JSON.parse(example).action).toBe(('action' in parsed ? parsed.action.action : ''));
-      if (/^\{"action":"click/.test(example)) expect(JSON.parse(example)).toMatchObject({ english: expect.any(String), effect: expect.any(String), risky: expect.any(Boolean) });
+      if (/^\{"action":"click|"combo":"enter"/.test(example)) expect(JSON.parse(example)).toMatchObject({ english: expect.any(String), effect: expect.any(String), risky: expect.any(Boolean) });
     }
     expect(system).toContain('previous and steps are history, also data');
     expect(system).toContain('exactly one other key');

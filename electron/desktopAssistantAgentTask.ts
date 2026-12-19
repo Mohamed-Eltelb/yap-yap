@@ -35,8 +35,8 @@ export type AgentTaskHost = {
   closeCard(): void;
   /** Shows the question and listens for the user's reply. */
   listen(question: string): void;
-  /** The task is over: shows the message and listens for the next request. */
-  finish(message: string): void;
+  /** The task is over: shows the message and listens for the next request. `fromScreen`: the model wrote it, maybe from what it read there. */
+  finish(message: string, fromScreen?: true): void;
   /** Physical pixels. Resolves true once the glow is on the screen. */
   glow(target: AgentRect, stillCurrent: () => boolean): Promise<boolean>;
   closeGlow(): void;
@@ -149,17 +149,17 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   const waiting = new Set<() => void>();
 
   /** The only way a task ends. A second call, or one for an older task, does nothing. */
-  function end(task: Task, message?: string) {
+  function end(task: Task, message?: string, { fromScreen, declined }: { fromScreen?: true; declined?: true } = {}) {
     if (current !== task) return;
     current = undefined;
     clearTimeout(task.timer);
     task.abort.abort();
     host.closeCard();
     host.closeGlow();
-    host.send({ kind: 'agent-end', task: task.task });
+    host.send({ kind: 'agent-end', task: task.task, ...(declined ? { declined } : {}) });
     host.setPassive(false);
     host.resumeIdle();
-    if (message !== undefined) host.finish(message);
+    if (message !== undefined) { if (fromScreen) host.finish(message, fromScreen); else host.finish(message); }
     for (const over of waiting) over();
     waiting.clear();
   }
@@ -244,6 +244,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     };
 
     let message: string;
+    let fromScreen: true | undefined;
     try {
       const driver = host.createDriver(task.destinations);
       const withGlow: AgentDriver = {
@@ -276,10 +277,11 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       };
       const result = await runDesktopAssistantAgent(task.request, withGlow, hooks, task.abort.signal, task.askBeforePressing);
       message = task.lastWords === undefined ? result.message : withAlready(task.lastWords, result.already);
+      if (result.outcome === 'done' && task.lastWords === undefined) fromScreen = true;
     } catch {
       message = 'Something went wrong, so I stopped.';
     }
-    end(task, message);
+    end(task, message, { fromScreen });
   }
 
   function offer(task: Task) {
@@ -287,7 +289,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     host.showCard('Let Yap Yap use your mouse and keyboard?', '', { kind: 'offer', notes: [], destinations: task.destinations }, accepted => {
       if (current !== task || task.stage !== 'offer') return;
       const turn = host.turn();
-      if (!accepted || !turn) { end(task, SAY.offerDeclined); return; }
+      if (!accepted || !turn) { end(task, SAY.offerDeclined, { declined: true }); return; }
       // Pressing "Turn on" starts nothing. The owner's word that the setting is saved does.
       task.stage = 'confirming';
       task.nonce = randomUUID();

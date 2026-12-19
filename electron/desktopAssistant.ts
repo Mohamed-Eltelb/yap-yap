@@ -139,7 +139,7 @@ export function createDesktopAssistant(deps: {
     },
     closeCard: () => approval.clear(),
     listen: question => listenForTask(question),
-    finish: message => {
+    finish: (message, fromScreen) => {
       if (givingWay && state) {
         // Listening again would take the microphone back from the dictation.
         const { id } = state;
@@ -148,7 +148,7 @@ export function createDesktopAssistant(deps: {
         return;
       }
       plainText = message;
-      nextTurn(message);
+      nextTurn(message, false, undefined, fromScreen);
     },
     glow: async (target, stillCurrent) => {
       const bounds = highlightBounds(target);
@@ -319,7 +319,7 @@ export function createDesktopAssistant(deps: {
     sendToOwner(attachment ? { kind: 'start', id: state.id, session, image: true } : { kind: 'start', id: state.id, session });
   }
 
-  function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings) {
+  function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings, fromScreen?: true) {
     if (!state || !session || !overlay?.isVisible()) return;
     regionAnswerId = undefined;
     clearOwnedClickPreview();
@@ -328,7 +328,7 @@ export function createDesktopAssistant(deps: {
     rearming = defer;
     commandTurn = undefined;
     // Every outcome joins the follow-up history, not only answers the model wrote.
-    if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX) });
+    if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX), ...(fromScreen ? { fromScreen } : {}) });
     turnRequest = undefined;
     turnAsksBeforePressing = false;
     approval.clear();

@@ -63,7 +63,7 @@ describe('the setting', () => {
   it('names everything that is sent, and where, from the providers in use', () => {
     show({ imageProvider: 'gemini' });
     const [sent, picture, hidden] = [...disclosure().querySelectorAll('p')].map(p => p.textContent!);
-    expect(sent).toMatch(/^At each step, Yap Yap sends this to Groq · openai\/gpt-oss-20b: your request, recent questions and answers from this session, the steps so far/);
+    expect(sent).toMatch(/^While it works, Yap Yap sends this to Groq · openai\/gpt-oss-20b: your request, recent questions and answers from this session, the steps so far/);
     for (const item of ['text it typed', 'your answers to its questions', 'title, text, buttons', 'whichever window is in front', 'That can include parts scrolled out of view', 'internal names', 'field contents', 'names of your open apps']) expect(sent).toContain(item);
     // The picture's provider gets the conversation and the fields too, not only the picture.
     expect(picture).toContain('all of that plus a screenshot of that window to Google Gemini · gemini-3.8-flash');

@@ -559,7 +559,7 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     expect(t.state()).toMatchObject({ activity: 'acting' });
     await t.decide({ action: 'done', message: 'All **done**.' });
     expect(t.state()).toMatchObject({ phase: 'starting', message: 'All **done**.', plain: true });
-    expect(t.of('remember')).toEqual([{ kind: 'remember', session: expect.any(String), question: 'mute me in the call and leave it', answer: 'All **done**.' }]);
+    expect(t.of('remember')).toEqual([{ kind: 'remember', session: expect.any(String), question: 'mute me in the call and leave it', answer: 'All **done**.', fromScreen: true }]);
     expect(t.of('start')).toHaveLength(2);
     expect(t.panel.focusable).toBe(true);
   });

@@ -168,7 +168,8 @@ describe('first use', () => {
     expect(t.host.finish).toHaveBeenLastCalledWith('That timed out, so it’s still off. Nothing was sent.');
     late.answer(true);
     expect(t.of('enable-agent')).toEqual([]);
-    expect(t.of('agent-end').map(e => e.task)).toEqual(['task-1', 'task-2']);
+    // "Not now" is an answer, and running out of time is not.
+    expect(t.of('agent-end')).toEqual([{ kind: 'agent-end', task: 'task-1', declined: true }, { kind: 'agent-end', task: 'task-2' }]);
   });
 
   it('keeps the offer open when only a destination changes while the setting is off', () => {
@@ -214,7 +215,8 @@ describe('steps and replies', () => {
     expect(t.driver.observe).toHaveBeenCalledTimes(2);
     expect(t.step().steps).toEqual([{ action: 'Clicking Mute in Discord', outcome: 'ok' }]);
     await t.decide({ action: 'done', message: 'You are muted.' });
-    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('You are muted.');
+    // The model wrote this, maybe from what it read on the screen.
+    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('You are muted.', true);
     expect(t.of('agent-end')).toEqual([{ kind: 'agent-end', task: 'task-1' }]);
     expect(t.log.at(0)).toBe('passive');
     expect(t.log.at(-1)).toBe('focusable');

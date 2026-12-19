@@ -2240,6 +2240,7 @@ const DESKTOP_ASSISTANT_AGENT_PROMPT = [
   '{"action":"click_at","x":0,"y":0,"english":"Play","effect":"Play the song","risky":false} (only when a screenshot is attached: x and y are pixels of that screenshot)',
   '{"action":"type","element":"element id","text":"..."} (element is optional and defaults to the focused field; at most 4,000 characters; a line break or tab only into a multiline field)',
   '{"action":"keys","combo":"ctrl+shift+t"} (any of ctrl, alt and shift, then exactly one other key)',
+  '{"action":"keys","combo":"enter","english":"Search","effect":"Search for lamps","risky":false} (enter and space act like a click on what has the focus)',
   '{"action":"scroll","element":"element id","direction":"up"} (element is optional; direction is up or down)',
   '{"action":"wait","seconds":2} (at most 5 seconds)',
   '{"action":"done","message":"one short sentence"}',

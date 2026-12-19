@@ -60,13 +60,17 @@ export type AssistantOwnerEvent =
   | { kind: 'pick-control'; id: string; session: string; request: string; window: string; names: string[]; kinds: string[] }
   | { kind: 'discard-speech'; id: string }
   /** How a turn ended (an answer, a highlight, a command's result), so a follow-up ("highlight it again") has the context. */
-  | { kind: 'remember'; session: string; question: string; answer: string }
+  | { kind: 'remember'; session: string; question: string; answer: string;
+      /** A task's last words, which can hold text from the screen. A command proposed with it in view has to ask first. */
+      fromScreen?: true }
   /** The user pressed "Turn on". The owner answers with an agent-setting that carries the nonce, once the setting is saved. */
   | { kind: 'enable-agent'; id: string; session: string; task: string; nonce: string }
   /** Ask the task's frozen provider for the next action. `step` comes back with the reply. */
   | { kind: 'agent-step'; id: string; session: string; task: string; step: string; request: string; steps: AgentStep[]; observation: ModelObservation; pngDataUrl?: string }
   /** The task is over, however it ended: stop its request and forget its frozen provider. */
-  | { kind: 'agent-end'; task: string };
+  | { kind: 'agent-end'; task: string;
+      /** The user said "Not now" to the offer, so it is not made again in this session. */
+      declined?: true };
 export type AssistantMicLevel = { id: string; level: number };
 export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
