@@ -297,8 +297,9 @@ describe('agentActionRisk', () => {
     expect(risk(keys('ctrl+enter', { risky: false }), field('Search', 'Discord'))).toBe('risky');
     expect(risk(enter, field('Search', 'Discord'))).toBe('safe');
     expect(risk(enter, field('Find in page', 'chrome'))).toBe('safe');
-    expect(risk(enter, field('Address and search bar', 'chrome'))).toBe('safe');
-    expect(risk(enter, field('Search or enter web address', 'msedge'))).toBe('safe');
+    const typed = { ownUi: true, value: 'weather' } as const;
+    expect(risk(enter, field('Address and search bar', 'chrome', typed))).toBe('safe');
+    expect(risk(enter, field('Search or enter web address', 'msedge', typed))).toBe('safe');
     expect(risk(enter, field('Search', 'explorer'))).toBe('risky');
     expect(risk(enter, field('Address', 'Discord'))).toBe('risky');
     expect(risk(enter, field('Search', 'Discord', { multiline: true }))).toBe('risky');
@@ -518,10 +519,13 @@ describe('review fixes', () => {
       expect(risk(enter, field(name, p)), name).toBe('risky');
     }
     for (const name of ['Address and search bar', 'Search or enter web address', 'Search with Google or enter address', 'Address bar', 'URL']) {
-      expect(risk(enter, field(name, 'chrome')), name).toBe('safe');
+      expect(risk(enter, field(name, 'chrome', { ownUi: true, value: 'weather' })), name).toBe('safe');
+      // A field in a page can have that name too.
+      expect(risk(enter, field(name, 'chrome', { value: 'weather' })), name).toBe('risky');
     }
-    expect(risk(enter, field('', 'firefox', { automationId: 'urlbar-input' }))).toBe('safe');
-    expect(risk(enter, field('Address bar', 'Discord'))).toBe('risky');
+    expect(risk(enter, field('', 'firefox', { automationId: 'urlbar-input', ownUi: true, value: 'weather' }))).toBe('safe');
+    expect(risk(enter, field('', 'firefox', { automationId: 'urlbar-input', value: 'weather' }))).toBe('risky');
+    expect(risk(enter, field('Address bar', 'Discord', { ownUi: true, value: 'weather' }))).toBe('risky');
   });
 
   it('recognises more secret and payment fields, and nothing innocent (I2)', () => {
@@ -914,5 +918,24 @@ describe('what Enter and Space act on', () => {
     // The code has its own reason, or there is no card at all.
     expect(why({ effect: 'Delete the message' }, on({ kind: 'Button', name: 'Send' }))).toBeUndefined();
     expect(why({})).toBeUndefined();
+  });
+});
+
+describe('Enter in a browser’s address bar', () => {
+  const enter = (value: string | undefined, extra: Partial<AgentElement> = {}) => risk({ action: 'keys', combo: 'enter', ...PLAIN },
+    obs([el({ id: 'e1', name: 'Address and search bar', editable: true, focused: true, ownUi: true, ...(value === undefined ? {} : { value }), ...extra })], win('chrome')));
+
+  it.each(['', 'weather', 'weather in Cairo tomorrow', 'why is the sky blue?', 'what is 1/2 + 1/4?', 'c# tutorial', 'contact @ana on x', 'طقس القاهرة', 'من هو؟', 'site:example.com lamps', 'and/or',
+    'why?', 'example.com', 'example.com/guide/page-2.html', 'www.example.com/a%20b', 'https://example.com', 'http://example.com:8080/path', 'HTTPS://Example.com/a', 'localhost:3000/app', 'localhost', '192.168.1.1/status',
+    'münchen.de', ' example.com '])('needs no card for “%s”', value => { expect(enter(value)).toBe('safe'); });
+
+  it.each(['javascript:alert(1)', 'javascript: alert(1)', 'JavaScript:void(0)', 'data:text/html,x', 'file:///C:/x', 'C:\\Windows\\x', 'chrome://settings/reset', 'about:config', 'view-source:https://example.com',
+    'ms-settings:privacy', 'mailto:ana@example.com?body=hi', 'tel:123', 'https:example.com', 'https://user:pw@example.com', 'https://bank.com@example.com', 'ana@example.com', 'https://example.com/?q=1', 'example.com?logout',
+    'example.com/delete?id=4', 'example.com/#/pay', 'https://example.com/a?x=1 and more', 'example.com/a b?x=1', 'localhost:3000/?x=1', '\\\\server\\share', '//example.com/x', '/etc', 'intranet/delete?id=4', 'exam\u200bple.com', 'a\nb', 'https://example.com\\@x.com'])(
+    'asks for “%s”', value => { expect(enter(value)).toBe('risky'); });
+
+  it('asks when the address cannot be read whole', () => {
+    expect(enter(undefined)).toBe('risky');
+    expect(enter('weather', { valueCut: true })).toBe('risky');
   });
 });

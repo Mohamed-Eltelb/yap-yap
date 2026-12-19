@@ -638,9 +638,30 @@ function clickConcern(element: AgentElement, observation: AgentObservation, proc
 const clickRisk = (element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' =>
   clickConcern(element, observation, process) === 'safe' ? 'safe' : 'risky';
 
-// The one place Enter is harmless: the browser's own address bar, and search boxes that only search.
+// Where Enter can be harmless: the browser's own address bar, depending on what is in it, and search boxes that only search.
 const ADDRESS_BAR = /^(?:address and search bar|address bar|url|search or enter (?:web )?address|search with .{1,40} or enter address)$/;
 const NOT_A_SEARCH = /\b(?:message|chat|e-?mail|mail|comment|reply|post|command|run|shipping|billing|address|prompt|compose|note|task|ask)\b/;
+
+// Words that search engines read before a colon. Any other one is taken for a scheme, which can start a script or a program.
+const SEARCH_PREFIX = /^(?:site|define|intitle|inurl|intext|filetype|related):/i;
+const HOST = String.raw`(?:localhost|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)(?::\d{1,5})?`;
+/** A host and a path, and nothing that tells the page to do something: no user name, query or fragment. */
+const SIMPLE_ADDRESS = new RegExp(String.raw`^(?:https?://)?${HOST}(?:/[^\s?#@\\]*)?$`, 'iu');
+const STARTS_LIKE_ADDRESS = new RegExp(String.raw`^${HOST}(?:[/?#]|$)`, 'iu');
+
+/** Whether the text in an address bar only searches or opens a plain page. */
+function isPlainAddress(element: AgentElement): boolean {
+  if (element.value === undefined || element.valueCut) return false;
+  const text = element.value.trim();
+  if (/[\p{Cc}\\]/u.test(text) || /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text.replace(/[\u200c\u200d]/g, ''))) return false;
+  if (SIMPLE_ADDRESS.test(text)) return true;
+  // From here on it is either a search or something to ask about.
+  // A name without a dot can be a computer in the office: "intranet/delete?id=4".
+  if (STARTS_LIKE_ADDRESS.test(text) || text.startsWith('/') || /^[^\s/]+\/\S*[?#]\S*$/.test(text)) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(text) && !SEARCH_PREFIX.test(text)) return false;
+  // "ana@example.com" opens example.com.
+  return /\s/.test(text) || !text.includes('@');
+}
 
 function enterInFieldRisk(element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' {
   if (observation.window.dialog || element.multiline) return 'risky';
@@ -650,7 +671,9 @@ function enterInFieldRisk(element: AgentElement, observation: AgentObservation, 
   const context = judgedText(element.context);
   if (wordsRisky(name) || (context && wordsRisky(context))) return 'risky';
   const lower = name.toLowerCase();
-  if (BROWSERS.has(process) && (ADDRESS_BAR.test(lower) || judgedText(element.automationId).toLowerCase() === 'urlbar-input')) return 'safe';
+  if (BROWSERS.has(process) && (ADDRESS_BAR.test(lower) || judgedText(element.automationId).toLowerCase() === 'urlbar-input')) {
+    return element.ownUi && isPlainAddress(element) ? 'safe' : 'risky';
+  }
   if (/\b(?:search|find)\b/.test(lower) && !NOT_A_SEARCH.test(lower) && !LAUNCHERS.has(process)) return 'safe';
   return 'risky';
 }
