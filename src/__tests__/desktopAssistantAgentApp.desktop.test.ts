@@ -15,10 +15,11 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { createServer, type Plugin, type ViteDevServer } from 'vite';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import type { AgentObservation } from '../../electron/desktopAssistantAgentActions';
 import { desktopAssistantPowerShell } from '../../electron/desktopAssistantWindowsInventory';
+import { cursorPosition } from '../../electron/win32';
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -29,7 +30,6 @@ const FORM = String.raw`
 using System; using System.Text; using System.Threading; using System.Windows.Forms; using System.Runtime.InteropServices;
 static class AgentAppCheck {
   [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   static string log = "";
   [STAThread] static void Main() {
@@ -47,7 +47,7 @@ static class AgentAppCheck {
       while ((line = Console.ReadLine()) != null) {
         var words = line.Split(' ');
         form.Invoke((Action)(() => {
-          if (words[0] == "front") { SetForegroundWindow(form.Handle); field.Focus(); }
+          if (words[0] == "raise") { form.TopMost = true; form.TopMost = false; field.Focus(); }
           if (words[0] == "text") field.Text = Encoding.UTF8.GetString(Convert.FromBase64String(words.Length > 1 ? words[1] : ""));
           if (words[0] == "reset") { log = ""; field.Text = ""; field.Focus(); }
           Console.WriteLine((GetForegroundWindow() == form.Handle) + "|" + log + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(field.Text)));
@@ -55,7 +55,7 @@ static class AgentAppCheck {
       }
       form.Invoke((Action)form.Close);
     }) { IsBackground = true };
-    form.Shown += (s, e) => { SetForegroundWindow(form.Handle); field.Focus(); reader.Start(); };
+    form.Shown += (s, e) => { field.Focus(); reader.Start(); };
     Application.Run(form);
   }
 }
@@ -226,6 +226,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
   let user32: User32;
   let form: ChildProcess;
   let panel: Page;
+  let mouseAt: ReturnType<typeof cursorPosition>;
   const lines: ((line: string) => void)[] = [];
 
   const tell = async (command: string) => {
@@ -244,18 +245,26 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     panel = await t.open((url) => url.includes('/desktop-assistant'));
     await shows('Listening');
   };
-  /** A real press on a button of the panel, after making sure that the panel is what lies under the mouse. */
+  /** A real click, after making sure that the program meant is what lies under the mouse. */
+  const clickOn = async (what: string, point: { x: number; y: number }, pid: number | undefined) => {
+    user32.setCursor(point.x, point.y);
+    await until(`${what} under the mouse`, () => { const id = [0]; user32.owner(user32.at(point), id); return id[0] === pid; }, 3_000);
+    user32.mouse(2, 0, 0, 0, 0);
+    await sleep(40);
+    user32.mouse(4, 0, 0, 0, 0);
+  };
+  /** Windows mostly refuses the front to a program that was started in the background, but never to a click. This one is on an empty spot. */
+  const bringToFront = async () => {
+    await tell('raise');
+    await clickOn('the test window', { x: 660, y: 300 }, form.pid);
+    await until('the test window in front', async () => (await tell('state')).front, 3_000);
+  };
   const press = async (name: string) => {
     const spot = JSON.parse(await panel<string>(`(() => {
       const r = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(name)}).getBoundingClientRect();
       return JSON.stringify({ x: (screenX + r.left + r.width / 2) * devicePixelRatio, y: (screenY + r.top + r.height / 2) * devicePixelRatio });
     })()`)) as { x: number; y: number };
-    const point = { x: Math.round(spot.x), y: Math.round(spot.y) };
-    user32.setCursor(point.x, point.y);
-    await until(`the panel under the mouse for “${name}”`, () => { const id = [0]; user32.owner(user32.at(point), id); return id[0] === t.app.pid; }, 3_000);
-    user32.mouse(2, 0, 0, 0, 0);
-    await sleep(40);
-    user32.mouse(4, 0, 0, 0, 0);
+    await clickOn(`the panel’s “${name}”`, { x: Math.round(spot.x), y: Math.round(spot.y) }, t.app.pid);
   };
   const pressEsc = async () => { await safe(); user32.key(0x1b, 1, 0, 0); await sleep(30); user32.key(0x1b, 1, 2, 0); };
   const idOf = (observation: AgentObservation, name: string) => observation.elements.find((e) => e.name === name)?.id ?? 'none';
@@ -276,9 +285,12 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     t = await openApp(folder);
     form = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'] });
     createInterface({ input: form.stdout! }).on('line', (line) => lines.shift()?.(line));
-    await until('the test window in front', async () => (await tell('front')).front, 10_000);
+    mouseAt = cursorPosition();
+    await bringToFront();
   }, 180_000);
+  beforeEach(() => { t.script.length = 0; });
   afterAll(async () => {
+    if (mouseAt) user32.setCursor(mouseAt.x, mouseAt.y);
     form?.stdin?.end();
     await t?.close();
     form?.kill();
@@ -289,7 +301,8 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
   it('turns on from the card, types, and shows on the Enter card what Enter would send', async () => {
     const enter: Step = () => ({ action: 'keys', combo: 'enter', risky: true, english: 'Enter', effect: 'Send the message' });
     t.script.push((o) => ({ action: 'click', element: idOf(o, 'Next'), ...plain }), (o) => ({ action: 'type', element: idOf(o, 'Message Ana'), text: 'hello مرحبا' }),
-      () => ({ action: 'keys', combo: 'esc' }), enter, enter, () => ({ action: 'done', message: 'All **sent**.' }));
+      // Esc does different things in other windows, so only here.
+      (o) => (o.window.process === 'AgentAppCheck' ? { action: 'keys', combo: 'esc' } : { action: 'done', message: 'Another window is in front.' }), enter, enter, () => ({ action: 'done', message: 'All **sent**.' }));
     await safe();
     await startAssistant();
     await say('write hello to Ana in the test window');
