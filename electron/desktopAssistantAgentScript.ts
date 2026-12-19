@@ -351,7 +351,8 @@ function Test-Frame($node) {
 # Never called for a password field. $null when it cannot be read.
 function Get-Text($node, [int]$max) {
   try {
-    if ($node.Kind -eq 'Document') {
+    # Some message boxes have no value, only text.
+    if ($node.Kind -eq 'Document' -or (!$node.HasValue -and $node.HasText)) {
       return $node.Element.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText($max)
     }
     if ($node.HasValue) { return Get-Short ($node.Element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value) $max }

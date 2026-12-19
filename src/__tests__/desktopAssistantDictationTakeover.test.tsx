@@ -70,7 +70,8 @@ it('stops the task, waits until it is over and the microphone is free, and then 
   release();
   await waitFor(() => expect(startAudioRecording).toHaveBeenCalledOnce());
   expect(order).toEqual(['stop', 'record']);
-  expect(hud()?.status).toBe('recording');
+  // The HUD is told after the next render.
+  await waitFor(() => expect(hud()?.status).toBe('recording'));
 });
 
 it('goes on when main cannot be asked, as long as the microphone is free', async () => {
@@ -87,7 +88,7 @@ it('asks for nothing when no task runs, and still refuses a microphone that is t
   await act(async () => mocks.trigger!('dictate'));
   expect(stopTaskForDictation).not.toHaveBeenCalled();
   expect(startAudioRecording).not.toHaveBeenCalled();
-  expect(hud()).toMatchObject({ status: 'error', errorText: expect.stringContaining('Finish Desktop Assistant') });
+  await waitFor(() => expect(hud()).toMatchObject({ status: 'error', errorText: expect.stringContaining('Finish Desktop Assistant') }));
   release();
   // Retry on the HUD is another way to start one.
   expect(owner.propose('turn', 'task', [])).toBe(true);
