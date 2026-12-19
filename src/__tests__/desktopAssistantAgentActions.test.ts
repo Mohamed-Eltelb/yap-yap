@@ -940,6 +940,14 @@ describe('what Enter and Space act on', () => {
     const named = explorerWindow('cmd');
     named.window.title = 'cmd - File Explorer';
     expect(risk(click('back'), named)).toBe('refused');
+    // The box that renames a file lies on that file. A click elsewhere finishes it, and is not a way to run its text.
+    const renaming = explorerWindow('');
+    renaming.elements.push(el({ id: 'r', editable: true, focused: true, value: 'cmd', bounds: { left: 5, top: 2, right: 150, bottom: 18 } }));
+    expect(risk(click('back'), renaming)).toBe('safe');
+    expect(risk(press('enter'), renaming)).toBe('refused');
+    // A suggestion under the bar is no file.
+    renaming.elements = renaming.elements.filter((e) => e.id !== 'f0').concat(el({ id: 'h', kind: 'ListItem', name: 'cmd', context: 'Popup', bounds: { left: 0, top: 0, right: 500, bottom: 20 } }));
+    expect(risk(click('back'), renaming)).toBe('refused');
     // A name on the list is no place to run anything.
     expect(risk(press('enter'), focusOn(explorerWindow(''), 'n0'))).toBe('risky');
     // An earlier entry of the list under the bar can be a command.

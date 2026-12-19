@@ -461,6 +461,8 @@ const RUNS_TYPED = new Set([...LAUNCHERS, 'taskmgr']);
 const ALSO_SEARCHES = new Set(['explorer', 'taskmgr']);
 /** The address bar of Windows' own file dialogs, which starts programs like the one in File Explorer. It is only there while it has the focus. */
 const FILE_DIALOG_ADDRESS = '41477';
+/** The address bar of File Explorer in Windows 11; its search box has the same id. */
+const EXPLORER_ADDRESS = 'TextBox';
 /** The box in "Run" and the field inside it. */
 const RUN_BOX = '12298';
 const RUN_FIELD = '1001';
@@ -480,6 +482,14 @@ function runsWhatIsTyped(element: AgentElement, observation: AgentObservation, p
   return Boolean(observation.window.dialog) && (element.automationId === FILE_DIALOG_ADDRESS || (!BROWSERS.has(process) && /^address(?: bar)?:?$/.test(name)));
 }
 
+/** The box that renames a file lies on the file, so a click elsewhere only finishes the name. */
+const renamesFile = (field: AgentElement, elements: AgentElement[]) => {
+  if ([EXPLORER_ADDRESS, FILE_DIALOG_ADDRESS].includes(field.automationId ?? '')) return false;
+  const x = (field.bounds.left + field.bounds.right) / 2;
+  const y = (field.bounds.top + field.bounds.bottom) / 2;
+  return elements.some(({ kind, context, bounds }) => kind === 'ListItem' && !context && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom);
+};
+
 /**
  * The fields whose text any press in the window could run: a "Go to" button or a suggestion does what Enter does. This is
  * narrower than the rule for Enter, because it stops every press and a dialog of File Explorer has many other fields.
@@ -490,7 +500,7 @@ function commandFields(observation: AgentObservation, process: string): AgentEle
   return elements.filter((e) => {
     if (!runsWhatIsTyped(e, observation, process)) return false;
     if (!ALSO_SEARCHES.has(process)) return true;
-    if (!window.dialog) return process === 'explorer';
+    if (!window.dialog) return process === 'explorer' && !renamesFile(e, elements);
     return [RUN_BOX, FILE_DIALOG_ADDRESS].includes(e.automationId ?? '') || (runBox && e.automationId === RUN_FIELD)
       || /^(?:address(?: bar)?|open):?$/i.test(judgedText(e.name));
   });
