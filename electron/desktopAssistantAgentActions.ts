@@ -1,6 +1,6 @@
 // The safety core of agent mode: what the model may ask for, and which steps run, ask the user first, or are
 // refused. Everything the model sends is untrusted, and anything this file cannot identify counts as risky.
-import { isRiskyDesktopAssistantControl } from './desktopAssistantRequest';
+import { CONTROLS, hasForeignLetter, hasLatinWord, hasOnlyForeignLetters, isDisguised, judgedText, PAYING_TITLE, statedWordsRisky, wordsRisky } from './desktopAssistantAgentWords';
 import { REMOTE_PROCESSES, TERMINAL_PROCESSES } from './selectionCopy';
 
 export type AgentRect = { left: number; top: number; right: number; bottom: number };
@@ -94,50 +94,6 @@ function cut(text: string, max: number): string {
 /** The file name of a process, without folders or `.exe`; a full path must not hide a terminal. */
 const baseName = (process: unknown) => (typeof process === 'string' ? process : '').trim().split(/[\\/]/).pop()!.trim().replace(/\.exe$/i, '');
 const processKey = (process: unknown) => baseName(process).toLowerCase();
-
-// Text is judged after it is made plain: look-alike, invisible and odd-width characters must not hide a word.
-const CONTROLS = /\p{Cc}/gu;
-const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
-const STROKE_LETTERS: Record<string, string> = {
-  đ: 'd', Đ: 'D', ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', ħ: 'h', Ħ: 'H', ŧ: 't', Ŧ: 'T', ı: 'i', ƀ: 'b', ƶ: 'z', Ƶ: 'Z', ǥ: 'g', Ǥ: 'G',
-  ð: 'd', Ð: 'D', þ: 'p', Þ: 'P', ŋ: 'n', Ŋ: 'N',
-};
-/**
- * The plain letters of a text, for judging only (labels keep the original): width and compatibility forms folded,
- * accents, tatweel and invisible characters dropped, stroked letters mapped to their base letter.
- */
-function judgedText(text: unknown): string {
-  if (typeof text !== 'string') return '';
-  return text
-    .normalize('NFKC')
-    .replace(CONTROLS, ' ')
-    .replace(INVISIBLE, '')
-    .normalize('NFD')
-    .replace(/[\p{M}\u0640]/gu, '')
-    .replace(/[đĐłŁøØħĦŧŦıƀƶƵǥǤðÐþÞŋŊ]/g, (c) => STROKE_LETTERS[c])
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-const OTHER_SCRIPT_LETTER = /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u;
-const LOOKALIKE_LETTER = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}]/u;
-// After folding, a Latin letter that is not a-z can only be there to pass for one (barred, hooked, tailed, IPA,
-// phonetic, small capitals, and whatever Unicode adds next). ß, æ, œ and ə are real letters of real languages.
-const ODD_LATIN_LETTER = /(?=\p{L})(?![a-zA-ZßæœəÆŒƏ])\p{Script=Latin}/u;
-// Units that legitimately mix scripts: µm, kΩ, Δt.
-const UNIT_WORD = /^(?:[kmgtpn]?[Ωω]|[µμ][a-z]{1,2}|Δ[a-z]{1,2}|[a-z]{1,2}Δ)$/i;
-/**
- * A disguise: a Latin letter outside a-z, or one word mixing Latin with another script. For a secret field only look-alike
- * scripts count (Latin next to Han or Arabic is just a name); for risky words any other script does.
- */
-function isDisguised(plain: string, lookalikesOnly: boolean): boolean {
-  if (ODD_LATIN_LETTER.test(plain)) return true;
-  return plain.split(/[^\p{L}\p{M}]+/u).some(
-    (w) => !UNIT_WORD.test(w) && /\p{Script=Latin}/u.test(w) && (lookalikesOnly ? LOOKALIKE_LETTER : OTHER_SCRIPT_LETTER).test(w),
-  );
-}
-/** Letters, but none of them Latin: the words cannot be read by the rules here. */
-const hasOnlyForeignLetters = (text: string) => /\p{L}/u.test(text) && !/\p{Script=Latin}/u.test(text);
 
 // Text shown to the user: one clean line. Joiners stay, because emoji and Arabic/Persian need them.
 const HIDDEN_FORMATTING = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
@@ -303,21 +259,31 @@ export function parseAgentAction(reply: string, observation: AgentObservation): 
   }
 }
 
-/** Whether the text starts with one whole JSON object and another begins after it, also one that was cut off. Models sometimes write all their steps at once. */
-function holdsSeveralObjects(text: string): boolean {
-  const pieces = text.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/g);
+/**
+ * Whether the text, which starts with a JSON object, holds a second action: after the first object, inside it, or as a
+ * second "action" in it, also when it was cut off. Models sometimes write all their steps at once.
+ */
+function holdsSeveralActions(text: string): boolean {
+  const pieces = text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/g);
   let depth = 0;
-  for (const { 0: piece, index } of pieces) {
+  let actions = 0;
+  for (const { 0: piece, 1: quoted, 2: colon, index } of pieces) {
     if (piece === '{') depth++;
-    else if (piece === '}' && --depth === 0) return text.includes('{', index);
+    else if (piece === '}') {
+      if (--depth === 0) return /\{|\baction\b["'\s]*:/i.test(text.slice(index));
+    } else if (colon && keyName(quoted) === 'action' && ++actions > 1) return true;
   }
   return false;
+}
+/** A key as JSON reads it: "\u0061ction" is "action". */
+function keyName(quoted: string): unknown {
+  try { return JSON.parse(quoted); } catch { return undefined; }
 }
 
 function parseUnchecked(reply: string, observation: AgentObservation): { action: AgentAction } | { error: string } {
   if (typeof reply !== 'string') return { error: 'The reply is not text' };
   const start = reply.indexOf('{');
-  if (start >= 0 && holdsSeveralObjects(reply.slice(start))) {
+  if (start >= 0 && holdsSeveralActions(reply.slice(start))) {
     return { error: 'The reply holds more than one action. Send only the next one; you see the window again after it' };
   }
   const end = reply.lastIndexOf('}');
@@ -468,29 +434,9 @@ const LAUNCHERS = new Set([
   'powertoys.powerlauncher', 'powertoys.cmdpal.ui', 'raycast', 'everything', 'listary', 'keypirinha',
 ]);
 
-// The agent adds to the shared list of risky words (`isRiskyDesktopAssistantControl`): calls, posts, deletions and
-// payments are as final as a Send. Forms are listed out, so "Posts" or "Shared with me" stay plain navigation.
-const AGENT_RISKY = new RegExp(
-  '\\b(?:' + [
-    'leav(?:e|ing)', 'hang(?:ing)?[\\s-]*up', 'disconnect(?:ing)?', 'end(?:ing)?[\\s-]*call', 'call(?:ing)?', 'discard(?:ing)?',
-    'without saving', 'don[\'’]?t save', 'post(?:ing)?', 'publish(?:ing)?', 'shar(?:e|ing)', 'accept(?:ing)?', 'declin(?:e|ing)',
-    'reject(?:ing)?', 'overwrit(?:e|ing)', 'replac(?:e|ing)', 'block(?:ing)?', 'past(?:e|ing)', 'sign(?:ing)?[\\s-]*(?:in|up|out)',
-    'log(?:ging)?[\\s-]*(?:in|out)', 'move to (?:the )?(?:trash|bin|recycle bin)', 'trash', 'empty\\b.{0,20}\\b(?:bin|trash)',
-    'clear\\b.{0,30}\\b(?:history|data|all)', 'reply', 'forward', 'tweet', 'check[\\s-]*out', 'payment', 'pay', 'subscribe',
-    'unsubscribe', 'donate', 'join\\b(?:\\s+\\w+){0,2}\\s+(?:call|meeting)', 'answer\\b(?:\\s+\\w+){0,2}\\s+call',
-  ].join('|') + ')\\b', 'i');
-/** Whether plain text (already through judgedText) asks for a card. */
-const wordsRisky = (plain: string) => isRiskyDesktopAssistantControl(plain) || AGENT_RISKY.test(plain) || isDisguised(plain, false);
-
-// A window whose title says it is about paying: there a plain "Continue" can be the step that pays.
-const PAYING_TITLE = new RegExp(
-  '\\b(?:' + [
-    'check(?:ing)?[\\s-]*outs?', 'payments?', 'pay(?:ing)?', 'purchas(?:e|es|ing)', 'buy(?:ing)?', 'billing',
-    'plac(?:e|ing)\\s+(?:\\w+\\s+){0,2}orders?', 'orders?\\s+summar(?:y|ies)',
-  ].join('|') + ')\\b', 'i');
 // Kinds whose own name says what a click does. A link is not one: shops use links as buttons. Anything else presses something, or could: old apps show buttons as panes.
 const NAMED_KINDS = new Set([
-  'listitem', 'tabitem', 'treeitem', 'dataitem', 'headeritem', 'checkbox', 'radiobutton', 'combobox', 'edit', 'slider', 'spinner', 'text',
+  'listitem', 'tabitem', 'treeitem', 'dataitem', 'headeritem', 'checkbox', 'radiobutton', 'combobox', 'edit', 'slider', 'spinner',
 ]);
 
 // Kinds whose Arabic, Chinese or other non-Latin names are judged by the same words: choosing a chat or a tab is not an act.
@@ -564,44 +510,8 @@ function wouldRunTyped(action: AgentAction, observation: AgentObservation, proce
 const isBrowserForward = (plain: string, process: string) => BROWSERS.has(process) && plain.toLowerCase() === 'forward';
 const nameRisky = (plain: string, process: string) => wordsRisky(plain) && !isBrowserForward(plain, process);
 
-// The first words of the risky phrases above, in their base form.
-const RISKY_VERBS = new Set(('send submit pay purchase buy confirm authorize grant allow install uninstall execute run transfer order reset format erase delete '
-  + 'remove leave hang disconnect end call discard post publish share accept decline reject overwrite replace block paste sign log move empty clear reply '
-  + 'forward tweet check subscribe unsubscribe donate join answer trash').split(' '));
-const OTHER_FORMS: Record<string, string> = {
-  sent: 'send', paid: 'pay', bought: 'buy', ran: 'run', hung: 'hang', overwrote: 'overwrite', overwritten: 'overwrite',
-  deletion: 'delete', removal: 'remove', submission: 'submit', authorise: 'authorize', authorises: 'authorize', authorising: 'authorize', authorised: 'authorize',
-};
-/** "deletes", "submitting" and "replied" as "delete", "submit" and "reply"; any other word as it is. */
-function baseForm(word: string): string {
-  if (Object.hasOwn(OTHER_FORMS, word)) return OTHER_FORMS[word];
-  const stem = word.replace(/(?:ing|ed|es|s)$/, '');
-  return [word, word.replace(/s$/, ''), stem, stem + 'e', stem.replace(/(.)\1$/, '$1'), stem.replace(/i$/, 'y')].find((form) => RISKY_VERBS.has(form)) ?? word;
-}
-
 /**
- * Whether English words written by the model are risky. Unlike a name on the screen, these may come inflected ("Deletes
- * the note") or in pieces ("S e n d"), so base forms and neighbouring pieces put together are judged too.
- */
-function statedWordsRisky(plain: string): boolean {
-  if (wordsRisky(plain)) return true;
-  const words = plain.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  if (wordsRisky(words.map(baseForm).join(' '))) return true;
-  return words.some((_, from) => {
-    let joined = words[from];
-    for (const next of words.slice(from + 1, from + 12)) {
-      // A foreign name after an English word is two words, not one in disguise.
-      if (hasOnlyForeignLetters(next)) return false;
-      if (wordsRisky(baseForm(joined += next))) return true;
-    }
-    return false;
-  });
-}
-
-const hasLatinWord = (plain: string) => /\p{Script=Latin}{2}/u.test(plain);
-
-/**
- * Whether what the model says about a press asks for a card. The words above are English, and the screen may not be, so
+ * Whether what the model says about a press asks for a card. The risky words are English, and the screen may not be, so
  * the model must say in English what it presses and what that does there: an "OK" can delete or pay. Its word is never
  * enough to leave a card out.
  */
@@ -612,10 +522,9 @@ function statedRisk(action: AgentAction, pressed: AgentElement | undefined, proc
   // A key named "7" has no other name in English.
   const name = judgedText(pressed?.name);
   const wordless = Boolean(name) && !/\p{L}/u.test(name);
-  if (!english || !(wordless || hasLatinWord(english)) || !hasLatinWord(effect)) return true;
+  if (!english || !(hasLatinWord(english) || (wordless && !hasForeignLetter(english))) || !hasLatinWord(effect)) return true;
   if (!isBrowserForward(english, process) && statedWordsRisky(english)) return true;
-  // The browser's own Forward button again, which goes forward and forwards nothing.
-  return statedWordsRisky(BROWSERS.has(process) ? effect.replace(/\bgo(?:es|ing)? forward\b/gi, 'go on') : effect);
+  return statedWordsRisky(effect);
 }
 
 const isSecret = (e: AgentElement) => e.secret === true || secretByName(e.name, e.automationId, e.editable === true);
@@ -626,13 +535,17 @@ function clickConcern(element: AgentElement, observation: AgentObservation, proc
   if (!name) return 'risky';
   const plainKind = PLAIN_KINDS.has(judgedText(element.kind).toLowerCase());
   if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name))) return 'risky';
+  // "Cancel" closes a question about deleting. Only in one about cancelling can it be the answer that does it.
+  const kind = judgedText(element.kind).toLowerCase();
+  const closes = kind === 'button' && /^cancel$/i.test(name);
   const around = [element.context, observation.window.dialog ? observation.window.title : undefined];
   for (const text of around) {
     const plain = judgedText(text);
+    if (closes && !/\bcancel/i.test(plain)) continue;
     if (plain && (wordsRisky(plain) || (!plainKind && hasOnlyForeignLetters(plain)))) return { why: plain };
   }
   const title = judgedText(observation.window.title);
-  if (PAYING_TITLE.test(title) && !NAMED_KINDS.has(judgedText(element.kind).toLowerCase())) return { why: title };
+  if (PAYING_TITLE.test(title) && !NAMED_KINDS.has(kind)) return { why: title };
   return 'safe';
 }
 const clickRisk = (element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' =>

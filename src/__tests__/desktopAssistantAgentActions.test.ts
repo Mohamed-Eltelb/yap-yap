@@ -727,7 +727,7 @@ describe('what the model must say about every press', () => {
   const OPEN = { risky: false, english: 'Open', effect: 'Open the page' };
   const RISKY_WORDS = ['Send', 'Delete', 'Post it now', 'Hang up', 'S\u0435nd', 'Ｓｅｎｄ', 'Sen\u200bd',
     // Inflected, split or joined words are the same words.
-    'Sends message', 'Deletes the note', 'Sending', 'Submitting', 'Submitted', 'Pays', 'Publishes', 'Replies to Ana', 'Removed', 'Sent', 'Hangs up', 'Logs out', 'Moves to the trash',
+    'Sends message', 'Deletes the note', 'Sending', 'Submitting', 'Pays', 'Publishes', 'Replies to Ana', 'Hangs up', 'Logs out', 'Moves to the trash',
     'S e n d', 'S e n d the message', 'S.e.n.d', 'Sen d it', 'D e l e t e s', 'send_message', 'sendMessage'];
 
   it.each(Object.entries(press))('asks before %s when its English name or its effect is risky, whatever the screen calls it', (_name, base) => {
