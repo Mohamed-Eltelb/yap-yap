@@ -36,6 +36,8 @@ export type AgentElement = {
 export type AgentScreenshot = { pngDataUrl: string; width: number; height: number; window: AgentRect };
 
 export type AgentObservation = {
+  /** Yap Yap's own window is in front. Nothing in it was read, so a task can only go to another app. */
+  own?: true;
   window: { hwnd: string; title: string; process: string; dialog?: true };
   elements: AgentElement[];
   windows: { id: string; hwnd: string; app: string }[];
@@ -244,6 +246,8 @@ export function redactAgentValue(value: string): string {
 // --- Parsing ---------------------------------------------------------------------------------------------------------
 
 const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user'];
+/** What is left to do while Yap Yap's own window is in front. */
+const OWN_WINDOW_ACTIONS = ['open_app', 'switch_to', 'ask_user', 'done'];
 const LINE_BREAK_OR_TAB = /[\r\n\u2028\u2029\u0085\u000b\u000c\t]/;
 // Control characters other than tab and the line breaks above.
 const OTHER_CONTROLS = /[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f]/;
@@ -302,6 +306,7 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
   const name = field('action');
   if (typeof name !== 'string') return { error: 'The JSON has no "action" text' };
   if (!ACTIONS.includes(name)) return { error: `Unknown action ${JSON.stringify(cut(name, 40))}. Use one of: ${ACTIONS.join(', ')}` };
+  if (observation?.own && !OWN_WINDOW_ACTIONS.includes(name)) return { error: `No app is in front, so only ${OWN_WINDOW_ACTIONS.join(', ')} are possible now` };
 
   const risky = field('risky');
   if (risky !== undefined && typeof risky !== 'boolean') return { error: '"risky" must be true or false' };
@@ -678,6 +683,7 @@ export function agentStatedReason(action: AgentAction, observation: AgentObserva
 }
 
 function judgeRisk(action: AgentAction, observation: AgentObservation): AgentRisk {
+  if (observation.own && !OWN_WINDOW_ACTIONS.includes(action.action)) return 'refused';
   const process = processKey(observation.window.process);
 
   if (action.action === 'type' || action.action === 'keys') {
@@ -756,6 +762,7 @@ function buildModelObservation(observation: AgentObservation) {
       secret?: true; automationId?: string; context?: string;
     }[],
     windows: observation.windows.map((w) => ({ id: w.id, app: clean(w.app, NAME_CHARS) })),
+    ...(observation.own ? { possible: OWN_WINDOW_ACTIONS } : {}),
     ...(observation.screenshot ? { screenshot: { width: observation.screenshot.width, height: observation.screenshot.height } } : {}),
   };
 }

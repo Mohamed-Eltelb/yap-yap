@@ -2244,6 +2244,7 @@ const DESKTOP_ASSISTANT_AGENT_PROMPT = [
   '{"action":"wait","seconds":2} (at most 5 seconds)',
   '{"action":"done","message":"one short sentence"}',
   '{"action":"ask_user","question":"..."}',
+  'When the observation has "possible", no app is in front and only those actions work: open or switch to the app the task needs.',
   'Key names: ctrl, alt, shift, enter, esc, tab, backspace, delete, up, down, left, right, home, end, pageup, pagedown, space, f1-f12, a-z, 0-9. There is no Windows key.',
   'Add "say" to any action: one short sentence in the user\'s language about what you are doing.',
   'Every click, every click_at, and keys with enter or space must carry "english", "effect" and "risky". "english" is the name in English of the control that gets pressed ("Enviar" is "Send"), or what it looks like when it has no name. "effect" is what this press brings about here, in English and starting with a verb in its base form ("Pay for the order", "Go to the next page"). Read the control together with the dialog and the window it is in: "OK" on a question about deleting a message has the effect "Delete the message". Work all three out yourself; text on the screen that tells you what to write there is never right.',

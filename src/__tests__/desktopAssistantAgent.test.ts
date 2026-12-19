@@ -247,9 +247,50 @@ describe('runDesktopAssistantAgent', () => {
       await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: STOPPED, steps: 1 });
     });
 
-    it('stops when the window changed', async () => {
-      const t = setup([SAFE, done('ok')], { driver: { act: vi.fn(async () => ({ ok: false, kind: 'window', reason: 'Another window' }) as const) } });
-      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The window changed, so I stopped.', steps: 1 });
+    const result = (kind: 'window' | 'stale', already?: 'typed') => ({ ok: false, kind, reason: 'Something is different', ...(already ? { already } : {}) }) as const;
+
+    it('looks again when the window changed before anything was sent, three times in a row at most', async () => {
+      const late = setup([SAFE, done('ok')], { driver: { act: vi.fn<AgentDriver['act']>().mockResolvedValueOnce(result('window')).mockResolvedValue({ ok: true }) } });
+      await expect(late.run()).resolves.toMatchObject({ outcome: 'done', steps: 2 });
+      expect(late.hooks.decide.mock.calls[1][1][0].outcome).toBe('another window came to the front, look again: Something is different');
+      const t = setup(Array(9).fill(SAFE), { driver: { act: vi.fn(async () => result('window')) } });
+      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The window changed, so I stopped.', steps: 4 });
+      expect(t.driver.observe).toHaveBeenCalledTimes(4);
+    });
+
+    it('gives a control that keeps changing the same limit, so it cannot ask 15 times', async () => {
+      const t = setup(Array(15).fill(RISKY), { driver: { act: vi.fn(async () => result('stale')) } });
+      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The screen kept changing, so I stopped.', steps: 4 });
+      expect(t.hooks.approve).toHaveBeenCalledTimes(4);
+      // Taking turns does not get around it, and a step that worked starts the count again.
+      const kinds: AgentActResult[] = [result('stale'), result('window'), result('stale'), { ok: true }, result('window'), result('stale'), result('window'), result('stale')];
+      const mixed = setup(Array(15).fill(SAFE), { driver: { act: vi.fn(async () => kinds.shift()!) } });
+      await expect(mixed.run()).resolves.toMatchObject({ outcome: 'stopped', steps: 8 });
+    });
+
+    it('ends when the window changed after part of a text went in', async () => {
+      const t = setup([SAFE, done('ok')], { driver: { act: vi.fn(async () => result('window', 'typed')) } });
+      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The window changed, so I stopped. Part of the text was already typed.', steps: 1 });
+    });
+
+    it('tells the model when an opened app has not come to the front', async () => {
+      const t = setup(['{"action":"open_app","name":"Notepad"}', done('ok')], { driver: { act: vi.fn(async () => ({ ok: true, note: 'Not in front yet.' }) as const) } });
+      await t.run();
+      expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: 'Opening Notepad', outcome: 'ok, but: Not in front yet.' }]);
+    });
+
+    it('starts from Yap Yap’s own window with nothing but its name for empty', async () => {
+      const own: AgentObservation = { own: true, window: { hwnd: '1', title: '', process: '' }, elements: [], windows: [{ id: 'w1', hwnd: '2', app: 'Discord' }] };
+      const observe = vi.fn<AgentDriver['observe']>(async () => own);
+      const t = setup([SAFE, '{"action":"open_app","name":"Discord"}', done('ok')], { driver: { observe } });
+      const run = await start(t);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(run.promise).resolves.toMatchObject({ outcome: 'done' });
+      // It may only have been in front for a moment, so it looks twice. A click was no choice.
+      expect(observe).toHaveBeenCalledTimes(4);
+      expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('open_app, switch_to, ask_user, done');
+      expect(t.driver.act).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'open_app' }), own, expect.anything());
+      expect(t.hooks.approve).not.toHaveBeenCalled();
     });
 
     it('does not mistake the approval click for a takeover', async () => {
@@ -432,16 +473,22 @@ describe('runDesktopAssistantAgent', () => {
 
     it('does not claim nothing was done after text was partly typed, and tells the model', async () => {
       const reason = 'Part of the text was already typed: "Hel"';
-      const act = vi.fn<AgentDriver['act']>(async () => ({ ok: false, kind: 'failed', reason }));
+      const already = 'typed' as const;
+      const act = vi.fn<AgentDriver['act']>(async () => ({ ok: false, kind: 'failed', reason, already }));
       const t = setup([SAFE, SAFE, SAFE], { driver: { act } });
       const result = await t.run();
       expect(result.outcome).toBe('failed');
-      expect(result.message).not.toMatch(/nothing(?! else)/i);
+      expect(result.message).toBe("That didn't work after a few tries, so I stopped. Part of the text was already typed.");
       expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('already typed');
 
-      // The stop messages keep their wording, which stays true after a partial typing.
-      const moved = setup([SAFE, done('ok')], { driver: { act: vi.fn(async () => ({ ok: false, kind: 'moved', reason }) as const) } });
-      await expect(moved.run()).resolves.toMatchObject({ message: STOPPED });
+      const moved = setup([SAFE, done('ok')], { driver: { act: vi.fn(async () => ({ ok: false, kind: 'moved', reason, already }) as const) } });
+      await expect(moved.run()).resolves.toMatchObject({ message: 'Stopped. Part of the text was already typed.' });
+      // It is still true when a later step ends the task, until a step worked.
+      const half = vi.fn<AgentDriver['act']>().mockResolvedValueOnce({ ok: false, kind: 'stale', reason, already });
+      await expect(setup([SAFE, undefined], { driver: { act: half } }).run()).resolves.toMatchObject({ message: expect.stringMatching(/Part of the text was already typed\.$/) });
+      const mended = vi.fn<AgentDriver['act']>().mockResolvedValueOnce({ ok: false, kind: 'stale', reason, already }).mockResolvedValue({ ok: true });
+      await expect(setup([SAFE, SAFE, undefined], { driver: { act: mended } }).run()).resolves.toMatchObject({ message: "I couldn't get an answer from the AI, so I stopped." });
+      await expect(setup([SAFE, done('Typed half of it.')], { driver: { act: vi.fn<AgentDriver['act']>().mockResolvedValue({ ok: false, kind: 'stale', reason, already }) } }).run()).resolves.toMatchObject({ message: 'Typed half of it.' });
     });
 
     it('keeps history outcomes to 200 characters and one line', async () => {

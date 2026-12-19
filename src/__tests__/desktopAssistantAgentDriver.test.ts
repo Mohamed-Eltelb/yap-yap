@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWindowsAgentDriver, parseAgentObservation, type WindowsAgentDriverDeps } from '../../electron/desktopAssistantAgentDriver';
 import { agentActionRisk, type AgentObservation, type AgentScreenshot } from '../../electron/desktopAssistantAgentActions';
 import { AGENT_BOOTSTRAP, AGENT_SCRIPT, AGENT_TERMINAL_RULE } from '../../electron/desktopAssistantAgentScript';
@@ -98,9 +98,12 @@ it('keeps quotes, dollars, backticks and line breaks in names, and negative posi
 });
 
 it("refuses Yap Yap's own windows", async () => {
-  const own = setup(printed([search]), { ownWindow: () => true });
-  expect(await own.driver.observe(signal)).toBeUndefined();
-  expect(own.runScript).not.toHaveBeenCalled();
+  // Nothing is read in it. The other windows are listed, so that the task can go to one of them.
+  const own = setup(JSON.stringify({ windows: [{ hwnd: '8', app: 'Notepad' }, { hwnd: HWND, app: 'Yap Yap' }], elements: [search] }), { ownWindow: (hwnd) => hwnd === HWND });
+  expect(await own.driver.observe(signal)).toEqual({ own: true, window: { hwnd: HWND, title: '', process: '' }, elements: [], windows: [{ id: 'w1', hwnd: '8', app: 'Notepad' }] });
+  expect(own.runScript.mock.calls.map(([mode]) => mode)).toEqual(['windows']);
+  expect(own.deps.captureWindow).not.toHaveBeenCalled();
+  expect(await setup('', { ownWindow: () => true }).driver.observe(signal)).toMatchObject({ own: true, elements: [], windows: [] });
   // Nor does it offer them to switch to.
   const other = setup(printed([search], { windows: [{ hwnd: '7', app: 'Yap Yap' }, { hwnd: '8', app: 'Notepad' }] }), { ownWindow: (hwnd) => hwnd === '7' });
   expect((await other.driver.observe(signal))!.windows.map((w) => w.app)).toEqual(['Notepad']);
@@ -212,6 +215,8 @@ it('says so when part of the text was already typed', async () => {
   expect(await type('TYPED\r\nSTALE')).toMatchObject({ ok: false, kind: 'stale', reason: expect.stringContaining('part of the text was already typed') });
   expect(await type('TYPED')).toMatchObject({ ok: false, kind: 'failed', reason: expect.stringContaining('part of the text was already typed') });
   expect(await type('TYPED\r\nOK')).toEqual({ ok: true });
+  expect(await type('TYPED\r\nWINDOW')).toMatchObject({ kind: 'window', already: 'typed' });
+  expect(await type('WINDOW')).not.toHaveProperty('already');
   expect((await type('STALE') as { reason: string }).reason).not.toContain('already typed');
   // It cannot say both.
   for (const word of ['STALE', 'WINDOW', 'MOVED', 'HELD', 'LOST', 'ERROR', 'CANCELLED', '']) {
@@ -418,8 +423,64 @@ it('warms up with a mode that gets no window, and a failure there does not matte
   await setup(() => { throw new Error('gone'); }).driver.warmUp!();
 });
 
+it('does nothing in Yap Yap’s own window but open or switch to another app', async () => {
+  const own: AgentObservation = { own: true, window: { hwnd: HWND, title: '', process: '' }, elements: [], windows: [{ id: 'w1', hwnd: '8', app: 'Notepad' }] };
+  const { driver, runScript } = setup('OK');
+  for (const action of [{ action: 'keys', combo: 'tab' }, { action: 'type', text: 'x' }, { action: 'scroll', direction: 'down' }, { action: 'click_at', x: 1, y: 1 }] as const) {
+    expect(await driver.act(action, own, signal), action.action).toMatchObject({ ok: false, kind: 'failed' });
+  }
+  expect(runScript).not.toHaveBeenCalled();
+  expect(await driver.act({ action: 'switch_to', window: 'w1' }, own, signal)).toEqual({ ok: true });
+  expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_WINDOW: HWND, YAPYAP_AGENT_TO: '8' });
+});
+
+describe('after opening an app', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const open = (more: Partial<WindowsAgentDriverDeps> = {}, name = 'Paint', title = 'Chat', process = 'discord') => {
+    vi.useFakeTimers();
+    let front = HWND;
+    const { driver } = setup('OK', { foreground: () => front, ownWindow: (hwnd) => hwnd === '5', ...more });
+    const stop = new AbortController();
+    let result: unknown;
+    void driver.act({ action: 'open_app', name }, seen([search], { window: { hwnd: HWND, title, process, dialog: false } }), stop.signal).then((r) => { result = r; });
+    return { stop, setFront: (hwnd: string) => { front = hwnd; }, after: async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); return result; } };
+  };
+
+  it('waits for its window and goes on as soon as it is there', async () => {
+    const t = open();
+    expect(await t.after(6_000)).toBeUndefined();
+    // Not a window yet, and Yap Yap itself.
+    for (const other of ['0', '', '5']) { t.setFront(other); expect(await t.after(500)).toBeUndefined(); }
+    t.setFront('77');
+    expect(await t.after(150)).toEqual({ ok: true });
+  });
+
+  it('gives up after ten seconds and says so', async () => {
+    const t = open();
+    expect(await t.after(9_800)).toBeUndefined();
+    expect(await t.after(400)).toEqual({ ok: true, note: 'Its window has not come to the front yet.' });
+  });
+
+  it('does not wait long for an app that was in front already', async () => {
+    for (const [name, title, process] of [['Discord', 'General', 'Discord.exe'], ['Google Chrome', 'News - Google Chrome', 'chrome'], ['Visual Studio Code', 'a.ts - Visual Studio Code', 'Code']]) {
+      const t = open({}, name, title, process);
+      expect(await t.after(1_000), name).toBeUndefined();
+      expect(await t.after(700), name).toEqual({ ok: true });
+    }
+  });
+
+  it('ends at once when the task is stopped, and waits for nothing that did not open', async () => {
+    const t = open();
+    await t.after(1_000);
+    t.stop.abort();
+    expect(await t.after(0)).toMatchObject({ ok: false, reason: 'Stopped.' });
+    expect(await open({ openApp: async () => false }).after(0)).toMatchObject({ ok: false, kind: 'failed' });
+  });
+});
+
 it('opens apps only through openApp and switches only to listed windows', async () => {
-  const { driver, deps, runScript } = setup('OK');
+  let front = HWND;
+  const { driver, deps, runScript } = setup('OK', { foreground: () => front, openApp: vi.fn(async () => { front = '9'; return true; }) });
   expect(await driver.act({ action: 'open_app', name: 'Notepad' }, seen([search]), signal)).toEqual({ ok: true });
   expect(deps.openApp).toHaveBeenCalledWith('Notepad', signal);
   expect(runScript).not.toHaveBeenCalled();

@@ -194,6 +194,8 @@ type Case = {
   said: string | string[] | RegExp; sent: string[];
   /** The last steps before the last thing sent. */
   tail?: string[];
+  /** The only kinds of things asked of Windows or a control. */
+  only?: string[];
   /** Nothing was asked of Windows or a control. */
   untouched?: true;
 };
@@ -359,6 +361,10 @@ const cases: Case[] = [
   { name: 'warms up without looking at a window', mode: 'warm', said: [], sent: [], untouched: true },
   { name: 'warms up whatever is in front', mode: 'warm', then: '[World]::FrontWindow = [IntPtr]::new(2); [World]::Physical = $false', said: [], sent: [], untouched: true },
 
+  // Yap Yap's own window is in front: only the other windows are listed.
+  { name: 'lists the windows and reads nothing', mode: 'windows', said: /^\{"windows":\[\]\}$/, sent: [], only: ['front'] },
+  { name: 'lists nothing once another window is in front', mode: 'windows', then: '[World]::FrontWindow = [IntPtr]::new(2)', said: [], sent: [], only: ['front'] },
+
   // Looking: `complete` decides whether the window may be captured.
   { name: 'reads the whole window', mode: 'observe', said: /"complete":true/, sent: [] },
   { name: 'a part that cannot be read', mode: 'observe', before: "$broken = New-Fake 'g' @{ Kind = 'Group' }", then: '$broken.Gone = $true', said: /"complete":false/, sent: [] },
@@ -398,13 +404,14 @@ describe.skipIf(process.platform !== 'win32')('the agent script over a pretend w
     expect(new Set(cases.map((c) => c.name)).size).toBe(cases.length);
   });
 
-  it.each(cases)('$mode: $name', ({ name, said, sent, tail, untouched }) => {
+  it.each(cases)('$mode: $name', ({ name, said, sent, tail, untouched, only }) => {
     const result = results.get(name)!;
     expect(result.problem).toBe('');
     if (said instanceof RegExp) expect(result.said.join('\n')).toMatch(said);
     else expect(result.said).toEqual([said].flat());
     expect(result.sent).toEqual(sent);
     expect(result.trace).not.toContain('value:secret');
+    if (only) expect([...new Set(result.trace)]).toEqual(only);
     if (untouched) expect(result.trace).toEqual([]);
     if (tail) {
       // Nothing slow may come between the last look at the control and the input.

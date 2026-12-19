@@ -46,6 +46,10 @@ const MAX_OUTPUT_CHARS = 4_000_000;
 /** Windows allows 32,767 characters in one environment variable. */
 const MAX_ENV_CHARS = 32_000;
 const MOUSE_SLACK = 3;
+/** How long an opened app may take to come to the front, and how long when it seems to have been there already. */
+const OPEN_WAIT_MS = 10_000;
+const OPEN_AGAIN_WAIT_MS = 1_500;
+const OPEN_POLL_MS = 100;
 /**
  * For the most changed 8x8 tile. Another label at 10-14 px measured 21 or more, even in grey on grey. A blinking caret
  * measured 12-33, so it cannot be told apart and also stops the click.
@@ -121,14 +125,27 @@ type Reading = {
   mayCapture: boolean;
 };
 
-function parseReading(output: string): Reading | undefined {
+function parseOutput(output: string): Fields | undefined {
   if (typeof output !== 'string' || output.length > MAX_OUTPUT_CHARS) return undefined;
-  let raw: Fields | undefined;
   try {
-    raw = record(JSON.parse(output.replace(/^\uFEFF/, '').trim()));
+    return record(JSON.parse(output.replace(/^\uFEFF/, '').trim()));
   } catch {
     return undefined;
   }
+}
+
+function parseWindows(value: unknown, front: string): AgentObservation['windows'] {
+  const windows = (Array.isArray(value) ? value : []).flatMap((item) => {
+    const other = record(item);
+    const id = str(other?.hwnd, 20);
+    const app = str(other?.app, 200)?.trim();
+    return id && windowId.test(id) && id !== front && app ? [{ hwnd: id, app }] : [];
+  });
+  return windows.slice(0, MAX_WINDOWS).map((w, i) => ({ id: `w${i + 1}`, ...w }));
+}
+
+function parseReading(output: string): Reading | undefined {
+  const raw = parseOutput(output);
   const win = record(raw?.window);
   const hwnd = str(win?.hwnd, 20);
   const title = str(win?.title, 2_000);
@@ -143,18 +160,11 @@ function parseReading(output: string): Reading | undefined {
   const ordered = [...(focused ? [focused] : []), ...rest.filter((e) => !e.offscreen), ...rest.filter((e) => e.offscreen)];
   const elements = ordered.slice(0, MAX_ELEMENTS).map((e, i) => ({ id: `e${i + 1}`, ...e.element }));
 
-  const windows = (Array.isArray(raw.windows) ? raw.windows : []).flatMap((value) => {
-    const other = record(value);
-    const id = str(other?.hwnd, 20);
-    const app = str(other?.app, 200)?.trim();
-    return id && windowId.test(id) && id !== hwnd && app ? [{ hwnd: id, app }] : [];
-  });
-
   return {
     observation: {
       window: { hwnd, title, process, ...(win.dialog === true ? { dialog: true as const } : {}) },
       elements,
-      windows: windows.slice(0, MAX_WINDOWS).map((w, i) => ({ id: `w${i + 1}`, ...w })),
+      windows: parseWindows(raw.windows, hwnd),
     },
     mayCapture: raw.complete === true && raw.password === false && parsed.length === given.length && raw.elements.length === given.length
       && !parsed.some((e) => e.element.secret),
@@ -175,7 +185,7 @@ const usable = (e: AgentElement) => e.kind !== 'Text' && e.kind !== 'Window' && 
 function timeLimit(mode: string, env: Record<string, string>): number {
   // Windows scans a script it has not seen before, which took up to 10 seconds. Every mode sends the same script and a task
   // starts by looking, so only looking and warming up pay for that, and they send no input.
-  if (mode === 'observe' || mode === 'warm') return 30_000;
+  if (mode === 'observe' || mode === 'windows' || mode === 'warm') return 30_000;
   if (mode !== 'type') return 10_000;
   // Every 20 characters is one step, and so is every line break, which is at least one character.
   const text = Buffer.from(env.YAPYAP_AGENT_TEXT ?? '', 'base64').toString('utf8');
@@ -273,6 +283,25 @@ const WORDS: Record<string, Failure> = {
 const NOTHING_SENT = new Set(['STALE', 'CHANGED', 'COMMAND', 'WINDOW', 'HELD', 'SCALED', 'LATE']);
 const resultLine = /^([A-Z]+)(?: (-?\d{1,6}),(-?\d{1,6}))?$/;
 
+/** Ends early when stopped. */
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  const finish = () => {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', finish);
+    resolve();
+  };
+  const timer = setTimeout(finish, ms);
+  signal.addEventListener('abort', finish);
+  if (signal.aborted) finish();
+});
+
+/** Whether the window in front seems to be this app's. Only used to wait less for a window that will not come. */
+function looksLikeApp(name: string, window: AgentObservation['window']): boolean {
+  const plain = (text: string) => text.toLowerCase().replace(/\.exe$/, '').replace(/[^\p{L}\p{N}]/gu, '');
+  const wanted = plain(name);
+  return wanted !== '' && (plain(window.process) === wanted || plain(window.title).endsWith(wanted));
+}
+
 export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
   const run = deps.runScript ?? runAgentScript;
   const foreground = deps.foreground ?? foregroundWindow;
@@ -302,7 +331,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     const failure = ended ? WORDS[word]
       : signal.aborted ? WORDS.CANCELLED
       : no('failed', 'This did not finish, so it may or may not have worked. Look again.');
-    if (lines.includes('TYPED')) return { ...failure, reason: `${failure.reason} But part of the text was already typed.` };
+    if (lines.includes('TYPED')) return { ...failure, already: 'typed', reason: `${failure.reason} But part of the text was already typed.` };
     return NOTHING_SENT.has(word) ? { ...failure, reason: `${failure.reason} Nothing was sent.` } : failure;
   };
 
@@ -337,12 +366,24 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     return element.frame === true || (inCodeEditor && element.kind === 'Document' && !element.editable && ['', 'RootWebArea'].includes(element.automationId ?? ''));
   };
 
+  /** Opening only starts an app. The next look has to find its window, so this waits until another one is in front. */
+  const waitForApp = async (name: string, before: string, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult> => {
+    const there = looksLikeApp(name, observation.window);
+    for (let waited = 0; waited < (there ? OPEN_AGAIN_WAIT_MS : OPEN_WAIT_MS); waited += OPEN_POLL_MS) {
+      const now = foreground();
+      if (windowId.test(now) && now !== before && !deps.ownWindow(now)) return { ok: true };
+      await pause(OPEN_POLL_MS, signal);
+      if (signal.aborted) return WORDS.CANCELLED;
+    }
+    return there ? { ok: true } : { ok: true, note: 'Its window has not come to the front yet.' };
+  };
+
   const act = async (action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult> => {
     if (signal.aborted) return WORDS.CANCELLED;
     // The loop has already refused these. Checked again, because this is the last place that knows the field's name.
     const risk = agentActionRisk(action, observation);
     if (risk === 'blocked') return no('failed', 'I never type into password or payment fields or into a terminal.');
-    if (risk === 'refused') return WORDS.COMMAND;
+    if (risk === 'refused') return observation.own ? no('failed', 'No app is in front. Open one or switch to one first.') : WORDS.COMMAND;
     const one = (id: string | undefined) => {
       const found = observation.elements.filter((e) => (id === undefined ? e.focused : e.id === id));
       return found.length === 1 ? found[0] : undefined;
@@ -358,8 +399,11 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     const focusEnv = { YAPYAP_AGENT_FOCUS: one(undefined)?.stamp ?? 'none' };
 
     switch (action.action) {
-      case 'open_app':
-        return (await deps.openApp(action.name, signal)) ? { ok: true } : no('failed', 'That app could not be opened.');
+      case 'open_app': {
+        const before = foreground();
+        if (!(await deps.openApp(action.name, signal))) return no('failed', 'That app could not be opened.');
+        return waitForApp(action.name, before, observation, signal);
+      }
       case 'switch_to': {
         const to = observation.windows.find((w) => w.id === action.window);
         if (!to || deps.ownWindow(to.hwnd)) return no('failed', 'That window is not on the list.');
@@ -413,7 +457,13 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     },
     async observe(signal) {
       const hwnd = foreground();
-      if (signal.aborted || !windowId.test(hwnd) || deps.ownWindow(hwnd)) return undefined;
+      if (signal.aborted || !windowId.test(hwnd)) return undefined;
+      if (deps.ownWindow(hwnd)) {
+        const output = await run('windows', { YAPYAP_AGENT_WINDOW: hwnd }, signal).catch(() => '');
+        if (signal.aborted) return undefined;
+        const windows = parseWindows(parseOutput(output)?.windows, hwnd).filter((w) => !deps.ownWindow(w.hwnd));
+        return { own: true, window: { hwnd, title: '', process: '' }, elements: [], windows };
+      }
       let reading: Reading | undefined;
       try {
         reading = parseReading(await run('observe', { YAPYAP_AGENT_WINDOW: hwnd }, signal));

@@ -11,7 +11,10 @@ import {
   type AgentObservation,
 } from './desktopAssistantAgentActions';
 
-export type AgentActResult = { ok: true } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string };
+/** What had already happened when a step did not finish. */
+export type AgentAlready = 'typed';
+/** `note`: it worked, but the model should know something about it. */
+export type AgentActResult = { ok: true; note?: string } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string; already?: AgentAlready };
 
 export type AgentStep = { action: string; outcome: string };
 
@@ -42,6 +45,8 @@ export const AGENT_DECISION_MS = 40_000;
 
 const OBSERVE_RETRY_MS = 1_000;
 const MAX_FAILURES_IN_A_ROW = 3;
+/** How often in a row a step may find that the window or the control is no longer the one it was decided for. */
+const MAX_CHANGES_IN_A_ROW = 3;
 const MAX_BAD_REPLIES_IN_A_ROW = 2;
 const MAX_MESSAGE_CHARS = 300;
 const MAX_OUTCOME_CHARS = 200;
@@ -50,6 +55,7 @@ const MAX_OUTCOME_CHARS = 200;
 const SAY = {
   stopped: 'Stopped. Nothing else was done.',
   windowChanged: 'The window changed, so I stopped.',
+  keptChanging: 'The screen kept changing, so I stopped.',
   cancelledNo: 'Okay, I cancelled. Nothing else was done.',
   cancelledExpired: 'That timed out, so I cancelled. Nothing else was done.',
   cancelledNoAnswer: "I didn't get an answer, so I cancelled. Nothing else was done.",
@@ -65,6 +71,14 @@ const SAY = {
   doneFallback: 'Done.',
   askFallback: 'I need a bit more information to continue. What should I do?',
 } as const;
+
+const NOTHING_ELSE = 'Nothing else was done.';
+const ALREADY: Record<AgentAlready, string> = { typed: 'Part of the text was already typed.' };
+/** The last message, with what cannot be undone instead of a "nothing else". */
+export function withAlready(message: string, already: AgentAlready | undefined): string {
+  if (!already) return message;
+  return message.includes(NOTHING_ELSE) ? message.replace(NOTHING_ELSE, ALREADY[already]) : `${message} ${ALREADY[already]}`;
+}
 
 /** One line of text, trimmed and cut to `max` characters without splitting an emoji. Model text is untrusted. */
 function oneLine(text: unknown, max: number): string {
@@ -92,7 +106,10 @@ export async function runDesktopAssistantAgent(
 ): Promise<AgentResult> {
   const history: AgentStep[] = [];
   let steps = 0;
-  const result = (outcome: AgentResult['outcome'], message: string): AgentResult => ({ outcome, message, steps });
+  /** Left over from a step that did not finish, until a later one works. */
+  let already: AgentAlready | undefined;
+  const result = (outcome: AgentResult['outcome'], message: string): AgentResult =>
+    ({ outcome, message: outcome === 'done' ? message : withAlready(message, already), steps });
 
   if (signal.aborted) return result('stopped', SAY.stopped);
 
@@ -192,7 +209,8 @@ export async function runDesktopAssistantAgent(
       const seen = await race((s) => driver.observe(s));
       if (seen.kind === 'aborted') return { result: endedResult() };
       if (seen.kind !== 'ok') return { result: result('failed', SAY.wentWrong) };
-      if (seen.value) return { observation: seen.value };
+      // Yap Yap's own window may only be in front for a moment.
+      if (seen.value && !(seen.value.own && attempt === 0)) return { observation: seen.value };
       // Nothing readable is in front: give the window a moment, once.
       if (attempt === 0 && !(await sleep(OBSERVE_RETRY_MS))) return { result: endedResult() };
     }
@@ -208,6 +226,7 @@ export async function runDesktopAssistantAgent(
     let observation: AgentObservation | undefined;
     let badReplies = 0;
     let failures = 0;
+    let changes = 0;
 
     for (;;) {
       if (steps >= AGENT_MAX_STEPS) return result('failed', SAY.tooManySteps);
@@ -297,20 +316,26 @@ export async function runDesktopAssistantAgent(
       const outcome = acted.value;
       if (!outcome || typeof outcome !== 'object') return result('failed', SAY.wentWrong);
       if (outcome.ok) {
-        failures = 0;
-        remember(label, 'ok');
+        failures = changes = 0;
+        already = undefined;
+        remember(label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
         continue;
       }
+      already = outcome.already ?? already;
       const reason = oneLine(outcome.reason, MAX_OUTCOME_CHARS - 40);
       if (outcome.kind === 'moved') {
         remember(label, `stopped, the user moved the mouse: ${reason}`);
         return result('stopped', SAY.stopped);
       }
       if (outcome.kind === 'window') {
-        remember(label, `stopped, the window changed: ${reason}`);
-        return result('stopped', SAY.windowChanged);
+        // An app that opens late must not end the task, but text that went half into one window must.
+        if (outcome.already || ++changes > MAX_CHANGES_IN_A_ROW) return result('stopped', SAY.windowChanged);
+        remember(label, `another window came to the front, look again: ${reason}`);
+        continue;
       }
       if (outcome.kind === 'stale') {
+        // Every try can show a card, so one restless button must not ask again and again.
+        if (++changes > MAX_CHANGES_IN_A_ROW) return result('stopped', SAY.keptChanging);
         remember(label, `the screen changed, look again: ${reason}`);
         continue;
       }

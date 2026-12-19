@@ -939,3 +939,23 @@ describe('Enter in a browser’s address bar', () => {
     expect(enter('weather', { valueCut: true })).toBe('risky');
   });
 });
+
+describe('with Yap Yap’s own window in front', () => {
+  const own: AgentObservation = { own: true, window: { hwnd: '9917', title: '', process: '' }, elements: [], windows: [{ id: 'w1', hwnd: '2', app: 'Discord' }] };
+
+  it('takes only the actions that lead to another app', () => {
+    for (const reply of ['{"action":"open_app","name":"Discord"}', '{"action":"switch_to","window":"w1"}', '{"action":"ask_user","question":"Which app?"}', '{"action":"done","message":"ok"}']) {
+      expect(parseAgentAction(reply, own), reply).toHaveProperty('action');
+    }
+    for (const reply of ['{"action":"keys","combo":"tab"}', '{"action":"type","text":"hi"}', '{"action":"scroll","direction":"down"}', '{"action":"wait","seconds":1}', '{"action":"click","element":"e1"}']) {
+      expect(parseAgentAction(reply, own), reply).toEqual({ error: 'No app is in front, so only open_app, switch_to, ask_user, done are possible now' });
+    }
+    for (const action of [{ action: 'keys', combo: 'tab' }, { action: 'scroll', direction: 'down' }] as AgentAction[]) expect(risk(action, own)).toBe('refused');
+    expect(risk({ action: 'open_app', name: 'Discord' }, own)).toBe('safe');
+  });
+
+  it('tells the model so, and nothing about the window', () => {
+    expect(modelObservation(own)).toEqual({ window: { title: '', process: '' }, elements: [], windows: [{ id: 'w1', app: 'Discord' }], possible: ['open_app', 'switch_to', 'ask_user', 'done'] });
+    expect(modelObservation(obs([]))).not.toHaveProperty('possible');
+  });
+});

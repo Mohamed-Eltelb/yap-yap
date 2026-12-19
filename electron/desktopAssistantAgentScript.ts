@@ -375,6 +375,16 @@ function Get-AppOf([uint32]$process) {
 `;
 
 const OBSERVE = String.raw`
+function Get-OtherWindows {
+  foreach ($window in [YapYapAgent]::Windows()) {
+    if ($window -ne $hwnd) { @{ hwnd = $window.ToInt64().ToString(); app = Get-AppOf ([YapYapAgent]::ProcessOf($window)) } }
+  }
+}
+# For when Yap Yap's own window is in front: what else is open, and nothing about that window.
+function Show-Windows {
+  $json = ConvertTo-Json -InputObject @{ windows = @(Get-OtherWindows) } -Depth 3 -Compress
+  [Console]::Out.WriteLine($json)
+}
 function Show-Observation {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $always = @('Button', 'Hyperlink', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem', 'ListItem', 'SplitButton', 'TreeItem', 'ComboBox', 'Edit', 'Slider', 'Spinner', 'DataItem', 'HeaderItem')
@@ -465,9 +475,7 @@ function Show-Observation {
   $process = [YapYapAgent]::ProcessOf($hwnd)
   # A program with more rights hides its controls, so nothing is known about its fields.
   if ([YapYapAgent]::Above($process)) { $complete = $false }
-  $windows = foreach ($window in [YapYapAgent]::Windows()) {
-    if ($window -ne $hwnd) { @{ hwnd = $window.ToInt64().ToString(); app = Get-AppOf ([YapYapAgent]::ProcessOf($window)) } }
-  }
+  $windows = Get-OtherWindows
   $result = @{
     window = @{ hwnd = $hwnd.ToInt64().ToString(); title = Get-Short $top.Name ${NAME_CAP}; process = Get-ProcessName $process; dialog = [bool]$title }
     complete = $complete; password = [bool]$anyPassword; elements = @($elements); windows = @($windows)
@@ -745,7 +753,7 @@ $mode = $env:YAPYAP_AGENT_MODE
 # Started once ahead of time, so that Windows has scanned this script before the first task. It looks at nothing.
 if ($mode -eq 'warm') { exit 0 }
 $hwnd = [IntPtr]::new([long]$env:YAPYAP_AGENT_WINDOW)
-if ($mode -eq 'observe') {
+if ($mode -eq 'observe' -or $mode -eq 'windows') {
   if (![YapYapAgent]::PhysicalPixels() -or [YapYapDesk]::Front() -ne $hwnd) { exit 0 }
 } else {
   if (![YapYapAgent]::PhysicalPixels()) { Stop-With 'SCALED' }
@@ -758,10 +766,14 @@ if ($mode -eq 'observe') {
   for ($i = 0; $i -lt 20 -and [YapYapAgent]::Held(); $i++) { Start-Sleep -Milliseconds 50 }
 }
 try {
-  $root = $auto::FromHandle($hwnd)
-  $rootId = $root.GetRuntimeId() -join ','
+  # Neither of these needs to know what is in the window in front, which can be Yap Yap's own.
+  if ($mode -ne 'windows' -and $mode -ne 'switch') {
+    $root = $auto::FromHandle($hwnd)
+    $rootId = $root.GetRuntimeId() -join ','
+  }
   switch ($mode) {
     'observe' { Show-Observation }
+    'windows' { Show-Windows }
     'click' { Invoke-Click }
     'click_at' { Invoke-ClickAt }
     'type' { Invoke-Type }
@@ -770,7 +782,7 @@ try {
     'switch' { Invoke-Switch }
   }
 } catch [Windows.Automation.ElementNotAvailableException] { if ($mode -ne 'observe') { Stop-With 'STALE' } }
-catch { if ($mode -ne 'observe') { Stop-With 'ERROR' } }
+catch { if ($mode -ne 'observe' -and $mode -ne 'windows') { Stop-With 'ERROR' } }
 `;
 
 /** Every decision the script makes, without the Windows calls it rests on. */
