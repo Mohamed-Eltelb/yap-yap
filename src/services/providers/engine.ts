@@ -862,11 +862,40 @@ const DESKTOP_ASSISTANT_ANSWER_FORMAT = 'Format with simple Markdown: "-" or num
  */
 const DESKTOP_ASSISTANT_ANSWER_LENGTH = 'Make the answer as long as the question needs and no longer: one or two sentences for a fact or a yes-or-no question, short numbered steps for a how-to, and a list for a question about several things, each item a single short sentence. Write more only when the user asks for detail or an explanation, and never more than 300 words.';
 
-// The marker is the whole reply and carries no text: the task is the user's own words, never something read from a page.
-function desktopAssistantTaskLine(agent: 'on' | 'offer'): string {
-  const marker = agent === 'on' ? DESKTOP_ASSISTANT_TASK_MARKER : DESKTOP_ASSISTANT_TASK_OFFER_MARKER;
-  return `When the user asks you to do something on the screen that takes more than one of the supported actions, or that sends, types or presses something, reply with ${marker} alone. ` +
-    (agent === 'on' ? 'Yap Yap then carries out the task step by step. ' : '');
+// Said the same way whether or not tasks are possible.
+const DESKTOP_ASSISTANT_SETTINGS_OFFER = 'troubleshoot it and offer the relevant Settings page. Begin with [[YAP_OFFER:page-id]], using the Settings ID from the actions below, then a line break and helpful advice in the user’s language. “My headphones aren’t connecting” should offer bluetooth-settings with two pairing checks. “Let this app use my webcam” should offer camera-settings and explain which access switch to use. “Open camera privacy” should use the direct action marker. If you offer a page, skip directions for finding it. Never claim a permission was changed. ';
+
+/** How to choose between opening, offering a Settings page, pointing and answering. */
+const DESKTOP_ASSISTANT_CHOICE =
+  'For an explicit request to perform one supported local action, use the closest matching action by meaning, in any language, and return only its exact marker. When asked to open a named Windows app, return only [[YAP_OPEN_APP:exact app display name]]. Use the conventional display name (“Microsoft Edge” for “Edge”). Choose a Settings marker for a request to open a Windows settings page (“take me to where I pair headphones” means Bluetooth settings). Do not guess an app when the user has not identified one. ' +
+  'When someone describes a problem or wants to change a Windows setting you can open, ' + DESKTOP_ASSISTANT_SETTINGS_OFFER +
+  'If asked to highlight or point to a specific control on the screen, return only [[YAP_HIGHLIGHT:visible control label]], using the label the user gave you or its plain name. Do not claim to see the screen or invent coordinates. If the user wants to draw or put their own marks on the screen, return only [[YAP_SCREEN:draw]]. Questions about how to do either get an ordinary answer. ';
+
+/** What goes inside the markers, where the choice between them is the list below. */
+const DESKTOP_ASSISTANT_MARKERS =
+  'In [[YAP_OPEN_APP:exact app display name]], use the conventional display name (“Microsoft Edge” for “Edge”), and do not guess an app the user has not identified. ' +
+  'In [[YAP_HIGHLIGHT:visible control label]], use the label the user gave you or its plain name, and do not claim to see the screen or invent coordinates. ' +
+  '“Take me to where I pair headphones” means Bluetooth settings. ' +
+  'To offer a Settings page, ' + DESKTOP_ASSISTANT_SETTINGS_OFFER;
+
+/**
+ * The same choice where tasks are possible. It is one list, because separate rules for opening apps and for pointing
+ * won over a rule for tasks, and it comes last, after the actions it chooses from. The task marker is the whole reply
+ * and carries no text: the task is the user's own words, never something read from a page.
+ */
+function desktopAssistantChoiceWithTasks(agent: 'on' | 'offer'): string {
+  const task = agent === 'on'
+    ? `return only ${DESKTOP_ASSISTANT_TASK_MARKER}. Yap Yap then looks at the screen and does it with the mouse and keyboard, step by step`
+    : `return only ${DESKTOP_ASSISTANT_TASK_OFFER_MARKER}. Yap Yap then asks the user whether it may do it with the mouse and keyboard`;
+  return 'Now choose the reply. The user is speaking while they work in an app. You cannot see it, but a button, a call, a chat or a tab means the one in that app. When a request could mean the app or Windows, it means the app. ' +
+    'Decide what they want to happen, by meaning and in any language, and reply in the one way that fits, with one marker at most:\n' +
+    `- Something done in an app or on the screen (pressing, typing, sending, joining, leaving, switching something there): ${task}. When opening an app is only the first part of the request, the whole request is one task, opening included. You do not need to see the screen, know the app or ask for details first.\n` +
+    '- To be shown where a button or other control is: return only [[YAP_HIGHLIGHT:visible control label]]. Yap Yap finds it on the screen.\n' +
+    '- An app opened, and nothing else: return only [[YAP_OPEN_APP:exact app display name]].\n' +
+    '- A Windows settings page opened, or Windows itself asked to do exactly what one of the supported actions above says: return only its exact marker.\n' +
+    '- A Windows setting changed, or help with a problem: begin with [[YAP_OFFER:page-id]] for the Settings page that helps, then your advice.\n' +
+    '- To draw on the screen themselves: return only [[YAP_SCREEN:draw]].\n' +
+    '- To know something, or how to do something: answer in words, and do not do it for them.\n';
 }
 
 export async function processTranscriptWithLlm(
@@ -1117,18 +1146,17 @@ export async function processTranscriptWithLlm(
           // With commands on, a question the list could not answer is the model's to investigate, not to refuse.
           (options.desktopAssistant.commands ? '; when you need what that list cannot show, find it out with a command as described below. ' : '. ') +
           'Never ask the user where something is installed or for a path. ' +
-          'For an explicit request to perform one supported local action, use the closest matching action by meaning, in any language, and return only its exact marker. When asked to open a named Windows app, return only [[YAP_OPEN_APP:exact app display name]]. Use the conventional display name (“Microsoft Edge” for “Edge”). Choose a Settings marker for a request to open a Windows settings page (“take me to where I pair headphones” means Bluetooth settings). Do not guess an app when the user has not identified one. ' +
-          'When someone describes a problem or wants to change a Windows setting you can open, troubleshoot it and offer the relevant Settings page. Begin with [[YAP_OFFER:page-id]], using the Settings ID from the actions below, then a line break and helpful advice in the user’s language. “My headphones aren’t connecting” should offer bluetooth-settings with two pairing checks. “Let this app use my webcam” should offer camera-settings and explain which access switch to use. “Open camera privacy” should use the direct action marker. If you offer a page, skip directions for finding it. Never claim a permission was changed. ' +
-          'If asked to highlight or point to a specific control on the screen, return only [[YAP_HIGHLIGHT:visible control label]], using the label the user gave you or its plain name. Do not claim to see the screen or invent coordinates. If the user wants to draw or put their own marks on the screen, return only [[YAP_SCREEN:draw]]. Questions about how to do either get an ordinary answer. ' +
+          (options.desktopAssistant.agent ? DESKTOP_ASSISTANT_MARKERS : DESKTOP_ASSISTANT_CHOICE) +
           (options.desktopAssistant.commands
             ? 'You can also run Windows PowerShell commands, and you should use them to investigate: when answering needs a fact about this PC you do not have (an app’s install folder, a setting, a running process, a file, a device, the network), find it out with a command instead of guessing, saying you cannot know, or asking the user to run a command themselves. After a command runs you see its output and can run another one, so start with the most likely place and narrow down. When the user asks you to run a command, or asks for something on this PC that a PowerShell command can do or find out (their IP address, free disk space, what is using a port, the largest files in Downloads, flushing DNS), you may write one short sentence, then end your reply with [[YAP_RUN:the command]] and nothing after it. That marker is the only way to run a command: a web search tool only searches and cannot run one. A web search also runs on a remote server, so it cannot tell you anything about this PC or its network, such as its IP address, location or connection speed. Searching "what is my IP" returns the search server’s address, never the user’s, so never search for it: get the local address with Get-NetIPAddress, and the public address with Invoke-RestMethod https://api.ipify.org. Yap Yap uses PowerShell as the signed-in user and does not request elevation. Depending on the user’s setting, Yap Yap shows the exact command and waits for approval, or runs it on its own. Spoken commands are transcribed, so fix their spelling (“ip config” is ipconfig). Write one short, readable command, without Markdown. Write PowerShell syntax, not Command Prompt syntax: a pipe is a plain |, never ^| or other ^ escapes. Prefer commands that only read information. Never infer that the user wants to change their PC from an informational question. Propose a command only for the specific operation the user requested; do not mix it with unrelated actions or switch shells. For a long multi-step job, explain the steps instead. Never claim a command ran. '
             : '') +
           (options.desktopAssistant.appNotFound
             ? 'Yap Yap looked for that app among the installed apps and did not find it. If the name is a clear nickname or misspelling of a real app’s display name (“vs code” is Visual Studio Code), return only [[YAP_OPEN_APP:corrected display name]]; Yap Yap checks it again and asks the user before opening it. If a Windows Settings page fits instead, use its marker. Otherwise say in one sentence that the app does not seem to be installed. Do not list other apps or ask the user to choose between apps they did not name, and do not repeat the same name. '
             : '') +
-          (options.desktopAssistant.agent ? 'Use plain text for ordinary questions, hypotheticals, or unrelated requests. ' + desktopAssistantTaskLine(options.desktopAssistant.agent)
+          (options.desktopAssistant.agent ? 'Use plain text for ordinary questions, hypotheticals, or unrelated requests. '
             : 'Use plain text for ordinary questions, hypotheticals, unrelated requests, or multiple actions. ') +
-          'Use the Settings offer format for how-to questions when a relevant page would help. Offer a practical next step for unsupported actions. ' + (options.desktopAssistant.commands ? 'Apart from a [[YAP_RUN:…]] command, never' : 'Never') + ' output executable paths, URLs, or arguments as an action. Do not use web search to choose a local action. Supported actions:\n' + desktopAssistantActionInstructions + '\n'
+          (options.desktopAssistant.agent ? '' : 'Use the Settings offer format for how-to questions when a relevant page would help. ') + 'Offer a practical next step for unsupported actions. ' + (options.desktopAssistant.commands ? 'Apart from a [[YAP_RUN:…]] command, never' : 'Never') + ' output executable paths, URLs, or arguments as an action. Do not use web search to choose a local action. Supported actions' + (options.desktopAssistant.agent ? ' (they act on Windows itself, never on anything inside an app)' : '') + ':\n' + desktopAssistantActionInstructions + '\n' +
+          (options.desktopAssistant.agent ? desktopAssistantChoiceWithTasks(options.desktopAssistant.agent) : '')
         : '') +
       'Answer in the same language the user spoke in, unless they ask for another language. ' +
       // The assistant panel renders Markdown; Ask Anything's answers are pasted, so they stay plain.

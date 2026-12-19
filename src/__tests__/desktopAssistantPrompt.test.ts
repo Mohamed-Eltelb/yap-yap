@@ -113,6 +113,19 @@ describe('agent mode in the main prompt', () => {
     expect(none).toContain('unrelated requests, or multiple actions.');
   });
 
+  it.each([['on', '[[YAP_TASK]]'], ['offer', '[[YAP_TASK_OFFER]]']] as const)('says what to choose in one place, with the task first (%s)', async (agent, marker) => {
+    const system = await askSystem(agent);
+    // A rule for opening apps or pointing that came first, or stood on its own, won over the task.
+    const start = system.indexOf('Now choose the reply.');
+    expect(start).toBeGreaterThan(system.lastIndexOf('[[YAP_ACTION:'));
+    const order = [marker, '[[YAP_HIGHLIGHT:', '[[YAP_OPEN_APP:', 'supported actions above'].map(text => system.indexOf(text, start));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(system.split(marker)).toHaveLength(2);
+    expect(system).not.toContain('When asked to open a named Windows app');
+    expect(system).not.toContain('use the closest matching action by meaning');
+  });
+
   // The hash is of today's prompt, with the clock sentence taken out. A change to the wording for everyone else must be on purpose.
   it.each([
     [{ previous: [], commands: true }, 'fe7f8a7591c6eb296f3ef8b00a81bb1ba73ecbbd8d97c4bc5f3a0232645790f3'],
