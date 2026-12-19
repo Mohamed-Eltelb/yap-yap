@@ -109,7 +109,7 @@ export function createDesktopAssistantMarkup(
       pendingHighlight = undefined;
       clearTimeout(timer);
       // A held highlight stays while an approval card is open; its owner closes it, with a cap in case it can't.
-      timer = setTimeout(close, hold ? 30_000 : 6_000);
+      timer = setTimeout(close, hold ? 50_000 : 6_000);
       resolve(true);
     });
     ipcMain.handle('assistant-markup:ask', async (event, value: unknown) => {

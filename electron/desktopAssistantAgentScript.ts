@@ -708,6 +708,8 @@ function Invoke-Switch {
 /** Runs the one mode it was started for. */
 export const AGENT_MAIN = String.raw`
 $mode = $env:YAPYAP_AGENT_MODE
+# Started once ahead of time, so that Windows has scanned this script before the first task. It looks at nothing.
+if ($mode -eq 'warm') { exit 0 }
 $hwnd = [IntPtr]::new([long]$env:YAPYAP_AGENT_WINDOW)
 if ($mode -eq 'observe') {
   if (![YapYapAgent]::PhysicalPixels() -or [YapYapDesk]::Front() -ne $hwnd) { exit 0 }

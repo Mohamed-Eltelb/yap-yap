@@ -186,6 +186,8 @@ type Case = {
   said: string | string[] | RegExp; sent: string[];
   /** The last steps before the last thing sent. */
   tail?: string[];
+  /** Nothing was asked of Windows or a control. */
+  untouched?: true;
 };
 const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
 const type = (text: string) => ({ TEXT: b64(text) });
@@ -329,6 +331,10 @@ const cases: Case[] = [
   { name: 'scrolling over a box inside a spinner', ...scroll, before: "$spin = New-Fake 'spin' @{ Kind = 'Spinner' }; [World]::Under = New-Fake 'inner' @{ Parent = $spin }", said: 'VALUE 500,400', sent: [] },
   { name: 'scrolling with the focus in a box inside a list', ...scroll, before: "$combo = New-Fake 'combo' @{ Kind = 'ComboBox' }; [World]::Focus = New-Fake 'inner' @{ Parent = $combo }", said: 'VALUE 500,400', sent: [] },
 
+  // Warming up only starts the script, so that Windows has scanned it before the first task.
+  { name: 'warms up without looking at a window', mode: 'warm', said: [], sent: [], untouched: true },
+  { name: 'warms up whatever is in front', mode: 'warm', then: '[World]::FrontWindow = [IntPtr]::new(2); [World]::Physical = $false', said: [], sent: [], untouched: true },
+
   // Looking: `complete` decides whether the window may be captured.
   { name: 'reads the whole window', mode: 'observe', said: /"complete":true/, sent: [] },
   { name: 'a part that cannot be read', mode: 'observe', before: "$broken = New-Fake 'g' @{ Kind = 'Group' }", then: '$broken.Gone = $true', said: /"complete":false/, sent: [] },
@@ -363,13 +369,14 @@ describe.skipIf(process.platform !== 'win32')('the agent script over a pretend w
     expect(new Set(cases.map((c) => c.name)).size).toBe(cases.length);
   });
 
-  it.each(cases)('$mode: $name', ({ name, said, sent, tail }) => {
+  it.each(cases)('$mode: $name', ({ name, said, sent, tail, untouched }) => {
     const result = results.get(name)!;
     expect(result.problem).toBe('');
     if (said instanceof RegExp) expect(result.said.join('\n')).toMatch(said);
     else expect(result.said).toEqual([said].flat());
     expect(result.sent).toEqual(sent);
     expect(result.trace).not.toContain('value:secret');
+    if (untouched) expect(result.trace).toEqual([]);
     if (tail) {
       // Nothing slow may come between the last look at the control and the input.
       const last = result.trace.lastIndexOf(`!${sent[0].startsWith('button') ? sent[0] : sent.at(-1)}`);

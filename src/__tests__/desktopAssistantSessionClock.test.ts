@@ -64,3 +64,34 @@ it('opens a fresh idle window after real activity even late in the first idle in
   vi.advanceTimersByTime(1);
   expect(ended).toHaveBeenCalledExactlyOnceWith('idle');
 });
+
+it('holds only the idle timer while paused, whatever else happens, and starts it afresh on resume', () => {
+  const ended = vi.fn();
+  const clock = createDesktopAssistantSessionClock(ended);
+  clock.start();
+  vi.advanceTimersByTime(ASSISTANT_SESSION_IDLE_MS - 500);
+  clock.pause();
+  clock.verifyActivity();
+  vi.advanceTimersByTime(ASSISTANT_SESSION_IDLE_MS + 1_000);
+  expect(ended).not.toHaveBeenCalled();
+  clock.resume();
+  vi.advanceTimersByTime(ASSISTANT_SESSION_IDLE_MS - 1);
+  expect(ended).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(ended).toHaveBeenCalledExactlyOnceWith('idle');
+});
+
+it('keeps the 15-minute limit running while paused, and a new session starts unpaused', () => {
+  const ended = vi.fn();
+  const clock = createDesktopAssistantSessionClock(ended);
+  clock.start();
+  clock.pause();
+  vi.advanceTimersByTime(ASSISTANT_SESSION_LIMIT_MS);
+  expect(ended).toHaveBeenCalledExactlyOnceWith('limit');
+  clock.resume();
+  vi.advanceTimersByTime(ASSISTANT_SESSION_IDLE_MS);
+  expect(ended).toHaveBeenCalledOnce();
+  clock.start();
+  vi.advanceTimersByTime(ASSISTANT_SESSION_IDLE_MS);
+  expect(ended).toHaveBeenLastCalledWith('idle');
+});

@@ -410,6 +410,13 @@ it('lets go of the mouse button only when the script pressed it and did not say 
   expect(await run('TYPED', { action: 'type', text: 'a' })).toEqual([]);
 });
 
+it('warms up with a mode that gets no window, and a failure there does not matter', async () => {
+  const { driver, runScript } = setup('');
+  await driver.warmUp!();
+  expect(runScript).toHaveBeenCalledExactlyOnceWith('warm', {}, expect.any(AbortSignal));
+  await setup(() => { throw new Error('gone'); }).driver.warmUp!();
+});
+
 it('opens apps only through openApp and switches only to listed windows', async () => {
   const { driver, deps, runScript } = setup('OK');
   expect(await driver.act({ action: 'open_app', name: 'Notepad' }, seen([search]), signal)).toEqual({ ok: true });

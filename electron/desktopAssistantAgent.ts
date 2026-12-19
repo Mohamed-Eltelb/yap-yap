@@ -20,6 +20,8 @@ export type AgentDriver = {
   act(action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult>;
   userMovedMouse(): boolean;
   resetMouse(): void;
+  /** Starts whatever is slow the first time, without looking at a window or sending input. */
+  warmUp?(): Promise<void>;
 };
 
 export type AgentHooks = {

@@ -166,8 +166,8 @@ const usable = (e: AgentElement) => e.kind !== 'Text' && e.kind !== 'Window' && 
 /** How long each mode may take. Typing is checked before every 20 characters, so it grows with the text. */
 function timeLimit(mode: string, env: Record<string, string>): number {
   // Windows scans a script it has not seen before, which took up to 10 seconds. Every mode sends the same script and a task
-  // starts by looking, so only looking pays for that, and it sends no input.
-  if (mode === 'observe') return 30_000;
+  // starts by looking, so only looking and warming up pay for that, and they send no input.
+  if (mode === 'observe' || mode === 'warm') return 30_000;
   if (mode !== 'type') return 10_000;
   // Every 20 characters is one step, and so is every line break, which is at least one character.
   const text = Buffer.from(env.YAPYAP_AGENT_TEXT ?? '', 'base64').toString('utf8');
@@ -389,6 +389,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   };
 
   return {
+    async warmUp() {
+      // Only saves time later, so a failure does not matter.
+      await run('warm', {}, new AbortController().signal).catch(() => undefined);
+    },
     async observe(signal) {
       const hwnd = foreground();
       if (signal.aborted || !windowId.test(hwnd) || deps.ownWindow(hwnd)) return undefined;

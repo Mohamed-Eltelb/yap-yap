@@ -27,11 +27,14 @@ it('routes one named control to an approved click and refuses risky or chained c
   expect(desktopAssistantRequest('Click the Save button.')).toEqual({ kind: 'click', label: 'Save button' });
   expect(desktopAssistantRequest('Click the Windows Settings Back button.')).toEqual({ kind: 'click', label: 'Windows Settings Back button' });
   expect(desktopAssistantRequest('Click at 280, 100.')).toEqual({ kind: 'click-unavailable' });
-  expect(desktopAssistantRequest('Press Delete account.')).toEqual({ kind: 'click-unavailable' });
-  expect(desktopAssistantRequest('Click Save then click Buy.')).toEqual({ kind: 'click-unavailable' });
+  expect(desktopAssistantRequest('Press Delete account.')).toEqual({ kind: 'click-unavailable', task: true });
+  expect(desktopAssistantRequest('Click Save then click Buy.')).toEqual({ kind: 'click-unavailable', task: true });
+  expect(desktopAssistantRequest('Click Search, then type “hello world”')).toEqual({ kind: 'click-unavailable', task: true });
+  expect(desktopAssistantRequest('Click it.')).toEqual({ kind: 'click-unavailable' });
+  expect(desktopAssistantRequest('Click at 280, 100 then click Send.')).toEqual({ kind: 'click-unavailable' });
   expect(desktopAssistantRequest('What happens if I click Settings?').kind).toBe('ask');
   expect(desktopAssistantRequest('Click the reload button')).toEqual({ kind: 'click', label: 'reload button' });
-  expect(desktopAssistantRequest('Click Log in')).toEqual({ kind: 'click-unavailable' });
+  expect(desktopAssistantRequest('Click Log in')).toEqual({ kind: 'click-unavailable', task: true });
   expect(desktopAssistantRequest('Can you highlight the reload button?')).toEqual({ kind: 'highlight', label: 'reload button' });
   expect(desktopAssistantRequest('Point to the reload button')).toEqual({ kind: 'highlight', label: 'reload button' });
   expect(desktopAssistantRequest('Show me the reload button')).toEqual({ kind: 'highlight', label: 'reload button' });

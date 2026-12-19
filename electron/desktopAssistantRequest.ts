@@ -8,6 +8,8 @@ const risky = /\b(?:password|security|reset|format|erase|delete|remove|send|subm
 /** Controls Yap Yap never clicks for the user, whatever the request: they act on data, money or access. */
 export const isRiskyDesktopAssistantControl = (label: string) => risky.test(label);
 
+const compound = /\b(?:then|and (?:click|press|activate|open|close))\b/i;
+
 /** Prefer known local destinations before treating the words as a possible Start menu label. */
 export function desktopAssistantRequest(transcript: string) {
   const intent = normalizeDesktopAssistantIntent(transcript);
@@ -24,10 +26,11 @@ export function desktopAssistantRequest(transcript: string) {
     const target = click[1]?.replace(/^the /i, '').trim() ?? '';
     if (/^(?:yap yap|yapyap)(?:['’]s)? settings(?: button)?$/i.test(target)) return { kind: 'click-own-settings' } as const;
     const label = desktopAssistantHighlightLabel(target);
-    if (!label || !/^\p{L}[\p{L}\p{N} ._'’()+&-]*$/u.test(label)
-      || /^(?:at |it$|this$|that$)/i.test(label)
-      || isRiskyDesktopAssistantControl(label)
-      || /\b(?:then|and (?:click|press|activate|open|close))\b/i.test(label)) return { kind: 'click-unavailable' } as const;
+    // Coordinates and "it" name nothing a task could look for either.
+    const vague = /^(?:at |it$|this$|that$)/i.test(target);
+    // `task` marks what only agent mode can do: several steps, or a control that needs the user's yes first.
+    if (!vague && (compound.test(target) || isRiskyDesktopAssistantControl(target))) return { kind: 'click-unavailable', task: true } as const;
+    if (!label || vague || !/^\p{L}[\p{L}\p{N} ._'’()+&-]*$/u.test(label)) return { kind: 'click-unavailable' } as const;
     return { kind: 'click', label } as const;
   }
   const opening = normalizeDesktopAssistantOpenSpeech(intent);

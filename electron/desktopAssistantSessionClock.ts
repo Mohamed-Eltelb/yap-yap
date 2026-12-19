@@ -11,6 +11,8 @@ export function createDesktopAssistantSessionClock(onEnd: (reason: AssistantSess
   let limit: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let emptyCount = 0;
+  /** A task is running or waiting for the user: only the session limit counts then. */
+  let paused = false;
 
   function stop() {
     active = false;
@@ -19,6 +21,7 @@ export function createDesktopAssistantSessionClock(onEnd: (reason: AssistantSess
     clearTimeout(retry);
     idle = limit = retry = undefined;
     emptyCount = 0;
+    paused = false;
   }
 
   function end(reason: AssistantSessionEnd) {
@@ -31,6 +34,7 @@ export function createDesktopAssistantSessionClock(onEnd: (reason: AssistantSess
     if (!active) return;
     emptyCount = 0;
     clearTimeout(idle);
+    if (paused) return;
     idle = setTimeout(() => end('idle'), ASSISTANT_SESSION_IDLE_MS);
   }
 
@@ -42,6 +46,17 @@ export function createDesktopAssistantSessionClock(onEnd: (reason: AssistantSess
       limit = setTimeout(() => end('limit'), ASSISTANT_SESSION_LIMIT_MS);
     },
     verifyActivity: activity,
+    /** Holds the idle timer. The session limit keeps running. */
+    pause() {
+      if (!active) return;
+      paused = true;
+      clearTimeout(idle);
+    },
+    resume() {
+      if (!paused) return;
+      paused = false;
+      activity();
+    },
     retryAfterEmpty(wake: () => void) {
       if (!active) return;
       clearTimeout(retry);
