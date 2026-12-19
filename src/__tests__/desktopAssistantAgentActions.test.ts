@@ -926,6 +926,8 @@ describe('what Enter and Space act on', () => {
       // The way out stays open.
       expect(risk(click('x'), o)).toBe('safe');
       expect(risk(press('esc'), focusOn(o, 'a'))).toBe('safe');
+      // Also from a file: clicking into the field only moves the focus there.
+      expect(risk(click('a'), focusOn(o, 'f0')), String(value)).toBe('safe');
       expect(risk({ action: 'type', element: 'a', text: 'C:\\Users' }, o)).toBe('safe');
     }
     expect(risk(click('back'), explorerWindow('C:\\Users', { valueCut: true }))).toBe('refused');
@@ -956,6 +958,9 @@ describe('what Enter and Space act on', () => {
     const without = explorerWindow('');
     without.elements = without.elements.filter((e) => e.id !== 'a');
     expect(risk(click('f0'), without)).toBe('risky');
+    // Older File Explorers may list the bar only while it has the focus. There its absence says nothing.
+    without.elements = without.elements.filter((e) => e.id === 'x' || e.id === 'f0' || e.id === 't0');
+    expect(risk(click('f0'), without)).toBe('safe');
   });
 
   it('does the same in file dialogs and the Run box, but not for the other fields there', () => {

@@ -471,7 +471,7 @@ const RUN_BOX_OK = '1';
 const DIALOG_CANCEL = '2';
 /** A cell in a list of files ("Name", "Type"), which belongs to the row of one file. */
 const FILE_CELL = /^System\./;
-export const AGENT_ENTER_REFUSED = 'A field in this window runs whatever is typed in it. Unless it holds the full path of a local folder, such as C:\\Users, I press nothing in this window but Cancel or Close. Press Esc in the field to undo what was typed, or do it another way.';
+export const AGENT_ENTER_REFUSED = 'A field in this window runs whatever is typed in it. Unless it holds the full path of a local folder, such as C:\\Users, I press nothing in this window but Cancel or Close. To undo what was typed, click into that field and press Esc, or type a folder there. Or do it another way.';
 
 /** A field where Enter runs or opens what is typed. Which apps have one is known; anything in them that is not clearly a search counts. */
 function runsWhatIsTyped(element: AgentElement, observation: AgentObservation, process: string): boolean {
@@ -531,6 +531,10 @@ function closesWindow(action: AgentAction, observation: AgentObservation): boole
     || /^(?:cancel|close)$/i.test(judgedText(target.name));
 }
 
+/** A click into such a field only puts the focus there, which is the way to undo what was typed. */
+const clicksInto = (action: AgentAction, observation: AgentObservation, process: string) =>
+  action.action === 'click' && commandFields(observation, process).some((e) => e.editable && e.id === action.element);
+
 /** A press, or Alt and a letter, which presses the button with that letter underlined. */
 function pressesSomething(action: AgentAction): boolean {
   if (agentActionPresses(action)) return true;
@@ -547,9 +551,12 @@ function searchedFor(action: AgentAction, observation: AgentObservation): string
   return commandFields(observation, process).map((e) => (isSecret(e) ? '' : e.value ?? '')).find((text) => text.trim()) ?? '';
 }
 
-/** A folder in File Explorer always has an address bar. When it is not on the list, nobody knows what it holds. */
+/** Parts of File Explorer in Windows 11, which always lists its address bar. */
+const EXPLORER_11 = new Set([EXPLORER_ADDRESS, 'backButton', 'refreshButton']);
+/** When the address bar should be on the list and is not, nobody knows what it holds. */
 function lacksAddressBar(observation: AgentObservation, process: string): boolean {
   return process === 'explorer' && !observation.window.dialog && observation.window.title !== DESKTOP_TITLE && !commandFields(observation, process).length
+    && observation.elements.some((e) => EXPLORER_11.has(e.automationId ?? ''))
     && observation.elements.some((e) => FILE_CELL.test(e.automationId ?? '') || (e.kind === 'ListItem' && /^\d+$/.test(e.automationId ?? '')));
 }
 
@@ -630,7 +637,7 @@ function wouldRunTyped(action: AgentAction, observation: AgentObservation, proce
     return typeof action.text === 'string' && LINE_BREAK_OR_TAB.test(action.text) && typeTargets(action, observation).some((e) => runsWhatIsTyped(e, observation, process));
   }
   if (!pressesSomething(action)) return false;
-  if (!closesWindow(action, observation) && commandFields(observation, process).some((e) => {
+  if (!closesWindow(action, observation) && !clicksInto(action, observation, process) && commandFields(observation, process).some((e) => {
     // Enter in the field itself is judged below, more strictly.
     return !(action.action === 'keys' && e.focused && e.value === '') && holdsCommand(e, observation, process);
   })) return true;
