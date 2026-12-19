@@ -1390,8 +1390,8 @@ export function App() {
     await processAudioPipeline(...audio);
   }, [processAudioPipeline]);
 
-  /** A dictation waits for the assistant's task to end. */
-  const givingWayRef = useRef(false);
+  /** A dictation waits for the assistant's task to end. Another press of the shortcut calls it off. */
+  const givingWayRef = useRef<'waiting' | 'called-off' | undefined>(undefined);
   const triggerDictationMode = useCallback(
     async (mode: DictationMode) => {
       const now = Date.now();
@@ -1456,11 +1456,20 @@ export function App() {
       }
 
       // Starting to dictate is taking over: a task that uses the mouse and keyboard ends first.
-      if (givingWayRef.current) return;
+      if (givingWayRef.current) {
+        givingWayRef.current = givingWayRef.current === 'waiting' ? 'called-off' : 'waiting';
+        if (givingWayRef.current === 'called-off') closePlaceholder();
+        return;
+      }
       const taskOver = stopDesktopAssistantTask();
       if (taskOver) {
-        givingWayRef.current = true;
-        await taskOver.finally(() => { givingWayRef.current = false; });
+        givingWayRef.current = 'waiting';
+        let calledOff = false;
+        await taskOver.finally(() => { calledOff = givingWayRef.current === 'called-off'; givingWayRef.current = undefined; });
+        if (calledOff) {
+          closePlaceholder();
+          return;
+        }
       }
       if (takeMicrophoneLease.isInUse()) {
         setHud({ status: 'error', mode, levels: [], errorText: 'Finish Desktop Assistant or the microphone test before dictating.' });

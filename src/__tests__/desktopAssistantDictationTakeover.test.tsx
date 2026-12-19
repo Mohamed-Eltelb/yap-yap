@@ -62,9 +62,6 @@ it('stops the task, waits until it is over and the microphone is free, and then 
   await act(async () => mocks.trigger!('dictate'));
   expect(stopTaskForDictation).toHaveBeenCalledOnce();
   expect(startAudioRecording).not.toHaveBeenCalled();
-  // A second press meanwhile starts no second dictation.
-  await new Promise((resolve) => setTimeout(resolve, 360));
-  await act(async () => mocks.trigger!('dictate'));
   await act(async () => stopped(true));
   expect(startAudioRecording).not.toHaveBeenCalled();
   release();
@@ -72,6 +69,26 @@ it('stops the task, waits until it is over and the microphone is free, and then 
   expect(order).toEqual(['stop', 'record']);
   // The HUD is told after the next render.
   await waitFor(() => expect(hud()?.status).toBe('recording'));
+});
+
+it('calls the dictation off with a second press meanwhile, and on again with a third', async () => {
+  await open();
+  const press = async () => { await new Promise((resolve) => setTimeout(resolve, 360)); await act(async () => mocks.trigger!('dictate')); };
+  owner.propose('turn', 'task', []);
+  await press();
+  await press();
+  await act(async () => stopped(true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(startAudioRecording).not.toHaveBeenCalled();
+  expect(hud()?.status ?? 'idle').toBe('idle');
+  // The next one starts as usual.
+  owner.propose('turn', 'task', []);
+  await press();
+  await press();
+  await press();
+  expect(stopTaskForDictation).toHaveBeenCalledTimes(2);
+  await act(async () => stopped(true));
+  await waitFor(() => expect(startAudioRecording).toHaveBeenCalledOnce());
 });
 
 it('goes on when main cannot be asked, as long as the microphone is free', async () => {
