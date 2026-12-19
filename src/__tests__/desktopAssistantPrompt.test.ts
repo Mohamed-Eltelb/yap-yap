@@ -126,6 +126,19 @@ describe('agent mode in the main prompt', () => {
     expect(system).not.toContain('use the closest matching action by meaning');
   });
 
+  it.each(['on', 'offer'] as const)('lists commands among the choices only when they are possible (%s)', async agent => {
+    const list = async (commands: boolean) => {
+      await processTranscriptWithLlm('What is my IP address?', 'ask', groq, {
+        targetLanguages: [], dictionaryWords: [], smartCleanup: true, desktopAssistant: { previous: [], commands, agent },
+      });
+      const system = systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
+      expect(system).not.toContain('To offer a Settings page, troubleshoot it');
+      return system.slice(system.indexOf('Now choose the reply.'));
+    };
+    expect(await list(true)).toContain('[[YAP_RUN:');
+    expect(await list(false)).not.toContain('YAP_RUN');
+  });
+
   it.each([['on', '[[YAP_TASK]]'], ['offer', '[[YAP_TASK_OFFER]]']] as const)('says that the request needs a task when it is asked again (%s)', async (agent, marker) => {
     const ask = async (extra: object) => {
       await processTranscriptWithLlm('Open Discord and leave the call', 'ask', groq, {
