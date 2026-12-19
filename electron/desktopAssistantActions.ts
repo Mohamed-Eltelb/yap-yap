@@ -130,6 +130,12 @@ export function desktopAssistantOffer(text: string): { action: DesktopAssistantS
   return undefined;
 }
 
+/** A finished offer that came without its advice: the page itself still helps. */
+export function desktopAssistantBareOffer(text: string): { action: DesktopAssistantSettings; text: string } | undefined {
+  const id = /^\[\[YAP_OFFER:([a-z-]+)\]\]$/.exec(text.trim())?.[1];
+  return isDesktopAssistantSettings(id) ? { action: id, text: `You can do this in ${settings[id].label}.` } : undefined;
+}
+
 export function desktopAssistantAppProposal(text: string): string | undefined {
   // An app label is a lookup hint. The main process resolves it independently before showing a review.
   return /^\[\[YAP_OPEN_APP:([\p{L}\p{N}][\p{L}\p{N} '+&.()_-]{0,99})\]\]$/u.exec(text.trim())?.[1].trim();

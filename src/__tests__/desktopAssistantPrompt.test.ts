@@ -134,7 +134,10 @@ describe('agent mode in the main prompt', () => {
       return systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
     };
     const again = /more than one thing to do[^\n]*/;
-    expect((await ask({ agent, needsTask: true })).match(again)?.[0]).toContain(marker);
+    const line = (await ask({ agent, needsTask: true })).match(again)?.[0];
+    expect(line).toContain(marker);
+    // "Snip and Sketch" is one app.
+    expect(line).toContain('[[YAP_OPEN_APP:');
     expect(await ask({ agent })).not.toMatch(again);
     expect(await ask({ needsTask: true })).not.toMatch(again);
   });

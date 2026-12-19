@@ -896,7 +896,7 @@ function desktopAssistantChoiceWithTasks(agent: 'on' | 'offer', needsTask?: true
     '- A Windows setting changed, or help with a problem: begin with [[YAP_OFFER:page-id]] for the Settings page that helps, then your advice.\n' +
     '- To draw on the screen themselves: return only [[YAP_SCREEN:draw]].\n' +
     '- To know something, or how to do something: answer in words, and do not do it for them.\n' +
-    (needsTask ? `This request holds more than one thing to do. Only opening something, or pointing at a control, would leave the rest undone, so it needs a task: return only ${agent === 'on' ? DESKTOP_ASSISTANT_TASK_MARKER : DESKTOP_ASSISTANT_TASK_OFFER_MARKER}.\n` : '');
+    (needsTask ? `This request seems to hold more than one thing to do. If it does, only opening something or pointing at a control would leave the rest undone, so return only ${agent === 'on' ? DESKTOP_ASSISTANT_TASK_MARKER : DESKTOP_ASSISTANT_TASK_OFFER_MARKER}. If all of it is the name of one app to open, return only [[YAP_OPEN_APP:exact app display name]].\n` : '');
 }
 
 export async function processTranscriptWithLlm(

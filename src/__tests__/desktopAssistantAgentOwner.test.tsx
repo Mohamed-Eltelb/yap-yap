@@ -42,16 +42,17 @@ beforeEach(() => {
 afterEach(() => { cleanup(); delete window.yapyap; vi.useRealTimers(); });
 
 /** Says something, and lets the model answer it with `reply`. */
-async function ask(reply: string, id = 'a', searchedWeb = false, event: { several?: true } = {}) {
+async function ask(reply: string, id = 'a', searchedWeb = false, event: { several?: true; said?: string } = {}) {
+  const { said = 'Mute me in the call.', ...flags } = event;
   mocks.record.mockResolvedValueOnce({ cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
     stop: async () => ({ blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true }) });
-  mocks.transcribe.mockResolvedValueOnce('Mute me in the call.');
+  mocks.transcribe.mockResolvedValueOnce(said);
   mocks.answer.mockResolvedValueOnce({ finalText: reply, answer: reply, searchedWeb });
   await act(async () => emit({ kind: 'start', id, session: 's' }));
   const frame = mocks.record.mock.calls.at(-1)![2].onSpeechFrame;
   frame(true); frame(true); frame(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
-  await act(async () => emit({ kind: 'ask', id, ...event }));
+  await act(async () => emit({ kind: 'ask', id, ...flags }));
 }
 const step = (task: string, id = 'step-1', extra = {}) => act(async () => emit({
   kind: 'agent-step', id: 'a', session: 's', task, step: id, request: 'Mute me in the call.', steps: [], observation, ...extra }));
@@ -120,6 +121,87 @@ describe('a request with a second thing to do', () => {
     expect(mocks.answer).toHaveBeenCalledTimes(2);
     expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: COULD_NOT }]);
     for (const phase of ['propose-app', 'highlight', 'propose-action', 'propose-task', 'task-offer'] as const) expect(of(phase)).toEqual([]);
+  });
+
+  it.each([
+    ['Open Snip and Sketch.', 'Snip & Sketch'], ['Can you please open the Snip & Sketch app for me?', 'Snip and Sketch'], ['launch Command and Conquer', 'Command & Conquer Remastered'],
+  ])('opens an app whose name is the whole request: “%s”', async (said, name) => {
+    render(<Owner agent />);
+    await ask(`[[YAP_OPEN_APP:${name}]]`, 'a', false, { several: true, said });
+    expect(mocks.answer).toHaveBeenCalledOnce();
+    expect(of('propose-app')).toEqual([{ phase: 'propose-app', id: 'a', name }]);
+  });
+
+  it('opens that app on the second try too', async () => {
+    render(<Owner agent />);
+    again('[[YAP_OPEN_APP:Snip & Sketch]]');
+    await ask('[[YAP_HIGHLIGHT:Snip]]', 'a', false, { several: true, said: 'Open Snip and Sketch.' });
+    expect(of('propose-app')).toHaveLength(1);
+  });
+
+  it.each([['Open Snip and Sketch and crop it.', 'Snip & Sketch'], ['Open Discord and leave the call.', 'Discord'], ['Click Save and close.', 'Save and close'], ['Open Word, then Excel.', 'Word']])(
+    'does not take an app for the whole of “%s”', async (said, name) => {
+      render(<Owner agent />);
+      again(`[[YAP_OPEN_APP:${name}]]`);
+      await ask(`[[YAP_OPEN_APP:${name}]]`, 'a', false, { several: true, said });
+      expect(of('propose-app')).toEqual([]);
+      expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: COULD_NOT }]);
+    });
+
+  it.each(['[[YAP_ACTION:mute-output]]', '[[YAP_OFFER:sound-settings]]\nTurn it down there.', '[[YAP_OFFER:sound-settings]]', '[[YAP_RUN:Get-Date]]', 'Checking. [[YAP_RUN:Get-Date]]', '[[YAP_SCREEN:draw]]', 'Sure. [[YAP_TASK]]', '[[YAP_TASK_OFFER]]', ''])(
+    'takes no other marker on the second try: %j', async reply => {
+      mocks.answer.mockReset();
+      render(<Owner agent />);
+      again(reply);
+      await ask('[[YAP_OPEN_APP:Discord]]', 'a', false, { several: true });
+      expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: COULD_NOT }]);
+      for (const phase of ['offer', 'propose-app', 'highlight', 'propose-action', 'propose-command', 'mark-screen', 'propose-task', 'task-offer'] as const) expect(of(phase)).toEqual([]);
+    });
+
+  it('shows plain words from the second try', async () => {
+    render(<Owner agent />);
+    again('Which call do you mean?');
+    await ask('[[YAP_OPEN_APP:Discord]]', 'a', false, { several: true });
+    expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: 'Which call do you mean?' }]);
+  });
+
+  describe('when something changes between the two tries', () => {
+    const waiting = async (rendered: () => ReturnType<typeof render>) => {
+      const view = rendered();
+      let finish!: (reply: string) => Promise<void>;
+      mocks.answer.mockImplementation(() => new Promise(resolve => {
+        finish = reply => act(async () => resolve({ finalText: reply, answer: reply, searchedWeb: false }));
+      }));
+      await ask('[[YAP_OPEN_APP:Discord]]', 'a', false, { several: true });
+      expect(mocks.answer).toHaveBeenCalledTimes(2);
+      return { view, finish: (reply: string) => finish(reply), signal: mocks.answer.mock.calls[1][3].signal as AbortSignal };
+    };
+    const nothingCame = () => { for (const phase of ['propose-task', 'propose-app', 'answered'] as const) expect(of(phase).filter(r => r.id === 'a')).toEqual([]); };
+
+    it('drops the second answer after a cancel', async () => {
+      const { finish, signal } = await waiting(() => render(<Owner agent />));
+      await act(async () => emit({ kind: 'cancel', id: 'a', session: 's' }));
+      expect(signal.aborted).toBe(true);
+      await finish('[[YAP_TASK]]');
+      nothingCame();
+    });
+
+    it('drops the second answer when a new turn began', async () => {
+      const { finish, signal } = await waiting(() => render(<Owner agent />));
+      mocks.record.mockResolvedValueOnce({ cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), stop: vi.fn() });
+      await act(async () => emit({ kind: 'start', id: 'b', session: 's' }));
+      expect(signal.aborted).toBe(true);
+      await finish('[[YAP_TASK]]');
+      nothingCame();
+    });
+
+    it('starts no task when the setting was turned off', async () => {
+      const { view, finish } = await waiting(() => render(<Owner agent />));
+      view.rerender(<Owner agent={false} />);
+      await finish('[[YAP_TASK]]');
+      expect(of('propose-task')).toEqual([]);
+      expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: COULD_NOT }]);
+    });
   });
 
   it('takes any other reply as it is', async () => {

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
-import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, isDesktopAssistantSettings, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
+import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantBareOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, isDesktopAssistantSettings, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { askDesktopAssistantImage, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
@@ -9,7 +9,7 @@ import { startLiveTranscription, type LiveTranscription } from '../services/live
 import { transcribeRecording } from '../services/live/transcribe';
 import { MicrophoneBusyError } from './microphoneLease';
 import { createDesktopAssistantAgentOwner, type AgentOwnerOptions } from './desktopAssistantAgentOwner';
-import { boundDesktopAssistantAnswer, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
+import { boundDesktopAssistantAnswer, desktopAssistantAppCoversRequest, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
 
 export const ASSISTANT_QUIET_LEAD_IN_MS = 15_000;
 export const ASSISTANT_END_OF_SPEECH_MS = 950;
@@ -18,10 +18,26 @@ export const ASSISTANT_MAX_RECORDING_MS = 90_000;
 
 const COULD_NOT_START_TASK = 'I couldn’t start working on the screen for this request. Try asking again.';
 
+type ModelReply = Awaited<ReturnType<typeof processTranscriptWithLlm>>;
+
+/** Whether the reply opens an app whose name is all that was asked for: "Snip & Sketch" for "open Snip and Sketch". */
+function opensAllOf(request: string, output: string): boolean {
+  const name = desktopAssistantAppProposal(output);
+  return Boolean(name) && desktopAssistantAppCoversRequest(name!, request);
+}
+
 /** A reply that only opens an app or a settings page, or points at a control. After a web search no marker counts. */
-function doesOnlyAPart({ answer, finalText, searchedWeb }: Awaited<ReturnType<typeof processTranscriptWithLlm>>): boolean {
+function doesOnlyAPart({ answer, finalText, searchedWeb }: ModelReply, request: string): boolean {
   const output = (answer || finalText).trim();
-  return !searchedWeb && (/^\[\[YAP_(?:OPEN_APP|HIGHLIGHT):/i.test(output) || isDesktopAssistantSettings(desktopAssistantActionProposal(output)));
+  return !searchedWeb && !opensAllOf(request, output)
+    && (/^\[\[YAP_(?:OPEN_APP|HIGHLIGHT):/i.test(output) || isDesktopAssistantSettings(desktopAssistantActionProposal(output)));
+}
+
+/** What counts when the model was asked again: a task, the one app that was asked for, or plain words. */
+function settlesRequest({ answer, finalText, searchedWeb }: ModelReply, request: string): boolean {
+  const output = (answer || finalText).trim();
+  if (output && !/\[\[YAP_/i.test(output)) return true;
+  return !searchedWeb && (Boolean(desktopAssistantTaskMarker(output)) || opensAllOf(request, output));
 }
 
 interface Turn {
@@ -252,13 +268,13 @@ export function useDesktopAssistant(options: AssistantOptions) {
         let result = await askModel();
         if (turn !== current || current.abort.signal.aborted) return;
         // "Open Discord and leave the call" must not end as done once Discord is open.
-        if (several && tasks.agent && doesOnlyAPart(result)) {
+        if (several && tasks.agent && doesOnlyAPart(result, transcript)) {
           result = await askModel(true);
           if (turn !== current || current.abort.signal.aborted) return;
-          if (doesOnlyAPart(result)) { show(COULD_NOT_START_TASK); return; }
+          if (!settlesRequest(result, transcript)) { show(COULD_NOT_START_TASK); return; }
         }
         const output = result.answer || result.finalText;
-        const offer = desktopAssistantOffer(output);
+        const offer = desktopAssistantOffer(output) ?? desktopAssistantBareOffer(output);
         // A command written after a web search is still shown, but always waits for the user's approval:
         // a web page could have steered it. Other markers stay ignored after a search.
         const searchedCommand = result.searchedWeb && latest.current.commands ? desktopAssistantRunProposal(output) : undefined;
