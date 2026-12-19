@@ -447,9 +447,9 @@ const PAYING_TITLE = new RegExp(
     'check(?:ing)?[\\s-]*outs?', 'payments?', 'pay(?:ing)?', 'purchas(?:e|es|ing)', 'buy(?:ing)?', 'billing',
     'plac(?:e|ing)\\s+(?:\\w+\\s+){0,2}orders?', 'orders?\\s+summar(?:y|ies)',
   ].join('|') + ')\\b', 'i');
-// Kinds whose own name says what a click does. Anything else presses something, or could: old apps show buttons as panes.
+// Kinds whose own name says what a click does. A link is not one: shops use links as buttons. Anything else presses something, or could: old apps show buttons as panes.
 const NAMED_KINDS = new Set([
-  'listitem', 'tabitem', 'treeitem', 'dataitem', 'headeritem', 'hyperlink', 'checkbox', 'radiobutton', 'combobox', 'edit', 'slider', 'spinner', 'text',
+  'listitem', 'tabitem', 'treeitem', 'dataitem', 'headeritem', 'checkbox', 'radiobutton', 'combobox', 'edit', 'slider', 'spinner', 'text',
 ]);
 
 // Kinds whose Arabic, Chinese or other non-Latin names are judged by the same words: choosing a chat or a tab is not an act.

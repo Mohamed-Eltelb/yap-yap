@@ -88,8 +88,8 @@ export function createDesktopAssistant(deps: {
   let turnApproval: DesktopAssistantCommandApproval = 'ask';
   /** What the user asked this turn, so a control can be picked by description. */
   let turnRequest: string | undefined;
-  /** This turn's click was refused as risky, so a task that comes from it asks before every press. */
-  let turnRefusedClick = false;
+  /** This turn's click was refused as risky, or could not be checked, so a task that comes from it asks before every press. */
+  let turnAsksBeforePressing = false;
   let controlPick: { id: string; names: Set<string>; done(name?: string): void } | undefined;
   let rearming = false;
   let lastResult: string | undefined;
@@ -224,7 +224,7 @@ export function createDesktopAssistant(deps: {
     appPages = undefined;
     commandTurn = undefined;
     turnRequest = undefined;
-    turnRefusedClick = false;
+    turnAsksBeforePressing = false;
     approval.clear();
     commandAbort?.abort();
     commandAbort = undefined;
@@ -302,7 +302,7 @@ export function createDesktopAssistant(deps: {
     // Every outcome joins the follow-up history, not only answers the model wrote.
     if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX) });
     turnRequest = undefined;
-    turnRefusedClick = false;
+    turnAsksBeforePressing = false;
     approval.clear();
     if (message !== undefined) lastResult = message;
     const id = randomUUID();
@@ -538,7 +538,12 @@ export function createDesktopAssistant(deps: {
     const several = tasks && mayHoldSecondAction(label);
     const hwnd = foregroundWindow();
     if (!hwnd || hwnd === '0' || (overlay && hwnd === nativeWindowId(overlay.getNativeWindowHandle()))) {
-      if (several) { askOwner(id); return; }
+      if (several) {
+        // There was no window to check.
+        turnAsksBeforePressing = true;
+        askOwner(id);
+        return;
+      }
       if (tasks) sendToOwner({ kind: 'discard-speech', id });
       nextTurn('Click the window with that control, then ask me again.');
       return;
@@ -552,9 +557,9 @@ export function createDesktopAssistant(deps: {
     try {
       const checked = await controlClick.check(hwnd, label, current, abort.signal);
       if (!currentThinkingTurn(id)) return;
-      const target = checked === 'risky' ? undefined : checked;
+      const target = typeof checked === 'object' ? checked : undefined;
       if (!target && tasks && current()) {
-        turnRefusedClick = checked === 'risky';
+        turnAsksBeforePressing = checked !== undefined;
         askOwner(id);
         return;
       }
@@ -1093,7 +1098,7 @@ export function createDesktopAssistant(deps: {
       sessionClock.verifyActivity();
       timeWork();
       turnRequest = msg.text.trim();
-      turnRefusedClick = false;
+      turnAsksBeforePressing = false;
       turnApproval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
       commandTurn = { id, session, request: turnRequest, attempts: new Set(), steps: [] };
       if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
@@ -1116,7 +1121,7 @@ export function createDesktopAssistant(deps: {
       const tasks = agentTask.known();
       const asTask = request.kind === 'click-unavailable' && 'task' in request && tasks;
       const oneButton = asTask && 'label' in request ? request.label : undefined;
-      if (asTask) turnRefusedClick = isRiskyDesktopAssistantControl(turnRequest);
+      if (asTask) turnAsksBeforePressing = isRiskyDesktopAssistantControl(turnRequest);
       if (!asTask && !(request.kind === 'click' && tasks) && request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
         sendToOwner({ kind: 'discard-speech', id });
       }
@@ -1162,7 +1167,7 @@ export function createDesktopAssistant(deps: {
       else nextTurn('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
     } else if ((msg.phase === 'propose-task' || msg.phase === 'task-offer') && currentThinkingTurn(id) && working === 'answering' && turnRequest) {
       // The task is what the user said, never text from this message.
-      agentTask.propose(msg, turnRequest, turnRefusedClick);
+      agentTask.propose(msg, turnRequest, turnAsksBeforePressing);
       if (agentTask.active()) working = 'agent';
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
       startDrawing();

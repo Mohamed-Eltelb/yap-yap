@@ -86,7 +86,7 @@ export async function runDesktopAssistantAgent(
   driver: AgentDriver,
   hooks: AgentHooks,
   signal: AbortSignal,
-  /** The task came from a click that was refused as risky, so nothing is pressed without a card. */
+  /** The task came from a click that was refused as risky or could not be checked, so nothing is pressed without a card. */
   askBeforePressing = false,
 ): Promise<AgentResult> {
   const history: AgentStep[] = [];

@@ -130,8 +130,61 @@ it('tells a risky control apart from one that is not there', async () => {
   expect(await click.check('55', 'Send', () => true, signal)).toBe('risky');
   probe.mockResolvedValue(`${stamp}\nDelete account\nMail`);
   expect(await click.check('55', 'Account', () => true, signal)).toBe('risky');
-  probe.mockResolvedValue('');
+  probe.mockResolvedValue('none');
   expect(await click.check('55', 'Nope', () => true, signal)).toBeUndefined();
   probe.mockResolvedValue(found);
   expect(await click.check('55', 'Reload', () => true, signal)).toMatchObject({ name: expect.any(String) });
 });
+
+it('says when it could not tell, which is not the same as not there', async () => {
+  const probe = vi.fn();
+  let foreground = '55';
+  const click = createDesktopAssistantControlClick({ foreground: () => foreground, probe });
+  const asked = async () => [await click.check('55', 'Continue', () => true, signal), await click.inspect('55', 'Continue', () => true, signal)];
+  probe.mockRejectedValue(new Error('exit code 1'));
+  expect(await asked()).toEqual(['unknown', undefined]);
+  probe.mockRejectedValue(Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM', stdout: 'none' }));
+  expect(await asked()).toEqual(['unknown', undefined]);
+  for (const output of ['', 'garbage', 'none\nmore', `${stamp}\n\nShop`, 'x'.repeat(2_000), '1,2,3,4|1|invoke\nContinue\nShop']) {
+    probe.mockResolvedValue(output);
+    expect(await asked(), output.slice(0, 30)).toEqual(['unknown', undefined]);
+  }
+  probe.mockImplementation(async () => { foreground = '77'; return 'none'; });
+  expect(await click.check('55', 'Continue', () => true, signal)).toBe('unknown');
+});
+
+// The real search of the script over a pretend window, so no window on this PC is read.
+const search = desktopAssistantClickScript.slice(desktopAssistantClickScript.indexOf('$target = $env:YAPYAP_CLICK_LABEL'), desktopAssistantClickScript.indexOf('$hit = $found[0]'));
+const pretendWindow = (items: string, front = 5) => String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+class YapYapDesk { static [IntPtr] Front() { return [IntPtr]::new(${front}) } }
+class Item { $Current; [int[]] GetRuntimeId() { return @(1, 2) } [bool] TryGetCurrentPattern($pattern, [ref]$out) { return $true } }
+class Root { [object[]]$Items; [object[]] FindAll($scope, $match) { if ($null -eq $this.Items) { throw 'gone' }; return $this.Items } }
+function New-Item2([string]$kind, [bool]$hidden = $false) {
+  $item = [Item]::new()
+  $item.Current = @{ IsOffscreen = $hidden; IsPassword = $false; IsEnabled = $true; Name = 'Continue'; BoundingRectangle = [Windows.Rect]::new(10, 10, 80, 30); ControlType = @{ ProgrammaticName = "ControlType.$kind" } }
+  $item
+}
+$auto = [Windows.Automation.AutomationElement]
+$hwnd = [IntPtr]::new(5)
+$root = [Root]::new()
+$root.Items = ${items}
+$kinds = @('Button')
+$env:YAPYAP_CLICK_LABEL = 'Continue'
+${search}
+'one'
+`;
+it.skipIf(process.platform !== 'win32').each([
+  ['nothing with that name', '@()', 5, 'none'],
+  ['one button', '@(New-Item2 Button)', 5, 'one'],
+  ['two buttons', '@((New-Item2 Button), (New-Item2 Button))', 5, ''],
+  ['something with that name that it does not click', '@(New-Item2 Pane)', 5, ''],
+  ['a hidden button', '@(New-Item2 Button $true)', 5, ''],
+  ['too many to look through', '@(1..33 | ForEach-Object { New-Item2 Button })', 5, ''],
+  ['another window in front at the end', '@()', 6, ''],
+])('the script says “none” only when it looked to the end and nothing has that name: %s', async (_name, items, front, said) => {
+  const encoded = Buffer.from(pretendWindow(items, front), 'utf16le').toString('base64');
+  const { stdout } = await promisify(execFile)(desktopAssistantPowerShell()!, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true });
+  expect(stdout.trim()).toBe(said);
+}, 20_000);

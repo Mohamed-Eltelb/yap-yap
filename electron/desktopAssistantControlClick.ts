@@ -39,10 +39,12 @@ $kinds = @('Button', 'Hyperlink', 'CheckBox', 'RadioButton', 'TabItem', 'MenuIte
 $target = $env:YAPYAP_CLICK_LABEL
 $shorter = $target -replace ' (button|link|checkbox|toggle|switch|tab)$', ''
 $found = @()
+$named = 0
 foreach ($name in (@($target, $shorter) | Select-Object -Unique)) {
   $match = [Windows.Automation.PropertyCondition]::new($auto::NameProperty, $name, [Windows.Automation.PropertyConditionFlags]::IgnoreCase)
   $items = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $match)
   if ($items.Count -gt 32) { exit 0 }
+  $named += $items.Count
   $found = @(
     foreach ($item in $items) {
       $state = $item.Current
@@ -63,7 +65,10 @@ foreach ($name in (@($target, $shorter) | Select-Object -Unique)) {
   if ($found.Count -gt 1) { exit 0 }
   if ($found.Count -eq 1) { break }
 }
-if ($found.Count -ne 1 -or [YapYapDesk]::Front() -ne $hwnd) { exit 0 }
+if ([YapYapDesk]::Front() -ne $hwnd) { exit 0 }
+# Said only after looking to the end. No output means it could not tell, also when what has that name can't be clicked here.
+if ($named -eq 0) { 'none'; exit 0 }
+if ($found.Count -ne 1) { exit 0 }
 $hit = $found[0]
 if ($env:YAPYAP_CLICK_PHASE -eq 'inspect') {
   $hit.Stamp
@@ -122,19 +127,23 @@ const tidy = (text: string, max: number) => {
   return clean.length > max ? clean.slice(0, max - 1).trimEnd() + '…' : clean;
 };
 
-function parseTarget(hwnd: string, label: string, output: string): ClickTarget | 'risky' | undefined {
-  if (output.length > 1_200) return undefined;
+/** Undefined only when nothing in the window has that name. 'unknown' when the check could not tell. */
+type Checked = ClickTarget | 'risky' | 'unknown' | undefined;
+
+function parseTarget(hwnd: string, label: string, output: string): Checked {
+  if (output === 'none') return undefined;
+  if (output.length > 1_200) return 'unknown';
   const [stamp = '', rawName = '', rawWindow = ''] = output.split(/\r?\n/);
   const match = targetStamp.exec(stamp.trim());
-  if (!match) return undefined;
+  if (!match) return 'unknown';
   const [left, top, right, bottom] = match.slice(1, 5).map(Number);
   if (![left, top, right, bottom].every(value => Number.isSafeInteger(value) && Math.abs(value) < 100_000)
-    || right - left < 6 || bottom - top < 6 || right - left > 640 || bottom - top > 320) return undefined;
+    || right - left < 6 || bottom - top < 6 || right - left > 640 || bottom - top > 320) return 'unknown';
   const name = tidy(rawName, 60);
   // The label matched by name, but re-check what the control actually calls itself.
   // "OK" in a "Delete this file?" dialog is still a delete, so the window title counts too.
   const window = tidy(rawWindow, 80);
-  if (!name) return undefined;
+  if (!name) return 'unknown';
   if (isRiskyDesktopAssistantControl(name) || isRiskyDesktopAssistantControl(window)) return 'risky';
   return Object.freeze({ hwnd, label, stamp: stamp.trim(), left, top, right, bottom, name, window });
 }
@@ -143,30 +152,30 @@ export function createDesktopAssistantControlClick(deps: Deps = { foreground: fo
   const prepared = new WeakSet<ClickTarget>();
   const stillActive = (hwnd: string, current: () => boolean, signal: AbortSignal) =>
     !signal.aborted && current() && deps.foreground() === hwnd;
-  /** Like `inspect`, but says when a control is refused as risky, which is not the same as not being there. */
-  async function check(hwnd: string, label: string, current: () => boolean, signal: AbortSignal): Promise<ClickTarget | 'risky' | undefined> {
+  /** Like `inspect`, but tells a risky control, and a check that could not tell, apart from one that is not there. */
+  async function check(hwnd: string, label: string, current: () => boolean, signal: AbortSignal): Promise<Checked> {
     const clean = desktopAssistantHighlightLabel(label);
-    if (!clean || !windowId.test(hwnd) || !stillActive(hwnd, current, signal)) return undefined;
+    if (!clean || !windowId.test(hwnd) || !stillActive(hwnd, current, signal)) return 'unknown';
     if (isRiskyDesktopAssistantControl(clean)) return 'risky';
     try {
       const target = parseTarget(hwnd, clean, await deps.probe(hwnd, clean, 'inspect', signal));
-      if (!target || !stillActive(hwnd, current, signal)) return undefined;
-      if (target !== 'risky') prepared.add(target);
+      if (!stillActive(hwnd, current, signal)) return 'unknown';
+      if (typeof target === 'object') prepared.add(target);
       return target;
-    } catch { return undefined; }
+    } catch { return 'unknown'; }
   }
   return {
     check,
     async inspect(hwnd: string, label: string, current: () => boolean, signal: AbortSignal) {
       const target = await check(hwnd, label, current, signal);
-      return target === 'risky' ? undefined : target;
+      return typeof target === 'object' ? target : undefined;
     },
     /** One approval, one activation: a target can only be used once. */
     async activate(target: ClickTarget, current: () => boolean, signal: AbortSignal) {
       if (!prepared.delete(target) || !stillActive(target.hwnd, current, signal)) return false;
       try {
         const again = parseTarget(target.hwnd, target.label, await deps.probe(target.hwnd, target.label, 'inspect', signal));
-        if (!again || again === 'risky' || again.stamp !== target.stamp || !stillActive(target.hwnd, current, signal)) return false;
+        if (typeof again !== 'object' || again.stamp !== target.stamp || !stillActive(target.hwnd, current, signal)) return false;
         const done = await deps.probe(target.hwnd, target.label, 'invoke', signal, target.stamp);
         return done === 'clicked' || done === 'invoked';
       } catch { return false; }

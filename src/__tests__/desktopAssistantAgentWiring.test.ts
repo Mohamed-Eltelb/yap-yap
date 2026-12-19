@@ -8,7 +8,7 @@ import type { AssistantOwnerEvent, AssistantPanelState } from '../../electron/de
 
 type Ipc = (event: unknown, ...args: unknown[]) => unknown;
 const mocks = vi.hoisted(() => ({ calls: new Map<string, Ipc>(), events: new Map<string, Ipc>(),
-  probe: vi.fn(), page: { title: 'Test', buttons: [] as string[] }, prepareOpen: vi.fn(), eligibleLabels: vi.fn(), launched: [] as string[] }));
+  probe: vi.fn(), front: '999', page: { title: 'Test', buttons: [] as string[] }, prepareOpen: vi.fn(), eligibleLabels: vi.fn(), launched: [] as string[] }));
 const area = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
 class TestWindow extends EventEmitter {
@@ -50,7 +50,7 @@ vi.mock('electron', () => ({
   },
   powerMonitor: { on: vi.fn() }, globalShortcut: {}, shell: {}, clipboard: {}, desktopCapturer: {}, nativeImage: {},
 }));
-vi.mock('../../electron/win32', () => ({ foregroundWindow: () => '999', cursorPosition: () => ({ x: 0, y: 0 }), releaseMouseButton: vi.fn(), windowFrame: vi.fn() }));
+vi.mock('../../electron/win32', () => ({ foregroundWindow: () => mocks.front, cursorPosition: () => ({ x: 0, y: 0 }), releaseMouseButton: vi.fn(), windowFrame: vi.fn() }));
 // The real check of a control, over a window that only exists here.
 vi.mock('../../electron/desktopAssistantControlClick', async original => {
   const real = await original<typeof import('../../electron/desktopAssistantControlClick')>();
@@ -132,8 +132,9 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     mocks.events.clear();
     windows.length = 0;
     const installed = ['Discord', 'Notepad', 'Command and Conquer'];
+    mocks.front = '999';
     Object.assign(mocks.page, { title: 'Test', buttons: ['Next', 'Find and replace', 'Save and close'] });
-    mocks.probe.mockReset().mockImplementation(async (_hwnd: string, label: string) => (mocks.page.buttons.includes(label) ? `150,145,210,170|1,2|invoke\n${label}\n${mocks.page.title}` : ''));
+    mocks.probe.mockReset().mockImplementation(async (_hwnd: string, label: string) => (mocks.page.buttons.includes(label) ? `150,145,210,170|1,2|invoke\n${label}\n${mocks.page.title}` : 'none'));
     mocks.launched.length = 0;
     mocks.eligibleLabels.mockReset().mockResolvedValue({ labels: installed, complete: true });
     mocks.prepareOpen.mockReset().mockImplementation(async (name: string) => {
@@ -323,6 +324,55 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     await vi.advanceTimersByTimeAsync(2_000);
     expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
     expect(t.driver.act).not.toHaveBeenCalled();
+  });
+
+  // An ordinary title, so only what the check could not tell asks for the card.
+  it.each<[string, () => Promise<string>, boolean]>([
+    ['failed', async () => { throw new Error('exit code 1'); }, true],
+    ['timed out', async () => { throw Object.assign(new Error('timed out'), { killed: true }); }, true],
+    ['made no sense', async () => 'garbage', true],
+    ['found two, so said nothing', async () => '', true],
+    ['found nothing', async () => 'none', false],
+  ])('when the check of a click %s, the task asks before every press: %#', async (_name, probe, asks) => {
+    mocks.probe.mockImplementation(probe);
+    for (const step of [{ action: 'click', element: 'e1' }, { action: 'keys', combo: 'enter' }]) {
+      const { t, id } = await spoken('on', 'click Continue');
+      expect(t.of('ask')).toHaveLength(1);
+      t.driver.observe.mockResolvedValue(continueOn('Shop - Chrome'));
+      t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO });
+      await flush();
+      await t.decide(step);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(t.driver.act).toHaveBeenCalledTimes(asks ? 0 : 1);
+      if (asks) expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
+      t.controller.close();
+      windows.length = 0;
+    }
+    const { t } = await spoken('unknown', 'click Continue');
+    expect(t.of('ask')).toEqual([]);
+    expect(t.state()).toMatchObject({ message: 'I couldn’t find one visible button or link with that name. Try the label shown on screen.' });
+  });
+
+  it('asks before every press too when there was no window to check', async () => {
+    mocks.front = '0';
+    const { t, id } = await spoken('on', 'click Search and scroll down');
+    mocks.front = '999';
+    t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO });
+    await flush();
+    await t.decide({ action: 'click', element: 'e1' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
+    expect(t.driver.act).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when the turn is over before the check fails', async () => {
+    let fail!: () => void;
+    mocks.probe.mockImplementation(() => new Promise((_resolve, reject) => { fail = () => reject(new Error('late')); }));
+    const { t } = await spoken('on', 'click Continue');
+    t.controller.close();
+    fail();
+    await flush();
+    expect(t.of('ask')).toEqual([]);
   });
 
   it('needs a card for “click Search and click Continue” on a checkout page', async () => {

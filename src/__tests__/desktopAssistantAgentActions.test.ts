@@ -705,6 +705,13 @@ describe('a window about paying', () => {
     expect(describeAgentAction(press[0], on('Checkout - Shop'), 'approval')).toBe('Click Continue in Checkout - Shop (Chrome)');
   });
 
+  it('counts a link like a button, there and only there', () => {
+    for (const action of press) {
+      expect(risk(action, on('Checkout - Shop - Chrome', 'Hyperlink'))).toBe('risky');
+      expect(risk(action, on('Shop - Chrome', 'Hyperlink'))).toBe('safe');
+    }
+  });
+
   it('judges what is only chosen by its own name', () => {
     for (const kind of ['ListItem', 'TabItem']) {
       expect(risk(press[0], on('Checkout - Shop', kind, 'Delivery')), kind).toBe('safe');
