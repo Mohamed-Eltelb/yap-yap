@@ -1,0 +1,547 @@
+# explorer, folder open | explorer | window | yapyap-check - File Explorer
+ListItem "yapyap-folder" id=0 FOCUS ownUi ctx=-
+RadioButton "Details" id=ViewMode_Details ownUi ctx=-
+RadioButton "Large Icons" id=ViewMode_LargeIcons ownUi ctx=-
+Pane "Control Host" id=ProperTreeHost ownUi ctx=-
+Tree "Namespace Tree Control" id=100 ownUi ctx=-
+Pane "Shell Folder View" id=listview ownUi ctx=-
+SplitButton "Name" id=System.ItemNameDisplay ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Date modified" id=System.DateModified ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Type" id=System.ItemTypeText ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Size" id=System.Size ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-folder" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="File folder" ctx=-
+Edit "Size" id=System.Size ownUi value="" ctx=-
+ListItem "yapyap-app.exe" id=1 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-app.exe" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Application" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-installer.msi" id=2 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-installer.msi" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows Installer Package" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-note.txt" id=3 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-note.txt" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Text Document" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-power.ps1" id=4 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-power.ps1" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows PowerShell Script" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-script.cmd" id=5 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-script.cmd" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows Command Script" ctx=-
+Edit "Size" id=System.Size ownUi value=(8 chars) ctx=-
+TabItem "yapyap-check" id= ownUi ctx=-
+Button "Close Tab" id=CloseButton ownUi ctx=-
+Button "Add New Tab" id=AddButton ownUi ctx=-
+Button "Back" id=backButton ownUi ctx=-
+Button "Forward" id=forwardButton ownUi ctx=-
+Button "Up to \"scratchpad\" (Alt + Up Arrow)" id=upButton ownUi ctx=-
+Button "Refresh \"yapyap-check\" (F5)" id=refreshButton ownUi ctx=-
+Edit "Address Bar" id=TextBox editable ownUi value="" ctx=-
+SplitButton "This PC" id=FirstCrumbStackPanel ownUi ctx=-
+SplitButton "More" id= ownUi ctx=-
+SplitButton "s" id= ownUi ctx=-
+SplitButton "00" id= ownUi ctx=-
+SplitButton "scratchpad" id= ownUi ctx=-
+SplitButton "yapyap-check" id= ownUi ctx=-
+Edit " Search yapyap-check" id=TextBox editable ownUi value="" ctx=-
+Button "New" id= ownUi ctx=-
+Button "Cut" id= ownUi ctx=-
+Button "Copy" id= ownUi ctx=-
+Button "Paste" id= ownUi ctx=-
+Button "Rename" id= ownUi ctx=-
+Button "Share" id= ownUi ctx=-
+Button "Delete" id= ownUi ctx=-
+Button "Sort" id=SortAndGroupButton ownUi ctx=-
+Button "View" id= ownUi ctx=-
+Button "More options" id=MoreButton ownUi ctx=-
+Button "Details" id=DetailsPaneToggleButton ownUi ctx=-
+MenuBar "System Menu Bar" id=SystemMenuBar ownUi ctx=-
+MenuItem "System" id=Item 1 ownUi ctx=-
+Button "Minimize" id=Minimize ownUi ctx=-
+Button "Maximize" id=Maximize ownUi ctx=-
+Button "Close" id=Close ownUi ctx=-
+TreeItem (hidden 4) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 9) id= ownUi ctx=-
+TreeItem (hidden 9) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 6) id= ownUi ctx=-
+TreeItem (hidden 3) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 17) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+Text (hidden 7) id=PropertyValue ownUi ctx=-
+Text "yapyap-check" id= ownUi ctx=-
+Text (hidden 1) id= ownUi ctx=-
+Text (hidden 12) id= ownUi ctx=-
+Text (hidden 10) id= ownUi ctx=-
+Text "yapyap-check" id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+SplitButton "claude" id= ownUi ctx=-
+SplitButton "Temp" id= ownUi ctx=-
+SplitButton "Local" id= ownUi ctx=-
+SplitButton "AppData" id= ownUi ctx=-
+SplitButton "Ana" id= ownUi ctx=-
+SplitButton "Users" id= ownUi ctx=-
+SplitButton "Local Disk (C:)" id= ownUi ctx=-
+SplitButton "This PC" id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 10) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 2) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 4) id= ownUi ctx=-
+Text (hidden 6) id= ownUi ctx=-
+Text (hidden 4) id= ownUi ctx=-
+Text (hidden 5) id= ownUi ctx=-
+Text (hidden 7) id= ownUi ctx=-
+Text (hidden 5) id= ownUi ctx=-
+Text (hidden 5) id= ownUi ctx=-
+Text (hidden 15) id= ownUi ctx=-
+Text (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 15) id= ownUi ctx=-
+# explorer, address bar focused | explorer | window | yapyap-check - File Explorer
+Edit "Address Bar" id=TextBox editable FOCUS ownUi value="C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check" ctx=-
+ListItem (hidden 14) id= ownUi ctx="Popup"
+ListItem (hidden 9) id= ownUi ctx="Popup"
+ListItem (hidden 28) id= ownUi ctx="Popup"
+ListItem (hidden 41) id= ownUi ctx="Popup"
+ListItem (hidden 16) id= ownUi ctx="Popup"
+ListItem (hidden 16) id= ownUi ctx="Popup"
+ListItem (hidden 52) id= ownUi ctx="Popup"
+ListItem (hidden 11) id= ownUi ctx="Popup"
+ListItem (hidden 8) id= ownUi ctx="Popup"
+ListItem (hidden 11) id= ownUi ctx="Popup"
+RadioButton "Details" id=ViewMode_Details ownUi ctx=-
+RadioButton "Large Icons" id=ViewMode_LargeIcons ownUi ctx=-
+Pane "Control Host" id=ProperTreeHost ownUi ctx=-
+Tree "Namespace Tree Control" id=100 ownUi ctx=-
+Pane "Shell Folder View" id=listview ownUi ctx=-
+SplitButton "Name" id=System.ItemNameDisplay ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Date modified" id=System.DateModified ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Type" id=System.ItemTypeText ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Size" id=System.Size ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+ListItem "yapyap-folder" id=0 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-folder" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="File folder" ctx=-
+Edit "Size" id=System.Size ownUi value="" ctx=-
+ListItem "yapyap-app.exe" id=1 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-app.exe" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Application" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-installer.msi" id=2 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-installer.msi" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows Installer Package" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-note.txt" id=3 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-note.txt" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Text Document" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-power.ps1" id=4 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-power.ps1" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows PowerShell Script" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-script.cmd" id=5 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-script.cmd" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows Command Script" ctx=-
+Edit "Size" id=System.Size ownUi value=(8 chars) ctx=-
+TabItem "yapyap-check" id= ownUi ctx=-
+Button "Close Tab" id=CloseButton ownUi ctx=-
+Button "Add New Tab" id=AddButton ownUi ctx=-
+Button "Back" id=backButton ownUi ctx=-
+Button "Forward" id=forwardButton ownUi ctx=-
+Button "Up to \"scratchpad\" (Alt + Up Arrow)" id=upButton ownUi ctx=-
+Button "Refresh \"yapyap-check\" (F5)" id=refreshButton ownUi ctx=-
+Edit " Search yapyap-check" id=TextBox editable ownUi value="" ctx=-
+Button "New" id= ownUi ctx=-
+Button "Cut" id= ownUi ctx=-
+Button "Copy" id= ownUi ctx=-
+Button "Paste" id= ownUi ctx=-
+Button "Rename" id= ownUi ctx=-
+Button "Share" id= ownUi ctx=-
+Button "Delete" id= ownUi ctx=-
+Button "Sort" id=SortAndGroupButton ownUi ctx=-
+Button "View" id= ownUi ctx=-
+Button "More options" id=MoreButton ownUi ctx=-
+Button "Details" id=DetailsPaneToggleButton ownUi ctx=-
+MenuBar "System Menu Bar" id=SystemMenuBar ownUi ctx=-
+MenuItem "System" id=Item 1 ownUi ctx=-
+Button "Minimize" id=Minimize ownUi ctx=-
+Button "Maximize" id=Maximize ownUi ctx=-
+Button "Close" id=Close ownUi ctx=-
+TreeItem (hidden 4) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 9) id= ownUi ctx=-
+TreeItem (hidden 9) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 6) id= ownUi ctx=-
+TreeItem (hidden 3) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 17) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+Text (hidden 14) id= ownUi ctx="Popup"
+Text (hidden 9) id= ownUi ctx="Popup"
+Text (hidden 28) id= ownUi ctx="Popup"
+Text (hidden 41) id= ownUi ctx="Popup"
+Text (hidden 16) id= ownUi ctx="Popup"
+Text (hidden 16) id= ownUi ctx="Popup"
+Text (hidden 52) id= ownUi ctx="Popup"
+Text (hidden 11) id= ownUi ctx="Popup"
+Text (hidden 8) id= ownUi ctx="Popup"
+Text (hidden 11) id= ownUi ctx="Popup"
+Text (hidden 7) id=PropertyValue ownUi ctx=-
+Text "yapyap-check" id= ownUi ctx=-
+ListItem (hidden 19) id= ownUi ctx="Popup"
+ListItem (hidden 130) id= ownUi ctx="Popup"
+ListItem (hidden 4) id= ownUi ctx="Popup"
+ListItem (hidden 14) id= ownUi ctx="Popup"
+ListItem (hidden 22) id= ownUi ctx="Popup"
+ListItem (hidden 55) id= ownUi ctx="Popup"
+ListItem (hidden 25) id= ownUi ctx="Popup"
+ListItem (hidden 55) id= ownUi ctx="Popup"
+ListItem (hidden 8) id= ownUi ctx="Popup"
+ListItem (hidden 31) id= ownUi ctx="Popup"
+ListItem (hidden 15) id= ownUi ctx="Popup"
+ListItem (hidden 30) id= ownUi ctx="Popup"
+ListItem (hidden 84) id= ownUi ctx="Popup"
+ListItem (hidden 16) id= ownUi ctx="Popup"
+ListItem (hidden 18) id= ownUi ctx="Popup"
+TreeItem (hidden 7) id= ownUi ctx=-
+Text (hidden 19) id= ownUi ctx="Popup"
+Text (hidden 130) id= ownUi ctx="Popup"
+Text (hidden 4) id= ownUi ctx="Popup"
+Text (hidden 14) id= ownUi ctx="Popup"
+Text (hidden 22) id= ownUi ctx="Popup"
+Text (hidden 55) id= ownUi ctx="Popup"
+Text (hidden 25) id= ownUi ctx="Popup"
+Text (hidden 55) id= ownUi ctx="Popup"
+Text (hidden 8) id= ownUi ctx="Popup"
+Text (hidden 31) id= ownUi ctx="Popup"
+Text (hidden 15) id= ownUi ctx="Popup"
+Text (hidden 30) id= ownUi ctx="Popup"
+Text (hidden 84) id= ownUi ctx="Popup"
+Text (hidden 16) id= ownUi ctx="Popup"
+Text (hidden 18) id= ownUi ctx="Popup"
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 10) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 2) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 4) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 15) id= ownUi ctx=-
+# path typed | explorer | window | yapyap-check - File Explorer
+Edit "Address Bar" id=TextBox editable FOCUS ownUi value="C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\" ctx=-
+ListItem "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-app.exe" id= ownUi ctx="Popup"
+ListItem "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-folder" id= ownUi ctx="Popup"
+ListItem "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-installer.msi" id= ownUi ctx="Popup"
+ListItem "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-link.lnk" id= ownUi ctx="Popup"
+ListItem "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-note.txt" id= ownUi ctx="Popup"
+ListItem "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-power.ps1" id= ownUi ctx="Popup"
+ListItem "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-script.cmd" id= ownUi ctx="Popup"
+ListItem "yapyap-folder" id=0 ownUi ctx=-
+ListItem "yapyap-app.exe" id=1 ownUi ctx=-
+ListItem "yapyap-installer.msi" id=2 ownUi ctx=-
+ListItem "yapyap-link" id=3 ownUi ctx=-
+ListItem "yapyap-note.txt" id=4 ownUi ctx=-
+ListItem "yapyap-power.ps1" id=5 ownUi ctx=-
+ListItem "yapyap-script.cmd" id=6 ownUi ctx=-
+TabItem "yapyap-check" id= ownUi ctx=-
+Button "Refresh \"yapyap-check\" (F5)" id=refreshButton ownUi ctx=-
+Edit " Search yapyap-check" id=TextBox editable ownUi value="" ctx=-
+Text "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-app.exe" id= ownUi ctx="Popup"
+Text "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-folder" id= ownUi ctx="Popup"
+Text "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-installer.msi" id= ownUi ctx="Popup"
+Text "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-link.lnk" id= ownUi ctx="Popup"
+Text "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-note.txt" id= ownUi ctx="Popup"
+Text "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-power.ps1" id= ownUi ctx="Popup"
+Text "C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check\\yapyap-script.cmd" id= ownUi ctx="Popup"
+Text "yapyap-check" id= ownUi ctx=-
+# text typed, then a file selected with one click | explorer | window | yapyap-check - File Explorer
+ListItem "yapyap-note.txt" id=4 FOCUS ownUi ctx=-
+ListItem "yapyap-folder" id=0 ownUi ctx=-
+ListItem "yapyap-app.exe" id=1 ownUi ctx=-
+ListItem "yapyap-installer.msi" id=2 ownUi ctx=-
+ListItem "yapyap-link" id=3 ownUi ctx=-
+ListItem "yapyap-power.ps1" id=5 ownUi ctx=-
+ListItem "yapyap-script.cmd" id=6 ownUi ctx=-
+TabItem "yapyap-check" id= ownUi ctx=-
+Button "Refresh \"yapyap-check\" (F5)" id=refreshButton ownUi ctx=-
+Edit "Address Bar" id=TextBox editable ownUi value="yapyap-check-nothing" ctx=-
+SplitButton "yapyap-check" id= ownUi ctx=-
+Edit " Search yapyap-check" id=TextBox editable ownUi value="" ctx=-
+Text "yapyap-check" id= ownUi ctx=-
+Text "yapyap-check" id= ownUi ctx=-
+# file dialog | notepad | dialog | Open
+Edit "File name:" id=1148 editable FOCUS ownUi value="" ctx=-
+Button "&Help" id=HelpButton ownUi ctx=-
+CheckBox "Preview pane" id=PreviewButton ownUi ctx=-
+SplitButton "Details" id=ViewControl ownUi ctx=-
+Button "View Slider" id=SplitMenuButton ownUi ctx=-
+Button "Organize" id={7DDC1264-7E4D-4F74-BBC0-D191987C8D0F} ownUi ctx=-
+Button "New folder" id={E44616AD-6DF1-4B94-85A4-E465AE8A19DB} ownUi ctx=-
+Pane "Control Host" id=ProperTreeHost ownUi ctx=-
+Tree "Namespace Tree Control" id=100 ownUi ctx=-
+Pane "Shell Folder View" id=listview ownUi ctx=-
+SplitButton "Name" id=System.ItemNameDisplay ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Date modified" id=System.DateModified ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Type" id=System.ItemTypeText ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Size" id=System.Size ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+ListItem "yapyap-folder" id=0 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-folder" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="File folder" ctx=-
+Edit "Size" id=System.Size ownUi value="" ctx=-
+ListItem "yapyap-app.exe" id=1 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-app.exe" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Application" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-installer.msi" id=2 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-installer.msi" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows Installer Package" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-note.txt" id=3 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-note.txt" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Text Document" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-power.ps1" id=4 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-power.ps1" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows PowerShell Script" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-script.cmd" id=5 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-script.cmd" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows Command Script" ctx=-
+Edit "Size" id=System.Size ownUi value=(8 chars) ctx=-
+ComboBox "File name:" id=1148 ownUi value="" ctx=-
+Button "Drop Down Button" id=DropDown ownUi ctx=-
+Pane "File name:" id=1 ownUi ctx=-
+Button "Cancel" id=2 ownUi ctx=-
+ToolBar "Navigation buttons" id= ownUi ctx=-
+Button "Back (Alt + Left Arrow)" id=Item 256 ownUi ctx=-
+Button "Forward (Alt + Right Arrow)" id=Item 257 ownUi ctx=-
+Button "Recent locations" id=Item 258 ownUi ctx=-
+ToolBar "Up band" id= ownUi ctx=-
+Button "Up to \"scratchpad\" (Alt + Up Arrow)" id=Item 256 ownUi ctx=-
+Pane "" id= editable ownUi ctx=-
+Edit "Search Box" id=SearchEditBox editable ownUi value="" ctx=-
+Button "Search" id=SearchBoxSearchButton ownUi ctx=-
+Button "Close" id=Close ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 2) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 10) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 15) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+Text (hidden 25) id=RPaneCoverSheet_NoSel ownUi ctx=-
+Text (hidden 10) id=1090 ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+MenuItem "System" id=Item 1 ownUi ctx=-
+TreeItem (hidden 4) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 17) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 3) id= ownUi ctx=-
+TreeItem (hidden 6) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 9) id= ownUi ctx=-
+TreeItem (hidden 9) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 4) id= ownUi ctx=-
+# file dialog, address focused | notepad | dialog | Open
+Edit "Address" id=41477 editable FOCUS ownUi value="C:\\Users\\Ana\\AppData\\Local\\Temp\\claude\\s\\00\\scratchpad\\yapyap-check" ctx=-
+Button "&Help" id=HelpButton ownUi ctx=-
+CheckBox "Preview pane" id=PreviewButton ownUi ctx=-
+SplitButton "Details" id=ViewControl ownUi ctx=-
+Button "View Slider" id=SplitMenuButton ownUi ctx=-
+Button "Organize" id={7DDC1264-7E4D-4F74-BBC0-D191987C8D0F} ownUi ctx=-
+Button "New folder" id={E44616AD-6DF1-4B94-85A4-E465AE8A19DB} ownUi ctx=-
+Pane "Control Host" id=ProperTreeHost ownUi ctx=-
+Tree "Namespace Tree Control" id=100 ownUi ctx=-
+Pane "Shell Folder View" id=listview ownUi ctx=-
+SplitButton "Name" id=System.ItemNameDisplay ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Date modified" id=System.DateModified ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Type" id=System.ItemTypeText ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+SplitButton "Size" id=System.Size ownUi ctx=-
+Button "Filter dropdown" id=DropDown ownUi ctx=-
+ListItem "yapyap-folder" id=0 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-folder" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="File folder" ctx=-
+Edit "Size" id=System.Size ownUi value="" ctx=-
+ListItem "yapyap-app.exe" id=1 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-app.exe" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Application" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-installer.msi" id=2 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-installer.msi" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows Installer Package" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-note.txt" id=3 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-note.txt" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Text Document" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-power.ps1" id=4 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-power.ps1" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows PowerShell Script" ctx=-
+Edit "Size" id=System.Size ownUi value=(7 chars) ctx=-
+ListItem "yapyap-script.cmd" id=5 ownUi ctx=-
+Edit "Name" id=System.ItemNameDisplay editable ownUi value="yapyap-script.cmd" ctx=-
+Edit "Date modified" id=System.DateModified ownUi value=(24 chars) ctx=-
+Edit "Type" id=System.ItemTypeText ownUi value="Windows Command Script" ctx=-
+Edit "Size" id=System.Size ownUi value=(8 chars) ctx=-
+ComboBox "File name:" id=1148 ownUi value="" ctx=-
+Edit "File name:" id=1148 editable ownUi value="" ctx=-
+Button "Drop Down Button" id=DropDown ownUi ctx=-
+Pane "File name:" id=1 ownUi ctx=-
+Button "Cancel" id=2 ownUi ctx=-
+ToolBar "Navigation buttons" id= ownUi ctx=-
+Button "Back (Alt + Left Arrow)" id=Item 256 ownUi ctx=-
+Button "Forward (Alt + Right Arrow)" id=Item 257 ownUi ctx=-
+Button "Recent locations" id=Item 258 ownUi ctx=-
+ToolBar "Up band" id= ownUi ctx=-
+Button "Up to \"scratchpad\" (Alt + Up Arrow)" id=Item 256 ownUi ctx=-
+Pane "" id= editable ownUi ctx=-
+Edit "Search Box" id=SearchEditBox editable ownUi value="" ctx=-
+Button "Search" id=SearchBoxSearchButton ownUi ctx=-
+Button "Close" id=Close ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 2) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 10) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 15) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+Text (hidden 25) id=RPaneCoverSheet_NoSel ownUi ctx=-
+Text (hidden 10) id=1090 ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+MenuItem "System" id=Item 1 ownUi ctx=-
+TreeItem (hidden 4) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 12) id= ownUi ctx=-
+TreeItem (hidden 17) id= ownUi ctx=-
+TreeItem (hidden 11) id= ownUi ctx=-
+TreeItem (hidden 3) id= ownUi ctx=-
+TreeItem (hidden 6) id= ownUi ctx=-
+TreeItem (hidden 5) id= ownUi ctx=-
+TreeItem (hidden 8) id= ownUi ctx=-
+TreeItem (hidden 9) id= ownUi ctx=-
+TreeItem (hidden 9) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 7) id= ownUi ctx=-
+TreeItem (hidden 4) id= ownUi ctx=-
+# run box | explorer | dialog | Run
+Edit "Open:" id=1001 editable FOCUS ownUi value=(13 chars) ctx=-
+ComboBox "Open:" id=12298 ownUi value=(13 chars) ctx=-
+Button "Drop Down Button" id=DropDown ownUi ctx=-
+Button "OK" id=1 ownUi ctx=-
+Button "Cancel" id=2 ownUi ctx=-
+Button "Browse..." id=12288 ownUi ctx=-
+MenuItem "System" id=Item 1 ownUi ctx=-
+Button "Close" id=Close ownUi ctx=-
+Text (hidden 101) id=12289 ownUi ctx=-
+Text (hidden 5) id=12305 ownUi ctx=-
+ListItem (hidden 3) id= ownUi ctx=-
+ListItem (hidden 4) id= ownUi ctx=-
+ListItem (hidden 6) id= ownUi ctx=-
+ListItem (hidden 25) id= ownUi ctx=-
+ListItem (hidden 16) id= ownUi ctx=-
+ListItem (hidden 6) id= ownUi ctx=-
+ListItem (hidden 14) id= ownUi ctx=-
+ListItem (hidden 13) id= ownUi ctx=-
+ListItem (hidden 18) id= ownUi ctx=-
+ListItem (hidden 20) id= ownUi ctx=-
+ListItem (hidden 15) id= ownUi ctx=-
+ListItem (hidden 28) id= ownUi ctx=-
+ListItem (hidden 43) id= ownUi ctx=-
+ListItem (hidden 17) id= ownUi ctx=-
+ListItem (hidden 27) id= ownUi ctx=-
+ListItem (hidden 55) id= ownUi ctx=-
+ListItem (hidden 55) id= ownUi ctx=-
+ListItem (hidden 13) id= ownUi ctx=-
+ListItem (hidden 19) id= ownUi ctx=-
+ListItem (hidden 55) id= ownUi ctx=-
+ListItem (hidden 40) id= ownUi ctx=-
+ListItem (hidden 45) id= ownUi ctx=-
+ListItem (hidden 117) id= ownUi ctx=-
+ListItem (hidden 23) id= ownUi ctx=-
+ListItem (hidden 8) id= ownUi ctx=-
+ListItem (hidden 13) id= ownUi ctx=-
+# start, searched for notepad | SearchHost | window | Search
+Edit "Search box" id=SearchTextBox editable FOCUS ownUi value=(7 chars) ctx=-
+Pane "\"Search\"" id= ownUi ctx=-

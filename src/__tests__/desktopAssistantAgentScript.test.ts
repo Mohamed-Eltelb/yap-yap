@@ -172,7 +172,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'FOLDER') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -298,11 +298,6 @@ const cases: Case[] = [
   { name: 'Enter in a document', ...ENTER, before: "$search.Kind = 'Document'; $search.Text = 'hello'", then: "$search.Text = 'hullo'", said: 'CHANGED', sent: [] },
   { name: 'Enter in a message box that only offers its text as text', ...ENTER, before: "$search.HasValue = $false; $search.HasText = $true; $search.Text = 'hello'", then: "$search.Text = 'hullo'", said: 'CHANGED', sent: [] },
   { name: 'Enter in a password field never reads it', mode: 'keys', env: { KEYS: '13', VALUE: 'none' }, before: "[World]::Focus = New-Fake 'secret' @{ IsPassword = $true; HasValue = $true; Text = 'hunter2' }", said: 'SECRET', sent: [] },
-  { name: 'Enter on the path of a folder that exists', mode: 'keys', env: { KEYS: '13', VALUE: 'now', FOLDER: b64('C:\\Windows\\System32') }, before: "$search.Text = 'C:\\Windows\\System32'", said: ['PRESSED', 'OK'], sent: ['combo:13'], tail: ['value:search', 'focused', 'cursor', 'held', 'front'] },
-  { name: 'a click beside the path of a folder that exists', ...click, env: { FOLDER: b64('C:\\Windows\\System32') }, said: clicked, sent: CLICK, tail: ['read:next', 'point', 'held', 'front', 'cursor'] },
-  { name: 'a click beside a path that is no folder', ...click, env: { FOLDER: b64('C:\\Windows\\System32\\cmd') }, said: 'COMMAND', sent: [] },
-  { name: 'a click on a point beside a path that is no folder', mode: 'click_at', env: { POINT: '150,320', FOLDER: b64('C:\\Windows\\System32\\cmd') }, said: 'COMMAND', sent: [] },
-  { name: 'Enter on what is no folder', mode: 'keys', env: { KEYS: '13', VALUE: 'now', FOLDER: b64('C:\\Windows\\System32\\cmd') }, before: "$search.Text = 'C:\\Windows\\System32\\cmd'", said: 'COMMAND', sent: [] },
 
   // Where nobody can tell what has the focus
   { name: 'the window itself has the focus', ...keys, before: '[World]::Focus = $window', said: 'FRAME', sent: [] },
@@ -329,6 +324,13 @@ const cases: Case[] = [
       { name: `a click in ${name}`, ...click, before: all(before, '$target = $next'), said: clicked, sent: CLICK },
     ];
   }),
+
+  // A field that runs what is typed, should the rules ever let one through
+  ...([['an address bar', "$search.AutomationId = '41477'"], ['the address bar of File Explorer', "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Name = 'Address Bar'"],
+    ['the Run box', "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Parent = New-Fake '12298' @{ Kind = 'ComboBox'; Name = 'Open:' }"], ['Start', "[World]::Path = 'C:\\x\\SearchHost.exe'"]] as const)
+    .map(([name, before]): Case => ({ name: `typing into ${name}`, mode: 'type', env: type('C:\\Users'), before, said: 'COMMAND', sent: [] })),
+  { name: 'typing after the focus went on to an address bar', mode: 'type', env: type('hi'), before: "$target = $message; $search.AutomationId = '41477'", then: on('!focus:message', 1, '[World]::Focus = $search'), said: 'STALE', sent: ['focus:message'] },
+  { name: 'typing into the search box of File Explorer', mode: 'type', env: type('cats'), before: "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Name = ' Search Documents'", said: ['TYPED', 'OK'], sent: ['text:cats'], tail: ['focused', 'cursor', 'held', 'front'] },
 
   // Typing
   { name: 'types in pieces, breaks as Shift+Enter', mode: 'type', env: type('12345678901234567890ab\r\nc\td'), said: ['TYPED', 'OK'], sent: ['text:12345678901234567890', 'text:ab', 'combo:16,13', 'text:c', 'combo:9', 'text:d'], tail: ['focused', 'cursor', 'held', 'front'] },

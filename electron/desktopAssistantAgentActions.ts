@@ -433,9 +433,9 @@ const BLOCKED_PROCESSES = new Set([
 ]);
 const BROWSERS = new Set(['chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'comet', 'arc']);
 const VERIFIED_EDITORS = new Set(['notepad', 'notepad++', 'wordpad', 'winword']);
-// Search boxes that start things: Enter there launches a program or runs a command.
-const LAUNCHERS = new Set([
-  'explorer', 'searchhost', 'startmenuexperiencehost', 'searchapp', 'searchui', 'shellexperiencehost', 'flow.launcher',
+// Programs whose search box starts things: Enter there launches a program or runs a command.
+export const LAUNCHERS = new Set([
+  'searchhost', 'startmenuexperiencehost', 'searchapp', 'searchui', 'shellexperiencehost', 'flow.launcher',
   'powertoys.powerlauncher', 'powertoys.cmdpal.ui', 'raycast', 'everything', 'listary', 'keypirinha',
 ]);
 
@@ -447,6 +447,9 @@ const NAMED_KINDS = new Set([
 // Kinds whose Arabic, Chinese or other non-Latin names are judged by the same words: choosing a chat or a tab is not an act.
 const PLAIN_KINDS = new Set(['listitem', 'treeitem', 'tabitem']);
 
+/** Kinds that are part of a window with files and not one of the files. */
+const CONTROL_KINDS = new Set(['button', 'splitbutton', 'radiobutton', 'checkbox', 'menuitem', 'tabitem', 'treeitem', 'hyperlink', 'headeritem', 'edit', 'combobox', 'slider', 'spinner']);
+
 const WHOLE_AREAS = new Set(['document', 'window', 'pane', 'group']);
 /** Holds other controls, so its name does not say which of them would get a key. */
 export const isAgentWholeArea = (element: AgentElement) => WHOLE_AREAS.has(element.kind.toLowerCase());
@@ -455,119 +458,58 @@ const SAFE_COMBOS = new Set(['shift+tab', 'ctrl+a', 'ctrl+f', 'ctrl+tab', 'ctrl+
 const BROWSER_COMBOS = new Set(['ctrl+w', 'ctrl+t', 'ctrl+l', 'alt+left', 'alt+right']);
 const SECRET_FRIENDLY_COMBOS = new Set(['tab', 'shift+tab', 'esc']);
 
-// Beyond the launchers, "Run new task" in Task Manager starts what is typed.
-const RUNS_TYPED = new Set([...LAUNCHERS, 'taskmgr']);
-/** These also have a box that only searches. */
-const ALSO_SEARCHES = new Set(['explorer', 'taskmgr']);
-/** The address bar of Windows' own file dialogs, which starts programs like the one in File Explorer. It is only there while it has the focus. */
-const FILE_DIALOG_ADDRESS = '41477';
-/** The address bar of File Explorer in Windows 11; its search box has the same id. */
-const EXPLORER_ADDRESS = 'TextBox';
-/** The box in "Run" and the field inside it. */
+/** The address bar of file dialogs, Control Panel and the File Explorer of Windows 10. It is only there while it has the focus. */
+const OLD_ADDRESS = '41477';
+/** The address bar of File Explorer in Windows 11, and its search box. */
+const EXPLORER_FIELD = 'TextBox';
+/** The box in "Run", in every language. */
 const RUN_BOX = '12298';
-const RUN_FIELD = '1001';
-const RUN_BOX_OK = '1';
-/** Windows gives the Cancel button of a dialog this number in every language. */
-const DIALOG_CANCEL = '2';
 /** A cell in a list of files ("Name", "Type"), which belongs to the row of one file. */
 const FILE_CELL = /^System\./;
-export const AGENT_ENTER_REFUSED = 'A field in this window runs whatever is typed in it. Unless it holds the full path of a local folder, such as C:\\Users, I press nothing in this window but Cancel or Close. To undo what was typed, click into that field and press Esc, or type a folder there. Or do it another way.';
+/** What only a window with a list of files has: that list, its search box, its address bar and the file name of a dialog. */
+const FILE_PARTS = new Set(['listview', 'SearchEditBox', OLD_ADDRESS, '1148']);
+export const AGENT_ENTER_REFUSED = 'This runs whatever is typed in it, so I never type, paste or press Enter there. To open a folder, click it in File Explorer, for example in the list on the left. To open an app, use open_app.';
 
-/** A field where Enter runs or opens what is typed. Which apps have one is known; anything in them that is not clearly a search counts. */
+/** File Explorer, the desktop and Control Panel, and the dialogs that open or save a file. */
+const showsFiles = ({ elements, window }: AgentObservation, process: string) =>
+  window.dialog ? elements.some(({ automationId = '' }) => FILE_PARTS.has(automationId) || FILE_CELL.test(automationId)) : process === 'explorer';
+const isRunBox = ({ elements, window }: AgentObservation, process: string) =>
+  window.dialog === true && ['explorer', 'taskmgr'].includes(process) && elements.some((e) => e.automationId === RUN_BOX);
+
+/** The search box of File Explorer is named after the folder, in every language; the address bar beside it is not. */
+function searchesFolder(element: AgentElement, { elements, window }: AgentObservation): boolean {
+  if (/\bsearch\b/i.test(judgedText(element.name))) return true;
+  const folder = judgedText(window.title).split(/ [-–—] /)[0];
+  const named = (e: AgentElement) => judgedText(e.name).includes(folder);
+  return folder !== '' && named(element) && judgedText(element.name) !== folder && elements.some((e) => e.automationId === EXPLORER_FIELD && !named(e));
+}
+
+/** A field that runs or opens what is typed in it. Nothing is ever typed there, not even the path of a folder. */
 function runsWhatIsTyped(element: AgentElement, observation: AgentObservation, process: string): boolean {
-  if (!element.editable && judgedText(element.kind).toLowerCase() !== 'combobox') return false;
-  const name = judgedText(element.name).toLowerCase();
-  if (process === 'explorer' && (FILE_CELL.test(element.automationId ?? '') || element.automationId === 'SearchEditBox')) return false;
-  if (RUNS_TYPED.has(process)) return !(ALSO_SEARCHES.has(process) && /\bsearch\b/.test(name) && !/\b(?:address|open|run|command)\b/.test(name));
-  return Boolean(observation.window.dialog) && (element.automationId === FILE_DIALOG_ADDRESS || (!BROWSERS.has(process) && /^address(?: bar)?:?$/.test(name)));
+  const kind = judgedText(element.kind).toLowerCase();
+  if (!element.editable && kind !== 'combobox') return false;
+  if (element.automationId === OLD_ADDRESS || LAUNCHERS.has(process) || isRunBox(observation, process)) return true;
+  // "Run new task" in Task Manager.
+  if (process === 'taskmgr') return observation.window.dialog === true;
+  // The address bar is in a pane without a name until it gets the focus.
+  if (kind === 'pane' && !element.name) return showsFiles(observation, process);
+  return process === 'explorer' && !observation.window.dialog && element.automationId === EXPLORER_FIELD && !searchesFolder(element, observation);
 }
 
-/** The box that renames a file lies on the file, so a click elsewhere only finishes the name. */
-const renamesFile = (field: AgentElement, elements: AgentElement[]) => {
-  if ([EXPLORER_ADDRESS, FILE_DIALOG_ADDRESS].includes(field.automationId ?? '')) return false;
-  const x = (field.bounds.left + field.bounds.right) / 2;
-  const y = (field.bounds.top + field.bounds.bottom) / 2;
-  return elements.some(({ kind, context, bounds }) => kind === 'ListItem' && !context && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom);
-};
-
-/**
- * The fields whose text any press in the window could run: a "Go to" button or a suggestion does what Enter does. This is
- * narrower than the rule for Enter, because it stops every press and a dialog of File Explorer has many other fields.
- */
-function commandFields(observation: AgentObservation, process: string): AgentElement[] {
-  const { elements, window } = observation;
-  const runBox = elements.some((e) => e.automationId === RUN_BOX);
-  return elements.filter((e) => {
-    if (!runsWhatIsTyped(e, observation, process)) return false;
-    if (!ALSO_SEARCHES.has(process)) return true;
-    if (!window.dialog) return process === 'explorer' && !renamesFile(e, elements);
-    return [RUN_BOX, FILE_DIALOG_ADDRESS].includes(e.automationId ?? '') || (runBox && e.automationId === RUN_FIELD)
-      || /^(?:address(?: bar)?|open):?$/i.test(judgedText(e.name));
-  });
-}
-
-/** Programs that run the rest of the line. */
-const SHELLS = /^(?:cmd|powershell|pwsh|wsl|bash|wt|conhost|wscript|cscript|mshta|rundll32|regsvr32|msiexec|wmic|schtasks|reg|curl|python|node|certutil|bitsadmin)(?:\.exe)?$/i;
-
-/** Whether the text of such a field could be more than a folder or, in Start, the name of something to look for. */
-function holdsCommand(field: AgentElement, observation: AgentObservation, process: string): boolean {
-  if (field.value === undefined || field.valueCut) return true;
-  const text = field.value.trim();
-  if (!text || isPlainFolderPath(field.value)) return false;
-  if (process === 'explorer') {
-    // While it has the focus, the address bar shows some folders by name, as the title of the window does.
-    const title = observation.window.title;
-    return observation.window.dialog === true || SHELLS.test(text) || /[/\\:|<>"%]|\.\w+$/.test(text) || !(title === text || title.startsWith(`${text} - `) || title.startsWith(`${text} and `));
-  }
-  if (!LAUNCHERS.has(process)) return true;
-  return !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,&'’+#!?()_-]*$/u.test(text) || /\s-/.test(text) || (/\s/.test(text) && SHELLS.test(text.split(/\s/)[0]));
-}
-
-/** Cancel and Close, by the number or id that Windows gives them, or by name. */
-function closesWindow(action: AgentAction, observation: AgentObservation): boolean {
-  const target = pressedElement(action, observation);
-  if (!target || judgedText(target.kind).toLowerCase() !== 'button') return false;
-  return (observation.window.dialog === true && target.automationId === DIALOG_CANCEL) || ['Close', 'CloseButton'].includes(target.automationId ?? '')
-    || /^(?:cancel|close)$/i.test(judgedText(target.name));
-}
-
-/** A click into such a field only puts the focus there, which is the way to undo what was typed. */
-const clicksInto = (action: AgentAction, observation: AgentObservation, process: string) =>
-  action.action === 'click' && commandFields(observation, process).some((e) => e.editable && e.id === action.element);
-
-/** A press, or Alt and a letter, which presses the button with that letter underlined. */
-function pressesSomething(action: AgentAction): boolean {
-  if (agentActionPresses(action)) return true;
-  const normal = action.action === 'keys' ? normalizeCombo(action.combo) : undefined;
-  return normal !== undefined && !('error' in normal) && normal.mods.includes('alt') && /^[a-z0-9]$/.test(normal.key);
-}
-
-const isStart = (process: string) => LAUNCHERS.has(process) && process !== 'explorer' && process !== 'shellexperiencehost';
+const isStart = (process: string) => LAUNCHERS.has(process) && process !== 'shellexperiencehost';
 
 /** What was searched for in Start, for the card: "Open" alone does not say what it opens. */
 function searchedFor(action: AgentAction, observation: AgentObservation): string {
-  const process = processKey(observation.window.process);
-  if (!isStart(process) || !agentActionPresses(action)) return '';
-  return commandFields(observation, process).map((e) => (isSecret(e) ? '' : e.value ?? '')).find((text) => text.trim()) ?? '';
+  if (!isStart(processKey(observation.window.process)) || !agentActionPresses(action)) return '';
+  return observation.elements.map((e) => (e.editable && !isSecret(e) ? e.value ?? '' : '')).find((text) => text.trim()) ?? '';
 }
 
-/** Parts of File Explorer in Windows 11, which always lists its address bar. */
-const EXPLORER_11 = new Set([EXPLORER_ADDRESS, 'backButton', 'refreshButton']);
-/** When the address bar should be on the list and is not, nobody knows what it holds. */
-function lacksAddressBar(observation: AgentObservation, process: string): boolean {
-  return process === 'explorer' && !observation.window.dialog && observation.window.title !== DESKTOP_TITLE && !commandFields(observation, process).length
-    && observation.elements.some((e) => EXPLORER_11.has(e.automationId ?? ''))
-    && observation.elements.some((e) => FILE_CELL.test(e.automationId ?? '') || (e.kind === 'ListItem' && /^\d+$/.test(e.automationId ?? '')));
-}
-
-/** `Go to "cmd /c x"` and the suggestions under an address bar, for a window where that field is not on the list. */
-function namesCommand(element: AgentElement, observation: AgentObservation, process: string): boolean {
+/** `Go to "cmd /c x"` and the suggestions under an address bar: they run what their name says. */
+function offersTyped(element: AgentElement, observation: AgentObservation, process: string): boolean {
+  if (!showsFiles(observation, process)) return false;
   const kind = judgedText(element.kind).toLowerCase();
-  if (BROWSERS.has(process) || !(process === 'explorer' || observation.window.dialog)) return false;
-  const name = kind === 'button' ? /["“„«](.+)["”“»]$/.exec(element.name.trim())?.[1] : kind === 'listitem' ? element.name.trim() : undefined;
-  if (!name) return false;
-  const command = (SHELLS.test(name.split(/\s/)[0]) && (kind === 'button' || /\s/.test(name))) || (kind === 'button' && /[/\\:]|\.\w+$/.test(name));
-  return command && !isPlainFolderPath(name);
+  if (!CONTROL_KINDS.has(kind)) return Boolean(element.context);
+  return kind === 'button' && /["“„«].+["”“»]$/.test(judgedText(element.name));
 }
 
 // --- Program files ------------------------------------------------------------------------------------------------------
@@ -606,12 +548,6 @@ function opensProgram(element: AgentElement, observation: AgentObservation, proc
   return PROGRAM_TYPE.test(judgedText(type?.value));
 }
 
-/** "C:\Users\Ana": nothing that could be a program, an option, a variable, another computer or a way around these. The script also checks that it exists. */
-function isPlainFolderPath(text: string | undefined): text is string {
-  if (text === undefined || text.length > 240 || !/^[a-z]:\\(?:[^\\/:*?"<>|%\p{C}]+\\)*[^\\/:*?"<>|%\p{C}]*$/iu.test(text)) return false;
-  return text.slice(3).split('\\').every((part) => !/^\s|[\s.]$|\.[a-z][a-z0-9]{1,4}$/i.test(part));
-}
-
 /** The one thing with the focus, when Enter would act on its text. */
 export function agentEnterField(action: AgentAction, observation: AgentObservation): AgentElement | undefined {
   if (action.action !== 'keys') return undefined;
@@ -621,35 +557,20 @@ export function agentEnterField(action: AgentAction, observation: AgentObservati
   return target.editable || target.value !== undefined || target.valueMark !== undefined ? target : undefined;
 }
 
-/** The folder that a press may open where typed text is otherwise run. The script makes sure that it is one. */
-export function agentEnterFolder(action: AgentAction, observation: AgentObservation): string | undefined {
-  const process = processKey(observation.window.process);
-  const field = agentEnterField(action, observation);
-  if (field && isPlainFolderPath(field.value) && runsWhatIsTyped(field, observation, process)) return field.value;
-  // "C:\tools\x" can be a folder or start x.exe, also by a button beside the field.
-  if (!pressesSomething(action) || closesWindow(action, observation)) return undefined;
-  return commandFields(observation, process).map((e) => e.value).find(isPlainFolderPath);
-}
-
-/** Whether the step would run typed text. That would go around the user's setting for commands, so not even a card allows it. */
+/** Whether the step types into a field that runs it, or runs what is there. That would go around the user's setting for commands, so not even a card allows it. */
 function wouldRunTyped(action: AgentAction, observation: AgentObservation, process: string): boolean {
-  if (action.action === 'type') {
-    return typeof action.text === 'string' && LINE_BREAK_OR_TAB.test(action.text) && typeTargets(action, observation).some((e) => runsWhatIsTyped(e, observation, process));
-  }
-  if (!pressesSomething(action)) return false;
-  if (!closesWindow(action, observation) && !clicksInto(action, observation, process) && commandFields(observation, process).some((e) => {
-    // Enter in the field itself is judged below, more strictly.
-    return !(action.action === 'keys' && e.focused && e.value === '') && holdsCommand(e, observation, process);
-  })) return true;
+  if (action.action === 'type') return isStart(process) || typeTargets(action, observation).some((e) => runsWhatIsTyped(e, observation, process));
   const target = pressedElement(action, observation);
-  // The OK of the Run box does what Enter does there.
-  if (target && ALSO_SEARCHES.has(process) && observation.window.dialog && target.automationId === RUN_BOX_OK
-    && observation.elements.some((e) => e.automationId === RUN_BOX)) return true;
-  if (action.action !== 'keys') return false;
-  const normal = normalizeCombo(action.combo);
-  if ('error' in normal || normal.key !== 'enter') return false;
-  if (!target) return RUNS_TYPED.has(process) && !ALSO_SEARCHES.has(process);
-  return runsWhatIsTyped(target, observation, process) && !(normal.combo === 'enter' && !target.valueCut && isPlainFolderPath(target.value));
+  const inRunBox = isRunBox(observation, process);
+  if (inRunBox && agentActionPresses(action) && target?.automationId === '1') return true;
+  const normal = action.action === 'keys' ? normalizeCombo(action.combo) : undefined;
+  if (!normal || 'error' in normal) return false;
+  const enter = normal.key === 'enter';
+  if (!enter && !isPaste(normal.combo) && !(/^(?:space|[a-z0-9])$/.test(normal.key) && normal.mods.every((mod) => mod === 'shift'))) return false;
+  const focused = observation.elements.filter((e) => e.focused);
+  if (!focused.length) return isStart(process);
+  // In the Run box, Enter presses OK from everywhere but another button.
+  return focused.some((e) => runsWhatIsTyped(e, observation, process)) || (enter && inRunBox && target?.kind !== 'Button');
 }
 
 /** A control's name, already through judgedText. Going forward in a browser is the one harmless "Forward". */
@@ -680,9 +601,7 @@ function clickConcern(element: AgentElement, observation: AgentObservation, proc
   const name = judgedText(element.name);
   if (!name) return 'risky';
   const plainKind = PLAIN_KINDS.has(judgedText(element.kind).toLowerCase());
-  if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name)) || opensProgram(element, observation, process) || namesCommand(element, observation, process)) return 'risky';
-  // What the list under the address bar offers can be a command from before.
-  if (process === 'explorer' && !observation.window.dialog && element.context && FILE_KINDS.has(judgedText(element.kind).toLowerCase()) && !isPlainFolderPath(element.name)) return 'risky';
+  if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name)) || opensProgram(element, observation, process) || offersTyped(element, observation, process)) return 'risky';
   // "Cancel" closes a question about deleting. Only in one about cancelling can it be the answer that does it.
   const kind = judgedText(element.kind).toLowerCase();
   const closes = kind === 'button' && /^cancel$/i.test(name);
@@ -728,8 +647,6 @@ function isPlainAddress(element: AgentElement): boolean {
 
 function enterInFieldRisk(element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' {
   if (observation.window.dialog || element.multiline) return 'risky';
-  // Only the path of a folder gets this far, and File Explorer just shows it. A launcher may have found something else.
-  if (runsWhatIsTyped(element, observation, process)) return process === 'explorer' ? 'safe' : 'risky';
   const name = judgedText(element.name);
   const context = judgedText(element.context);
   if (wordsRisky(name) || (context && wordsRisky(context))) return 'risky';
@@ -846,7 +763,7 @@ function judgeRisk(action: AgentAction, observation: AgentObservation): AgentRis
   }
   if (wouldRunTyped(action, observation, process)) return 'refused';
 
-  if (agentActionPresses(action) && !closesWindow(action, observation) && (isStart(process) || lacksAddressBar(observation, process))) return 'risky';
+  if (isStart(process) && agentActionPresses(action)) return 'risky';
   if (action.risky === true || (agentActionPresses(action) && statedRisk(action, pressedElement(action, observation), process))) return 'risky';
 
   switch (action.action) {

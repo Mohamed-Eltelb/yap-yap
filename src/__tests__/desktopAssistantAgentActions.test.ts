@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_KEYS,
   agentActionRisk,
-  agentEnterFolder,
   agentStatedReason,
   describeAgentAction,
   isSecretAgentField,
@@ -301,7 +300,8 @@ describe('agentActionRisk', () => {
     const typed = { ownUi: true, value: 'weather' } as const;
     expect(risk(enter, field('Address and search bar', 'chrome', typed))).toBe('safe');
     expect(risk(enter, field('Search or enter web address', 'msedge', typed))).toBe('safe');
-    expect(risk(enter, field('Search', 'explorer'))).toBe('risky');
+    expect(risk(enter, field('Search', 'explorer'))).toBe('safe');
+    expect(risk(enter, field('Search', 'raycast'))).toBe('refused');
     expect(risk(enter, field('Address', 'Discord'))).toBe('risky');
     expect(risk(enter, field('Search', 'Discord', { multiline: true }))).toBe('risky');
     expect(risk(enter, field('Search', 'Discord', {}, win('Discord', 'Find', true)))).toBe('risky');
@@ -870,37 +870,6 @@ describe('what Enter and Space act on', () => {
     expect(title('enter', on({ name: 'PIN', secret: true, editable: true }))).toBe('Press a key in a protected field in Chrome');
   });
 
-  it('refuses every Enter where what is typed gets run, except for the path of a local folder', () => {
-    const address = (value: string | undefined, process = 'explorer', more: Partial<AgentElement> = {}, w = win(process)) =>
-      on({ name: 'Address Bar', editable: true, ...(value === undefined ? {} : { value }), ...more }, w);
-    for (const value of [undefined, '', 'cmd', 'calc.exe', 'powershell -c x', 'C:\\Windows\\System32\\cmd.exe', '"C:\\Windows"', 'C:\\Windows /c x', '%TEMP%\\x', '\\\\server\\share',
-      '\\\\?\\C:\\x', 'C:\\a\\..\\b', 'C:\\a\nb', 'C:\\x\u202egnp', 'C:', 'C:x', 'ms-settings:', 'https://example.com', ' C:\\Windows', 'C:\\Windows ', 'C:\\a:b', 'C:\\a.\\b', 'C:\\tool.bat', '1:\\x']) {
-      for (const combo of ['enter', 'ctrl+enter', 'shift+enter', 'alt+enter', 'ctrl+shift+enter']) expect(risk(press(combo), address(value)), `${combo} ${value}`).toBe('refused');
-    }
-    for (const value of ['C:\\', 'C:\\Users\\Ana\\Downloads', 'D:\\My files\\v1.2\\', 'C:\\Users\\محمد']) {
-      expect(risk(press('enter'), address(value)), value).toBe('safe');
-      expect(risk(press('ctrl+shift+enter'), address(value)), value).toBe('refused');
-      // The Run box and Start show what they found first, so they still ask.
-      expect(risk(press('enter'), address(value, 'SearchHost'))).toBe('risky');
-      expect(risk(press('enter'), address(value, 'explorer', { name: 'Open:' }, win('explorer', 'Run', true)))).toBe('risky');
-    }
-    // Cut off, so the rest is unknown.
-    expect(risk(press('enter'), address('C:\\Users', 'explorer', { valueCut: true }))).toBe('refused');
-    for (const process of ['SearchHost', 'SearchApp', 'StartMenuExperienceHost.exe', 'PowerToys.CmdPal.UI', 'raycast']) {
-      expect(risk(press('enter'), address('notepad', process, { name: 'Search' })), process).toBe('refused');
-      expect(risk(press('enter'), obs([], win(process))), process).toBe('refused');
-    }
-    // "Run new task" in Task Manager, and the address bar inside another app's file dialog.
-    expect(risk(press('enter'), address('cmd', 'Taskmgr', { name: 'Open:' }, win('Taskmgr', 'Create new task', true)))).toBe('refused');
-    expect(risk(press('enter'), address('cmd', 'notepad', { name: 'Address' }, win('notepad', 'Open', true)))).toBe('refused');
-    expect(risk(press('enter'), address('cmd', 'notepad', { name: 'Adresse', automationId: '41477' }, win('notepad', 'Öffnen', true)))).toBe('refused');
-    expect(risk({ action: 'type', element: 'e1', text: 'cmd\n' }, address('', 'PowerToys.CmdPal.UI', { multiline: true }))).toBe('refused');
-    // Searching for files, opening one, and a page's own form are other things.
-    expect(risk(press('enter'), address('cats', 'explorer', { name: 'Search Documents' }))).toBe('risky');
-    expect(risk(press('enter'), on({ kind: 'ListItem', name: 'Photos' }, win('explorer')))).toBe('safe');
-    expect(risk(press('enter'), address('1 Main Street', 'chrome', { name: 'Address' }))).toBe('risky');
-  });
-
   // As the real windows report them (Windows 11).
   const row = (n: number, name: string, type = '') => [
     el({ id: `f${n}`, kind: 'ListItem', name, automationId: String(n), bounds: { left: 0, top: n * 20, right: 500, bottom: n * 20 + 20 } }),
@@ -917,91 +886,15 @@ describe('what Enter and Space act on', () => {
   const pointed = { action: 'click_at', x: 5, y: 5, ...PLAIN } as AgentAction;
   const focusOn = (o: AgentObservation, id: string) => ({ ...o, elements: o.elements.map((e) => ({ ...e, ...(e.id === id ? { focused: true as const } : {}) })) });
 
-  it('presses nothing in a window whose address bar holds a command, wherever the focus is', () => {
-    for (const value of ['cmd /c calc', 'cmd', 'yapyap-check-nothing', 'C:\\x.exe', '\\\\server\\x', undefined]) {
-      const o = explorerWindow(value);
-      for (const id of ['go', 'hit', 'back', 'f0']) expect(risk(click(id), o), `${id} ${value}`).toBe('refused');
-      expect(risk(pointed, { ...o, screenshot: shot }), String(value)).toBe('refused');
-      for (const combo of ['space', 'enter', 'alt+o']) expect(risk(press(combo), focusOn(o, 'f0')), `${combo} ${value}`).toBe('refused');
-      // The way out stays open.
-      expect(risk(click('x'), o)).toBe('safe');
-      expect(risk(press('esc'), focusOn(o, 'a'))).toBe('safe');
-      // Also from a file: clicking into the field only moves the focus there.
-      expect(risk(click('a'), focusOn(o, 'f0')), String(value)).toBe('safe');
-      expect(risk({ action: 'type', element: 'a', text: 'C:\\Users' }, o)).toBe('safe');
-    }
-    expect(risk(click('back'), explorerWindow('C:\\Users', { valueCut: true }))).toBe('refused');
-  });
-
-  it('leaves the ordinary use of File Explorer alone', () => {
-    // Nothing while the bar shows the folder as buttons, its path or its name while it has the focus.
-    for (const value of ['', 'C:\\Users\\Ana\\Documents', 'Documents']) {
-      for (const id of ['back', 'f0', 'x']) expect(risk(click(id), explorerWindow(value)), `${id} ${value}`).toBe('safe');
-    }
-    // A folder can have the name of a program, and then its name runs that.
-    const named = explorerWindow('cmd');
-    named.window.title = 'cmd - File Explorer';
-    expect(risk(click('back'), named)).toBe('refused');
-    // The box that renames a file lies on that file. A click elsewhere finishes it, and is not a way to run its text.
-    const renaming = explorerWindow('');
-    renaming.elements.push(el({ id: 'r', editable: true, focused: true, value: 'cmd', bounds: { left: 5, top: 2, right: 150, bottom: 18 } }));
-    expect(risk(click('back'), renaming)).toBe('safe');
-    expect(risk(press('enter'), renaming)).toBe('refused');
-    // A suggestion under the bar is no file.
-    renaming.elements = renaming.elements.filter((e) => e.id !== 'f0').concat(el({ id: 'h', kind: 'ListItem', name: 'cmd', context: 'Popup', bounds: { left: 0, top: 0, right: 500, bottom: 20 } }));
-    expect(risk(click('back'), renaming)).toBe('refused');
-    // A name on the list is no place to run anything.
-    expect(risk(press('enter'), focusOn(explorerWindow(''), 'n0'))).toBe('risky');
-    // An earlier entry of the list under the bar can be a command.
-    expect(risk(click('hit'), explorerWindow('C:\\Users'))).toBe('risky');
-    // The bar should be there. Without it nobody knows what it holds.
-    const without = explorerWindow('');
-    without.elements = without.elements.filter((e) => e.id !== 'a');
-    expect(risk(click('f0'), without)).toBe('risky');
-    // Older File Explorers may list the bar only while it has the focus. There its absence says nothing.
-    without.elements = without.elements.filter((e) => e.id === 'x' || e.id === 'f0' || e.id === 't0');
-    expect(risk(click('f0'), without)).toBe('safe');
-  });
-
-  it('does the same in file dialogs and the Run box, but not for the other fields there', () => {
-    const dialog = (address?: string) => obs([...(address === undefined ? [] : [el({ id: 'a', name: 'Adresse', automationId: '41477', editable: true, value: address })]),
-      el({ id: 'n', name: 'File name:', automationId: '1148', editable: true, value: 'notes to self' }), el({ id: 'ok', kind: 'Button', name: 'Weiter', automationId: '1' }),
-      el({ id: 'no', kind: 'Button', name: 'Abbrechen', automationId: '2' })], win('notepad', 'Open', true));
-    expect(risk(click('ok'), dialog('cmd /c x'))).toBe('refused');
-    expect(risk(click('no'), dialog('cmd /c x'))).toBe('safe');
-    for (const address of [undefined, 'C:\\Users']) expect(risk(click('ok'), dialog(address))).toBe('safe');
-    const run = (value: string) => obs([el({ id: 'e', name: 'Open:', automationId: '1001', editable: true, value }), el({ id: 'c', kind: 'ComboBox', name: 'Open:', automationId: '12298', value }),
-      el({ id: 'ok', kind: 'Button', name: 'OK', automationId: '1' }), el({ id: 'no', kind: 'Button', name: 'Cancel', automationId: '2' }), el({ id: 'b', kind: 'Button', name: 'Browse...', automationId: '12288' })], win('explorer', 'Run', true));
-    expect(risk(pointed, { ...run('calc'), screenshot: shot })).toBe('refused');
-    expect(risk(click('b'), run('calc'))).toBe('refused');
-    expect(risk(click('ok'), run('calc'))).toBe('refused');
-    expect(risk(click('no'), run('calc'))).toBe('safe');
-    // The properties of a file: its name is not run.
-    expect(risk(click('e2'), obs([el({ id: 'e1', name: '', automationId: '13057', editable: true, value: 'report.docx' }), el({ id: 'e2', kind: 'TabItem', name: 'Details' })], win('explorer', 'report.docx Properties', true)))).toBe('safe');
-    // Task Manager's own search.
-    expect(risk(click('e2'), obs([el({ id: 'e1', name: 'Type a name, publisher, or PID', editable: true, value: 'chrome' }), el({ id: 'e2', kind: 'TabItem', name: 'Details' })], win('Taskmgr')))).toBe('safe');
-  });
-
-  it('always asks in Start, says what was searched for, and refuses a command there', () => {
+  it('always asks in Start, and says what was searched for', () => {
     const start = (value: string | undefined, process = 'SearchHost') => obs([el({ id: 'q', name: 'Search box', automationId: 'SearchTextBox', editable: true, focused: true, ...(value === undefined ? {} : { value }) }),
       el({ id: 'hit', kind: 'ListItem', name: 'Best match, payload.exe, App' }), el({ id: 'open', kind: 'Button', name: 'Open' })], win(process), { screenshot: shot });
-    for (const process of ['SearchHost', 'StartMenuExperienceHost', 'raycast']) for (const value of ['', 'notepad', 'Visual Studio Code', 'café +']) {
+    for (const process of ['SearchHost', 'StartMenuExperienceHost', 'raycast']) for (const value of ['', 'notepad', 'cmd /c calc', undefined]) {
       for (const action of [click('hit'), click('open'), pointed]) expect(risk(action, start(value, process)), value).toBe('risky');
-    }
-    for (const value of ['cmd /c calc', 'calc.exe /x', 'powershell whoami', 'C:\\x\\y.exe', 'shell:startup', 'notepad -x', undefined]) {
-      for (const action of [click('hit'), click('open'), pointed]) expect(risk(action, start(value)), String(value)).toBe('refused');
     }
     expect(describeAgentAction(click('open'), start('notepad'), 'approval')).toBe('Click Open in SearchHost, after searching for "notepad"');
     expect(describeAgentAction(pointed, start('notepad'), 'approval')).toBe('Click the screen at (5, 5) in SearchHost, after searching for "notepad"');
     expect(describeAgentAction(click('open'), start('notepad'))).toBe('Clicking Open in SearchHost');
-  });
-
-  it('names the folder that the script has to find before any press beside it', () => {
-    expect(agentEnterFolder(click('go'), explorerWindow('C:\\tools\\x'))).toBe('C:\\tools\\x');
-    expect(agentEnterFolder(pointed, explorerWindow('C:\\tools\\x'))).toBe('C:\\tools\\x');
-    expect(agentEnterFolder(click('x'), explorerWindow('C:\\tools\\x'))).toBeUndefined();
-    for (const value of ['', 'Documents']) expect(agentEnterFolder(click('back'), explorerWindow(value))).toBeUndefined();
-    expect(agentEnterFolder({ action: 'scroll', direction: 'down' }, explorerWindow('C:\\tools\\x'))).toBeUndefined();
   });
 
   it('asks before a program file is opened', () => {
@@ -1034,14 +927,6 @@ describe('what Enter and Space act on', () => {
     expect(risk(click('e1'), page('report.pdf Open file', { ownUi: true }))).toBe('safe');
     for (const name of ['Node.js', 'Next.js docs', 'How to open cmd.exe from a script', 'example.com', 'index.js']) expect(risk(click('e1'), page(name, { kind: 'Hyperlink' })), name).toBe('safe');
     expect(risk(click('e1'), page('Vue.js - The framework - example.com', { kind: 'TabItem', ownUi: true }))).toBe('safe');
-  });
-
-  it('does not press the OK of the Run box either', () => {
-    const run = (id: string, name: string) => obs([el({ id: 'e1', kind: 'Button', name, automationId: id, focused: true }), el({ id: 'e2', kind: 'ComboBox', name: 'Öffnen:', automationId: '12298' })], win('explorer', 'Ausführen', true));
-    for (const action of [{ action: 'click', element: 'e1', ...PLAIN } as AgentAction, press('enter'), press('space')]) {
-      expect(risk(action, run('1', 'OK'))).toBe('refused');
-      expect(risk(action, run('2', 'Abbrechen'))).toBe('safe');
-    }
   });
 
   const worded = (name: string, english: string, effect: string, process = 'app') =>
@@ -1080,15 +965,6 @@ describe('what Enter and Space act on', () => {
     const go = (title: string) => risk({ action: 'click', element: 'e1', risky: false, english: 'Continue', effect: 'Go on' } as AgentAction, obs([el({ id: 'e1', kind: 'Button', name: 'Continue' })], win('chrome', title)));
     for (const title of ['Checkout/Review', 'checkout-page', 'checkout.stripe.com', 'checkout.stripe.com/pay', 'Checkout.com', 'Checkout.', 'Shop.Checkout', 'Checkout the cart']) expect(go(title), title).toBe('risky');
     for (const title of ['checkout.ts - Code', 'checkout.test.ts', 'src/checkout/x.ts', 'checkout/index.ts', 'checkout-flow.tsx - Code', 'git checkout main', 'feature-checkout', 'Checkout branch', 'Check out this video']) expect(go(title), title).toBe('safe');
-  });
-
-  it('asks before a button that names a command, when the field is not on the list', () => {
-    const on = (name: string, kind: string, w = win('explorer', 'Documents')) => risk(click('e1'), obs([el({ id: 'e1', kind, name })], w));
-    const open = win('notepad', 'Open', true);
-    for (const w of [undefined, open]) for (const name of ['Go to "cmd /c calc"', 'Gehe zu „calc.exe“', 'Go to "cmd"']) expect(on(name, 'Button', w), name).toBe('risky');
-    expect(on('cmd /c calc', 'ListItem', open)).toBe('risky');
-    for (const name of ['Up to "Documents"', 'Refresh "Documents" (F5)', 'Go to "C:\\Users"']) expect(on(name, 'Button'), name).toBe('safe');
-    expect(on('AC/DC', 'ListItem', open)).toBe('safe');
   });
 
   it('says in the AI’s own words why it asks, when only those words are the reason', () => {

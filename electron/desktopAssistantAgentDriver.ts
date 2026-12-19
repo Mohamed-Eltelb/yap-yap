@@ -8,7 +8,6 @@ import {
   AGENT_ENTER_REFUSED,
   agentActionRisk,
   agentEnterField,
-  agentEnterFolder,
   isSecretAgentField,
   type AgentAction,
   type AgentElement,
@@ -322,12 +321,6 @@ function looksLikeApp(name: string, window: AgentObservation['window']): boolean
   return wanted !== '' && (plain(window.process) === wanted || plain(window.title).endsWith(wanted));
 }
 
-/** The script makes sure that this is a folder before it presses anything beside it. */
-function folderOf(action: AgentAction, observation: AgentObservation): Record<string, string> {
-  const folder = agentEnterFolder(action, observation);
-  return folder ? { YAPYAP_AGENT_FOLDER: Buffer.from(folder, 'utf8').toString('base64') } : {};
-}
-
 export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
   const run = deps.runScript ?? runAgentScript;
   const foreground = deps.foreground ?? foregroundWindow;
@@ -385,7 +378,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       looksSame = difference !== undefined && difference <= MAX_PATCH_DIFFERENCE;
       return looksSame;
     };
-    const env = { ...folderOf(action, observation), YAPYAP_AGENT_POINT: `${x},${y}`, YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(',') };
+    const env = { YAPYAP_AGENT_POINT: `${x},${y}`, YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(',') };
     const result = await runAction('click_at', observation, env, signal, compare);
     return !result.ok && looksSame === false && !signal.aborted ? no('stale', 'The window looks different now, so nothing was clicked.') : result;
   };
@@ -428,7 +421,6 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       if (onFrame(target ?? one(undefined), observation.window.process)) return WORDS.FRAME;
     }
     const targetEnv: Record<string, string> = { YAPYAP_AGENT_TARGET: target?.stamp ?? '' };
-    const folderEnv = folderOf(action, observation);
     const focusEnv = { YAPYAP_AGENT_FOCUS: one(undefined)?.stamp ?? 'none' };
 
     switch (action.action) {
@@ -443,7 +435,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         return runAction('switch', observation, { YAPYAP_AGENT_TO: to.hwnd, YAPYAP_AGENT_APP: Buffer.from(to.app, 'utf8').toString('base64') }, signal);
       }
       case 'click':
-        return runAction('click', observation, { ...targetEnv, ...folderEnv }, signal);
+        return runAction('click', observation, targetEnv, signal);
       case 'click_at':
         return clickAt(action, observation, signal);
       case 'type': {
@@ -459,7 +451,6 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         const field = agentEnterField(action, observation);
         const env = {
           ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
-          ...folderEnv,
         };
         if (!names.includes('esc')) return runAction('keys', observation, env, signal);
         // Yap Yap's own Escape shortcut would take the key and stop the task. It is off only from the moment the script is

@@ -165,12 +165,12 @@ describe('runDesktopAssistantAgent', () => {
     });
 
     it('refuses Enter where typed text is run, tells the model, and lets it try another way', async () => {
-      const explorer: AgentObservation = { ...page, window: { hwnd: '1', title: 'Files', process: 'explorer' }, elements: [el({ id: 'e1', name: 'Address Bar', editable: true, focused: true, value: 'cmd' })] };
+      const explorer: AgentObservation = { ...page, window: { hwnd: '1', title: 'Files', process: 'explorer' }, elements: [el({ id: 'e1', name: 'Address Bar', automationId: 'TextBox', editable: true, focused: true, value: 'cmd' })] };
       const t = setup(['{"action":"keys","combo":"enter"}', done('ok')], { observation: explorer });
       expect((await t.run()).outcome).toBe('done');
       expect(t.hooks.approve).not.toHaveBeenCalled();
       expect(t.driver.act).not.toHaveBeenCalled();
-      expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: 'Pressing Enter in Explorer', outcome: expect.stringMatching(/^failed: .*local folder/) }]);
+      expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: 'Pressing Enter in Explorer', outcome: expect.stringMatching(/^failed: .*click it in File Explorer/) }]);
       const stubborn = setup(Array(5).fill('{"action":"keys","combo":"enter"}'), { observation: explorer });
       expect(await stubborn.run()).toMatchObject({ outcome: 'failed', steps: 3 });
     });

@@ -4,6 +4,7 @@
 // cannot be read, it prints a word such as STALE and sends nothing.
 //
 // The source is ASCII, because it travels through stdin, and it never contains a value: those arrive in YAPYAP_AGENT_*.
+import { LAUNCHERS } from './desktopAssistantAgentActions';
 import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
 import { CODE_EDITORS, JETBRAINS_IDES } from './selectionCopy';
 
@@ -437,8 +438,8 @@ function Show-Observation {
   }
   $chosen = [Collections.Generic.List[object]]::new()
   if ($focused) { $chosen.Add($focused) }
-  # When not everything fits, the fields come first: the risk rules have to see what the address bar holds. In a list of
-  # files every name is a field too.
+  # When not everything fits, the fields come first, so that the search box of a long list of files is there. In such a
+  # list every name is a field too.
   if ($front.Count -ge 150) {
     $fields = [Collections.Generic.List[object]]::new()
     $others = [Collections.Generic.List[object]]::new()
@@ -566,15 +567,18 @@ function Get-Middle($node) {
   return @([int][Math]::Floor(($left + $right) / 2), [int][Math]::Floor(($top + $bottom) / 2))
 }
 
-# What a place that runs typed text holds has to be a folder. Without this, "C:\tools\x" could start x.exe.
-function Assert-Folder {
-  if (!$env:YAPYAP_AGENT_FOLDER) { return }
-  $folder = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_FOLDER))
-  if (![IO.Directory]::Exists($folder) -or [IO.DriveInfo]::new($folder.Substring(0, 3)).DriveType -eq 'Network') { Stop-With 'COMMAND' }
+# An address bar, the Run box or the search box of a program that starts things. The rules have refused these already; this
+# looks once more at the field that really has the focus.
+$launchers = @(${list([...LAUNCHERS])})
+function Test-RunsTyped($node) {
+  $app = Get-ProcessName ([YapYapAgent]::ProcessOf($hwnd))
+  if ($launchers -contains $app -or $node.AutomationId -eq '41477') { return $true }
+  if (@('explorer', 'taskmgr') -notcontains $app) { return $false }
+  $up = Get-Up $node
+  return $node.Name -eq 'Address Bar' -or $node.AutomationId -eq '12298' -or ($up -and $up.AutomationId -eq '12298')
 }
 
 function Invoke-Click {
-  Assert-Folder
   $node = Find-Target
   if (!$node.Enabled) { Stop-With 'DISABLED' }
   $x, $y = Get-Middle $node
@@ -618,7 +622,6 @@ function Invoke-Click {
 }
 
 function Invoke-ClickAt {
-  Assert-Folder
   $x, $y = [int[]]($env:YAPYAP_AGENT_POINT -split ',')
   $recheck = {
     if ([YapYapAgent]::Frame($hwnd) -cne $env:YAPYAP_AGENT_FRAME -or [YapYapAgent]::RootAt($x, $y) -ne $hwnd) { return 'STALE' }
@@ -653,7 +656,6 @@ function Invoke-Keys {
   # Tab, Shift+Tab and Esc only leave a password field.
   if ($node -and $node.Password -and @('9', '16,9', '27') -notcontains $env:YAPYAP_AGENT_KEYS) { Stop-With 'SECRET' }
   if ($env:YAPYAP_AGENT_WAIT) { Wait-Go }
-  Assert-Folder
   # Enter sends or opens what is in the field, so that has to be the text that was judged and shown.
   if ($env:YAPYAP_AGENT_VALUE) {
     if (!$node -or $node.Password -or (Get-Mark (Get-Text $node ${MARK_CAP})) -cne $env:YAPYAP_AGENT_VALUE) { Stop-With 'CHANGED' }
@@ -689,6 +691,7 @@ function Invoke-Type {
   }
   $first = Get-JudgedFocus $wanted
   if (!$first) { Stop-With 'NOFOCUS' }
+  if (Test-RunsTyped $first) { Stop-With 'COMMAND' }
   # At most 20 characters at a time, never half of an emoji. A line break or a tab ends a piece, because the focus may move there.
   $breaks = '\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]'
   $pieces = [regex]::Matches($text, $breaks + '|\t|(?:[\ud800-\udbff][\udc00-\udfff]|[^\t\r\n\u000b\u000c\u0085\u2028\u2029]){1,20}')

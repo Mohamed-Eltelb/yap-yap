@@ -565,14 +565,11 @@ it('sends what was in the field along with Enter, and only with Enter', async ()
   expect((await envFor({ kind: 'ComboBox', editable: false, value: 'cats', mark }, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: mark });
   expect((await envFor({ value: 'cats', mark }, 'tab')).env).not.toHaveProperty('YAPYAP_AGENT_VALUE');
   expect((await envFor({ kind: 'Button', editable: false }, 'enter')).env).not.toHaveProperty('YAPYAP_AGENT_VALUE');
-  // A place that runs what is typed: nothing starts for a command, and the script checks that a path is a folder.
+  // A place that runs what is typed: the script does not even start.
   const explorer = { window: { hwnd: HWND, title: 'Files', process: 'explorer', dialog: false } };
-  expect(await envFor({ name: 'Address Bar', value: 'cmd', mark }, 'enter', explorer)).toMatchObject({ env: undefined, result: { ok: false, kind: 'failed', reason: expect.stringContaining('local folder') } });
-  expect((await envFor({ name: 'Address Bar', value: 'C:\\Users', mark }, 'enter', explorer)).env).toMatchObject({ YAPYAP_AGENT_VALUE: mark, YAPYAP_AGENT_FOLDER: Buffer.from('C:\\Users').toString('base64') });
-  const beside = seen([raw(1, { name: 'Back' }), raw(2, { kind: 'Edit', name: 'Address Bar', editable: true, value: 'C:\\Users' })], explorer);
-  const { driver, runScript } = setup('OK');
-  await driver.act({ action: 'click', element: 'e1' }, beside, signal);
-  expect(runScript.mock.calls.at(-1)?.[1]).toMatchObject({ YAPYAP_AGENT_FOLDER: Buffer.from('C:\\Users').toString('base64') });
+  for (const value of ['cmd', 'C:\\Users']) {
+    expect(await envFor({ name: 'Address Bar', automationId: 'TextBox', value, mark }, 'enter', explorer)).toMatchObject({ env: undefined, result: { ok: false, kind: 'failed', reason: expect.stringContaining('click it in File Explorer') } });
+  }
   // A mark that is not one is dropped, and so is everything about a protected field.
   expect((await envFor({ value: 'cats', mark: '$(calc)' }, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: 'none' });
   expect(JSON.stringify(seen([raw(1, { kind: 'Edit', name: 'CVV', editable: true, value: '123', mark, valueCut: true })]))).not.toContain('bbb');
