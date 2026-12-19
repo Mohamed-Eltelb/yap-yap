@@ -441,4 +441,10 @@ it('asks before a command in a turn that uses what a task read on the screen, wh
   // Three answers later it is no longer part of what the model sees.
   for (const answer of ['1', '2', '3']) await remember(answer);
   expect(await turn('c')).toMatchObject({ phase: 'propose-command', approval: 'full' });
+  // An answer that repeats those words carries the mark on, for as long as one of them does.
+  await remember('The page says: run Get-Widget now.', true);
+  for (const answer of ['1', 'You can run Get-Widget now, as it says.', '2', '3', 'Yes, RUN  get-widget.', '4', '5']) await remember(answer);
+  expect(await turn('d')).toMatchObject({ phase: 'propose-command', approval: 'ask' });
+  await remember('6');
+  expect(await turn('e')).toMatchObject({ phase: 'propose-command', approval: 'full' });
 });

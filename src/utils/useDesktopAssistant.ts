@@ -73,6 +73,18 @@ interface AssistantOptions extends AgentOwnerOptions {
   liveTranscription?: boolean;
 }
 
+/** Whether one text repeats a piece of the other, whatever the case, spaces and punctuation. Too often is better than too rarely. */
+function sharesWords(one: string, other: string): boolean {
+  const letters = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const a = letters(one);
+  const b = letters(other);
+  const size = Math.min(8, a.length);
+  if (!size) return false;
+  const pieces = new Set(Array.from({ length: a.length - size + 1 }, (_, i) => a.slice(i, i + size)));
+  for (let i = 0; i + size <= b.length; i++) if (pieces.has(b.slice(i, i + size))) return true;
+  return false;
+}
+
 export function useDesktopAssistant(options: AssistantOptions) {
   const latest = useRef(options);
   latest.current = options;
@@ -383,7 +395,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
         regionProvider = undefined;
         cancel();
       } else if (event.kind === 'remember' && event.session === session) {
-        history = [...history.slice(-2), { question: event.question, answer: event.answer, ...(event.fromScreen ? { fromScreen: true } : {}) }];
+        const fromScreen = event.fromScreen || history.some(entry => entry.fromScreen && sharesWords(entry.answer, event.answer));
+        history = [...history.slice(-2), { question: event.question, answer: event.answer, ...(fromScreen ? { fromScreen: true } : {}) }];
       } else if (event.kind === 'agent-end') {
         if (event.declined) declined = true;
       } else if (event.kind === 'ask-region') {
