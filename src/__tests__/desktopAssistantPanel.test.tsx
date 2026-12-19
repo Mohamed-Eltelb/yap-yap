@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import { DesktopAssistantPanelView } from '../components/DesktopAssistantPanel';
 
@@ -287,4 +287,68 @@ it('renders bold, code and code blocks in a finished answer instead of showing M
   expect(response.textContent).not.toMatch(/\*\*|`/);
   expect(response.querySelector('strong')?.textContent).toBe('ipconfig');
   expect(response.querySelector('pre code')?.textContent).toBe('Get-NetIPAddress -AddressFamily IPv4\n');
+});
+
+describe('tasks', () => {
+  const to = { text: 'Groq · model-a', image: 'Gemini · model-b' };
+  const stepCard = (agent: object) => ({
+    phase: 'preview' as const, id: 't', token: 'grant', title: 'Click Leave call in Discord', command: 'General - Discord',
+    agent: { kind: 'step' as const, notes: [], ...agent },
+  });
+
+  it('shows the current step, where it goes, and a Stop button', () => {
+    const control = vi.fn();
+    render(<DesktopAssistantPanelView control={control}
+      state={{ phase: 'thinking', activity: 'acting', id: 't', targetLabel: 'Clicking **Mute** in Discord', destinations: to }} />);
+    expect(screen.getByRole('main').getAttribute('data-phase')).toBe('acting');
+    const card = screen.getByLabelText('Task');
+    expect(card.textContent).toContain('Clicking **Mute** in Discord');
+    expect(card.textContent).toContain('Using Groq · model-a and Gemini · model-b');
+    expect(screen.getByRole('status').textContent).toContain('Clicking **Mute** in Discord');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(control).toHaveBeenCalledExactlyOnceWith('stop-task');
+  });
+
+  it('asks before a risky step', () => {
+    const control = vi.fn();
+    render(<DesktopAssistantPanelView control={control} state={stepCard({ notes: ['The line break may send the message.'] })} />);
+    const card = screen.getByRole('group', { name: 'Step approval' });
+    expect(card.textContent).toContain('Click Leave call in Discord');
+    expect(card.textContent).toContain('In General - Discord');
+    expect(card.textContent).toContain('The line break may send the message.');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Do it' }));
+    expect(control.mock.calls).toEqual([['reject', 'grant'], ['approve', 'grant']]);
+  });
+
+  it('shows typed text in full and the model’s words as plain text', () => {
+    const text = '[link](https://example.com)↵\n<b>bold</b> **x**';
+    render(<DesktopAssistantPanelView control={vi.fn()} state={stepCard({ text, says: '[play](https://example.com) **now**' })} />);
+    const card = screen.getByRole('group', { name: 'Step approval' });
+    expect(card.querySelector('code')?.textContent).toBe(text);
+    expect(card.textContent).toContain('The AI says: [play](https://example.com) **now**');
+    expect(card.querySelector('a, b, strong')).toBeNull();
+  });
+
+  it('offers to turn tasks on', () => {
+    const control = vi.fn();
+    render(<DesktopAssistantPanelView control={control} state={{ phase: 'preview', id: 't', token: 'grant', command: '',
+      title: 'Let Yap Yap use your mouse and keyboard?', agent: { kind: 'offer', notes: ['What is in the window will be sent to Groq · model-a.'] } }} />);
+    expect(screen.getByRole('group').textContent).toContain('What is in the window will be sent to Groq · model-a.');
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    expect(control.mock.calls).toEqual([['reject', 'grant'], ['approve', 'grant']]);
+  });
+
+  it('shows a question from a task as plain text, with Stop and without Mark screen', () => {
+    const control = vi.fn();
+    const message = 'Open **[this](https://example.com)**?';
+    render(<DesktopAssistantPanelView control={control} enableMarkup state={{ phase: 'listening', id: 't', message, plain: true, task: true }} />);
+    const detail = screen.getByLabelText('Assistant response');
+    expect(detail.textContent).toBe(message);
+    expect(detail.querySelector('a, strong')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark screen' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(control).toHaveBeenCalledExactlyOnceWith('stop-task');
+  });
 });

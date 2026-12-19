@@ -201,22 +201,25 @@ const desktopAssistant = createDesktopAssistant({
   canStart: () => !isQuitting && !shortcutEditorOpen && !['armed', 'recording', 'processing', 'transform-picker'].includes(hudPayload.state?.status ?? ''),
   isDev,
   onActiveChange: () => syncEscapeCancel(),
+  pauseEscape: paused => { escapePaused = paused; syncEscapeCancel(); },
 });
 let escapeRegistered = false;
+/** A task is pressing Esc in another app, so Yap Yap must not catch it. */
+let escapePaused = false;
 
 /** Esc cancels a recording or its processing from anywhere, and is left alone the rest of the time. */
 function syncEscapeCancel() {
   const state = hudPayload.state;
   // Esc also cancels a dictation still processing.
   const recording = state?.status === 'recording' || state?.status === 'processing' || state?.status === 'transform-picker';
-  const needsEscape = recording || desktopAssistant.isActive();
+  const needsEscape = !escapePaused && (recording || desktopAssistant.isActive());
   if (needsEscape === escapeRegistered) return;
   if (needsEscape) {
     escapeRegistered = globalShortcut.register('Escape', () => {
       const status = hudPayload.state?.status;
       if (status === 'recording' || status === 'processing' || status === 'transform-picker') {
         mainWindow?.webContents.send('hud:action', { type: 'cancel' } satisfies HudAction);
-      } else if (desktopAssistant.isActive()) desktopAssistant.cancel();
+      } else if (desktopAssistant.isActive() && !desktopAssistant.stopTask()) desktopAssistant.cancel();
     });
   } else {
     globalShortcut.unregister('Escape');

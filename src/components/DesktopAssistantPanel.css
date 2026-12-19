@@ -264,6 +264,10 @@ html.desktop-assistant-mode #splash { display: none; }
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+/* A step's details stay short: the text to type scrolls in its own box, and the buttons stay in view. */
+.yy-assistant-agent-card { display: grid; gap: 8px; }
+.yy-assistant-agent-card p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.yy-assistant-agent-card code { max-height: 84px; }
 .yy-assistant-command-warning {
   display: flex;
   gap: 6px;

@@ -1,4 +1,6 @@
 import type { DesktopAssistantDiagnostic, DesktopAssistantSettings } from './desktopAssistantActions';
+import type { AgentStep } from './desktopAssistantAgent';
+import type { ModelObservation } from './desktopAssistantAgentActions';
 import type { HudHitRect } from './hudBounds';
 import type { HighlightLayout } from './desktopAssistantHighlightGeometry';
 
@@ -7,6 +9,19 @@ export const ASSISTANT_REGION_MAX_DATA_URL = 4_000_000;
 /** A screen area waiting to go with the next spoken question. Only its thumbnail reaches the panel. */
 export type AssistantAttachment = { thumb: string; destination?: string };
 
+/** Where a task's requests go, as the user reads it. Frozen when the task starts. */
+export type AgentDestinations = { text: string; image?: string };
+
+/** A card from agent mode. Everything in it is shown as plain text: much of it comes from the screen or the model. */
+export type AgentCard = {
+  kind: 'offer' | 'step';
+  /** What the model says this step does. */
+  says?: string;
+  /** The whole text that will be typed, with line breaks and hidden characters made visible. */
+  text?: string;
+  notes: string[];
+};
+
 export const DESKTOP_ASSISTANT_SHORTCUTS = ['off', 'Control+Shift+F10', 'Control+Shift+F11'] as const;
 export type DesktopAssistantShortcut = (typeof DESKTOP_ASSISTANT_SHORTCUTS)[number];
 
@@ -14,14 +29,19 @@ export function isDesktopAssistantShortcut(value: unknown): value is DesktopAssi
   return typeof value === 'string' && (DESKTOP_ASSISTANT_SHORTCUTS as readonly string[]).includes(value);
 }
 
+/** `plain`: the message is the model's or the screen's words during a task, so it is never rendered as Markdown. */
 export type AssistantPanelState =
-  | { phase: 'starting' | 'listening'; id: string; message?: string; offer?: { title: string; token: string }; attachment?: AssistantAttachment }
-  | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering' | 'running'; targetLabel?: string; message?: string; attachment?: AssistantAttachment }
+  | { phase: 'starting' | 'listening'; id: string; message?: string; plain?: true;
+      /** A task is waiting for the user's spoken answer. */
+      task?: true; offer?: { title: string; token: string }; attachment?: AssistantAttachment }
+  | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering' | 'running' | 'acting'; targetLabel?: string; message?: string; plain?: true;
+      /** Where the running task's requests go. */
+      destinations?: AgentDestinations; attachment?: AssistantAttachment }
   | { phase: 'error' | 'ended'; id: string; message: string }
   | { phase: 'marking'; id: string }
   | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean; click?: boolean; run?: true;
       /** The command is not on the read-only allowlist, so it may change the PC. */
-      changes?: true };
+      changes?: true; agent?: AgentCard };
 
 export type AssistantOwnerEvent =
   | { kind: 'start'; id: string; session: string; image?: true }
@@ -35,7 +55,13 @@ export type AssistantOwnerEvent =
   | { kind: 'pick-control'; id: string; session: string; request: string; window: string; names: string[]; kinds: string[] }
   | { kind: 'discard-speech'; id: string }
   /** How a turn ended (an answer, a highlight, a command's result), so a follow-up ("highlight it again") has the context. */
-  | { kind: 'remember'; session: string; question: string; answer: string };
+  | { kind: 'remember'; session: string; question: string; answer: string }
+  /** The user pressed "Turn on". The owner answers with an agent-setting that carries the nonce, once the setting is saved. */
+  | { kind: 'enable-agent'; id: string; session: string; task: string; nonce: string }
+  /** Ask the task's frozen provider for the next action. `step` comes back with the reply. */
+  | { kind: 'agent-step'; id: string; session: string; task: string; step: string; request: string; steps: AgentStep[]; observation: ModelObservation; pngDataUrl?: string }
+  /** The task is over, however it ended: stop its request and forget its frozen provider. */
+  | { kind: 'agent-end'; task: string };
 export type AssistantMicLevel = { id: string; level: number };
 export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
@@ -53,9 +79,14 @@ export type AssistantOwnerUpdate =
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }
   /** `approval` is the user's setting for what runs without a card: see propose-command. */
+  /** Whether the saved setting allows tasks, and where they would go. Main starts nothing without it. */
+  | { phase: 'agent-setting'; on: boolean; destinations?: AgentDestinations; confirms?: string }
+  /** The model says the request is an on-screen task. `task` is a fresh id; the task itself is always the user's own words. */
+  | { phase: 'propose-task' | 'task-offer'; id: string; task: string; destinations: AgentDestinations }
+  | { phase: 'agent-reply'; id: string; task: string; step: string; text?: string }
   | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' | 'full' };
 
-export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'accept-offer' | 'mark-screen' | 'drop-attachment';
+export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'accept-offer' | 'mark-screen' | 'drop-attachment' | 'stop-task';
 
 export interface AssistantMarkupBridge {
   ready(): Promise<'draw' | 'highlight' | null>;

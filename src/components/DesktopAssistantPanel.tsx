@@ -6,7 +6,7 @@ import { AnswerMarkdown } from './AnswerMarkdown';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
 
-type Activity = 'starting' | 'listening' | 'thinking' | 'answering' | 'searching' | 'opening' | 'running' | 'preview' | 'error' | 'ended';
+type Activity = 'starting' | 'listening' | 'thinking' | 'answering' | 'searching' | 'opening' | 'running' | 'acting' | 'preview' | 'error' | 'ended';
 
 const activityLabels: Record<Activity, string> = {
   starting: 'Getting ready',
@@ -16,6 +16,7 @@ const activityLabels: Record<Activity, string> = {
   searching: 'Searching the web',
   opening: 'Opening',
   running: 'Running command',
+  acting: 'Working on it',
   preview: 'Review command',
   error: "Couldn't complete that",
   ended: 'Listening stopped',
@@ -29,6 +30,7 @@ const activityOrbs: Record<Activity, OrbLook & { paused?: boolean }> = {
   searching: { state: 'searching' },
   opening: { state: 'working' },
   running: { state: 'working' },
+  acting: { state: 'working' },
   preview: { state: 'waiting' },
   error: { state: 'base', paused: true },
   ended: { state: 'base', paused: true },
@@ -76,11 +78,19 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
     ? `Opening ${state.targetLabel}…`
     : state.phase === 'thinking' && state.activity === 'running' && state.targetLabel
       ? `Running ${state.targetLabel}`
+      : state.phase === 'thinking' && state.activity === 'acting' && state.targetLabel
+        ? state.targetLabel + '…'
       : activityLabels[visualState];
   const microphone = state.phase === 'listening' ? 'Microphone on.' : 'Microphone off.';
   const answer = 'message' in state ? state.message : undefined;
   const offer = 'offer' in state ? state.offer : undefined;
   const attachment = 'attachment' in state ? state.attachment : undefined;
+  const plain = 'plain' in state && state.plain;
+  const acting = state.phase === 'thinking' && state.activity === 'acting';
+  /** A task is working or waiting for an answer, so Stop ends the task and not the session. */
+  const task = acting || ('task' in state && Boolean(state.task));
+  const agent = state.phase === 'preview' ? state.agent : undefined;
+  const markable = enableMarkup && !task;
   const streaming = state.phase === 'thinking' && state.activity === 'answering' && !!answer;
   const stopped = state.phase === 'error' || state.phase === 'ended';
   // Plain thinking and web search keep the previous answer on screen while the new request runs.
@@ -96,7 +106,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const scrollTurn = useRef<{ id: string; streaming: boolean; answer: string } | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<{ answer: string; copied: boolean }>();
   const feedback = copyFeedback?.answer === answer ? copyFeedback : undefined;
-  const hasCard = Boolean(answer || state.phase === 'preview');
+  const hasCard = Boolean(answer || acting || state.phase === 'preview');
 
   useEffect(() => {
     if (!copyFeedback) return;
@@ -119,7 +129,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       observer.disconnect();
       window.removeEventListener('resize', report);
     };
-  }, [hasCard, state.phase, setHitRegions, enableMarkup, Boolean(attachment)]);
+  }, [hasCard, state.phase, setHitRegions, markable, Boolean(attachment)]);
 
   useLayoutEffect(() => {
     const area = detail.current;
@@ -160,11 +170,29 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       aria-label="Yap Yap Desktop Assistant"
     >
       {hasCard && (
-        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={state.phase === 'preview' ? 'Command review' : 'Response'}>
+        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={acting ? 'Task' : agent ? 'Task review' : state.phase === 'preview' ? 'Command review' : 'Response'}>
+          {acting && (
+            <div className="yy-assistant-approval">
+              <p className="yy-assistant-command-title" dir="auto">{title}</p>
+              {state.destinations && (
+                <p className="yy-assistant-command-where">
+                  Using {state.destinations.text}{state.destinations.image ? ` and ${state.destinations.image}` : ''}
+                </p>
+              )}
+            </div>
+          )}
           {state.phase === 'preview' && (
-            <div className="yy-assistant-approval" role="group" aria-label="Command approval">
-            <p className="yy-assistant-command-title">{state.title}</p>
-            {state.click
+            <div className="yy-assistant-approval" role="group" aria-label={agent ? agent.kind === 'offer' ? 'Use your mouse and keyboard' : 'Step approval' : 'Command approval'}>
+            <p className="yy-assistant-command-title" dir={agent ? 'auto' : undefined}>{state.title}</p>
+            {agent ? (
+              // Everything here can come from the screen or the model, so it is only ever text.
+              <div id={commandId} className="yy-assistant-agent-card">
+                {state.command && <p className="yy-assistant-command-where" dir="auto">In {state.command}</p>}
+                {agent.says && <p dir="auto">The AI says: {agent.says}</p>}
+                {agent.text !== undefined && <code dir="auto" tabIndex={0} aria-label="Text to type">{agent.text}</code>}
+                {agent.notes.map(note => <p key={note}>{note}</p>)}
+              </div>
+            ) : state.click
               ? <p id={commandId} className="yy-assistant-command-where">In {state.command}</p>
               : <code id={commandId}>{state.command}</code>}
             {state.changes && (
@@ -180,7 +208,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 aria-describedby={commandId}
                 onClick={() => control('reject', state.token)}
               >
-                Cancel
+                {agent?.kind === 'offer' ? 'Not now' : 'Cancel'}
               </button>
               <button
                 type="button"
@@ -188,7 +216,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 aria-describedby={state.changes ? `${commandId} ${commandId}-changes` : commandId}
                 onClick={() => control('approve', state.token)}
               >
-                {state.click ? 'Click' : state.opening ? 'Open' : state.run ? 'Run' : 'Run command'}
+                {agent ? agent.kind === 'offer' ? 'Turn on' : 'Do it' : state.click ? 'Click' : state.opening ? 'Open' : state.run ? 'Run' : 'Run command'}
               </button>
             </div>
             </div>
@@ -207,6 +235,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
               >
                 {streaming
                   ? <LiveAnswer key={state.id} text={answer} />
+                  : plain ? <p className="yy-assistant-answer" dir="auto">{answer}</p>
                   // Finished answers render like Ask Anything's: models write lists, bold and code now and then.
                   : <AnswerMarkdown text={answer} className="yy-assistant-answer" />}
               </div>
@@ -231,6 +260,11 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 onClick={() => control('accept-offer', offer.token)}>
                 {offer.title}
               </button>
+            </div>
+          )}
+          {task && (
+            <div className="yy-assistant-offer">
+              <button type="button" className="yy-assistant-command-button yy-assistant-approve" onClick={() => control('stop-task')}>Stop</button>
             </div>
           )}
           <span className="yy-assistant-sr-only" aria-live="polite">
@@ -258,7 +292,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
         </section>
       )}
       <div className="yy-assistant-dock">
-        {enableMarkup && (
+        {markable && (
           <button ref={markup} type="button" className="yy-assistant-mark-screen" aria-label="Mark screen" title="Mark screen"
             onClick={() => control('mark-screen')}>
             <PenLine size={15} aria-hidden="true" />
@@ -268,8 +302,8 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           type="button"
           className="yy-assistant-orb"
           ref={orb}
-          aria-label={stopped ? 'Close assistant' : 'Stop assistant'}
-          title={stopped ? 'Close assistant' : 'Stop assistant (Esc)'}
+          aria-label={stopped ? 'Close assistant' : task ? 'Stop task' : 'Stop assistant'}
+          title={stopped ? 'Close assistant' : task ? 'Stop task (Esc)' : 'Stop assistant (Esc)'}
           disabled={!state.id}
           onClick={() => control('stop')}
         >

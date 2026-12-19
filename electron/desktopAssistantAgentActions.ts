@@ -641,7 +641,7 @@ function textLabel(text: string): string {
   return head.length < shown.length ? `${head}…` : head;
 }
 
-const isPaste = (combo: string) => {
+export const isPaste = (combo: string) => {
   const normal = normalizeCombo(combo);
   return !('error' in normal) && (normal.combo === 'ctrl+v' || normal.combo === 'ctrl+shift+v');
 };
