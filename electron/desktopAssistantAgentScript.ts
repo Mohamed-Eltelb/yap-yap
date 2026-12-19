@@ -437,6 +437,15 @@ function Show-Observation {
   }
   $chosen = [Collections.Generic.List[object]]::new()
   if ($focused) { $chosen.Add($focused) }
+  # When not everything fits, the fields come first: the risk rules have to see what the address bar holds. In a list of
+  # files every name is a field too.
+  if ($front.Count -ge 150) {
+    $fields = [Collections.Generic.List[object]]::new()
+    $others = [Collections.Generic.List[object]]::new()
+    foreach ($node in $front) { if ($node.AutomationId -notlike 'System.*' -and (Test-Editable $node)) { $fields.Add($node) } else { $others.Add($node) } }
+    $fields.AddRange($others)
+    $front = $fields
+  }
   foreach ($group in @($front, $texts, $hidden)) {
     foreach ($node in $group) { if ($chosen.Count -lt 150) { $chosen.Add($node) } else { $complete = $false } }
   }
@@ -557,7 +566,15 @@ function Get-Middle($node) {
   return @([int][Math]::Floor(($left + $right) / 2), [int][Math]::Floor(($top + $bottom) / 2))
 }
 
+# What a place that runs typed text holds has to be a folder. Without this, "C:\tools\x" could start x.exe.
+function Assert-Folder {
+  if (!$env:YAPYAP_AGENT_FOLDER) { return }
+  $folder = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_FOLDER))
+  if (![IO.Directory]::Exists($folder) -or [IO.DriveInfo]::new($folder.Substring(0, 3)).DriveType -eq 'Network') { Stop-With 'COMMAND' }
+}
+
 function Invoke-Click {
+  Assert-Folder
   $node = Find-Target
   if (!$node.Enabled) { Stop-With 'DISABLED' }
   $x, $y = Get-Middle $node
@@ -601,6 +618,7 @@ function Invoke-Click {
 }
 
 function Invoke-ClickAt {
+  Assert-Folder
   $x, $y = [int[]]($env:YAPYAP_AGENT_POINT -split ',')
   $recheck = {
     if ([YapYapAgent]::Frame($hwnd) -cne $env:YAPYAP_AGENT_FRAME -or [YapYapAgent]::RootAt($x, $y) -ne $hwnd) { return 'STALE' }
@@ -635,11 +653,7 @@ function Invoke-Keys {
   # Tab, Shift+Tab and Esc only leave a password field.
   if ($node -and $node.Password -and @('9', '16,9', '27') -notcontains $env:YAPYAP_AGENT_KEYS) { Stop-With 'SECRET' }
   if ($env:YAPYAP_AGENT_WAIT) { Wait-Go }
-  if ($env:YAPYAP_AGENT_FOLDER) {
-    # Without this, "C:\tools\x" could start x.exe.
-    $folder = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_FOLDER))
-    if (![IO.Directory]::Exists($folder) -or [IO.DriveInfo]::new($folder.Substring(0, 3)).DriveType -eq 'Network') { Stop-With 'COMMAND' }
-  }
+  Assert-Folder
   # Enter sends or opens what is in the field, so that has to be the text that was judged and shown.
   if ($env:YAPYAP_AGENT_VALUE) {
     if (!$node -or $node.Password -or (Get-Mark (Get-Text $node ${MARK_CAP})) -cne $env:YAPYAP_AGENT_VALUE) { Stop-With 'CHANGED' }

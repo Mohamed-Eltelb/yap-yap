@@ -569,6 +569,10 @@ it('sends what was in the field along with Enter, and only with Enter', async ()
   const explorer = { window: { hwnd: HWND, title: 'Files', process: 'explorer', dialog: false } };
   expect(await envFor({ name: 'Address Bar', value: 'cmd', mark }, 'enter', explorer)).toMatchObject({ env: undefined, result: { ok: false, kind: 'failed', reason: expect.stringContaining('local folder') } });
   expect((await envFor({ name: 'Address Bar', value: 'C:\\Users', mark }, 'enter', explorer)).env).toMatchObject({ YAPYAP_AGENT_VALUE: mark, YAPYAP_AGENT_FOLDER: Buffer.from('C:\\Users').toString('base64') });
+  const beside = seen([raw(1, { name: 'Back' }), raw(2, { kind: 'Edit', name: 'Address Bar', editable: true, value: 'C:\\Users' })], explorer);
+  const { driver, runScript } = setup('OK');
+  await driver.act({ action: 'click', element: 'e1' }, beside, signal);
+  expect(runScript.mock.calls.at(-1)?.[1]).toMatchObject({ YAPYAP_AGENT_FOLDER: Buffer.from('C:\\Users').toString('base64') });
   // A mark that is not one is dropped, and so is everything about a protected field.
   expect((await envFor({ value: 'cats', mark: '$(calc)' }, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: 'none' });
   expect(JSON.stringify(seen([raw(1, { kind: 'Edit', name: 'CVV', editable: true, value: '123', mark, valueCut: true })]))).not.toContain('bbb');

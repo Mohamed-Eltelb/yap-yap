@@ -299,6 +299,9 @@ const cases: Case[] = [
   { name: 'Enter in a message box that only offers its text as text', ...ENTER, before: "$search.HasValue = $false; $search.HasText = $true; $search.Text = 'hello'", then: "$search.Text = 'hullo'", said: 'CHANGED', sent: [] },
   { name: 'Enter in a password field never reads it', mode: 'keys', env: { KEYS: '13', VALUE: 'none' }, before: "[World]::Focus = New-Fake 'secret' @{ IsPassword = $true; HasValue = $true; Text = 'hunter2' }", said: 'SECRET', sent: [] },
   { name: 'Enter on the path of a folder that exists', mode: 'keys', env: { KEYS: '13', VALUE: 'now', FOLDER: b64('C:\\Windows\\System32') }, before: "$search.Text = 'C:\\Windows\\System32'", said: ['PRESSED', 'OK'], sent: ['combo:13'], tail: ['value:search', 'focused', 'cursor', 'held', 'front'] },
+  { name: 'a click beside the path of a folder that exists', ...click, env: { FOLDER: b64('C:\\Windows\\System32') }, said: clicked, sent: CLICK, tail: ['read:next', 'point', 'held', 'front', 'cursor'] },
+  { name: 'a click beside a path that is no folder', ...click, env: { FOLDER: b64('C:\\Windows\\System32\\cmd') }, said: 'COMMAND', sent: [] },
+  { name: 'a click on a point beside a path that is no folder', mode: 'click_at', env: { POINT: '150,320', FOLDER: b64('C:\\Windows\\System32\\cmd') }, said: 'COMMAND', sent: [] },
   { name: 'Enter on what is no folder', mode: 'keys', env: { KEYS: '13', VALUE: 'now', FOLDER: b64('C:\\Windows\\System32\\cmd') }, before: "$search.Text = 'C:\\Windows\\System32\\cmd'", said: 'COMMAND', sent: [] },
 
   // Where nobody can tell what has the focus
@@ -376,6 +379,7 @@ const cases: Case[] = [
   { name: 'a long text says that it is cut', mode: 'observe', before: "$search.Text = 'a' * 6000", said: /"valueCut":true/, sent: [] },
   { name: 'a field that is part of the app itself', mode: 'observe', before: "$search.Name = 'Address and search bar'", said: /^(?!.*"ownUi":false).*"ownUi":true/, sent: [] },
   { name: 'a field in a page, also inside a dialog there', mode: 'observe', before: "$page = New-Fake 'RootWebArea' @{ Kind = 'Document'; Name = 'News' }; $box = New-Fake 'box' @{ Kind = 'Pane'; Name = 'Sign up'; Dialog = $true; Parent = $page }; [World]::Focus = New-Fake 'urlbar-input' @{ Name = 'Address bar'; Parent = $box }; $window.Children.Clear(); [void]$window.Children.Add($page)", said: /^(?!.*urlbar-input[^}]*"ownUi":true)(?!.*"ownUi":true[^}]*urlbar-input)/, sent: [] },
+  { name: 'a field behind more controls than fit', mode: 'observe', before: "1..40 | ForEach-Object { $cell = New-Fake ('cell' + $_) @{ Name = 'Name'; HasValue = $true; Text = 'a.txt' }; $cell.AutomationId = 'System.ItemNameDisplay' }; 1..160 | ForEach-Object { $null = New-Fake ('many' + $_) @{ Kind = 'Button'; Name = 'Many' } }; $bar = New-Fake 'bar' @{ Name = 'Address Bar'; HasValue = $true; Text = 'cmd' }", said: /"name":"Address Bar"/, sent: [] },
   { name: 'a password field, whose text is never asked for', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; HasValue = $true }", said: /"password":true/, sent: [] },
   { name: 'a native password box that offers its text as its name', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; Name = 'swordfish7'; NativeWindowHandle = 9; ClassName = 'Edit' }; [World]::Focus = $secret", said: /^(?!.*swordfish7).*"password":true/, sent: [] },
   { name: 'a password box in a page keeps its label', mode: 'observe', before: "$secret = New-Fake 'secret' @{ IsPassword = $true; Name = 'Your password' }", said: /Your password/, sent: [] },
