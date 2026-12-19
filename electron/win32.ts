@@ -175,6 +175,12 @@ export function windowFrame(windowId: string): { left: number; top: number; righ
   return right > left && bottom > top ? { left, top, right, bottom } : undefined;
 }
 
+/** Whether there is anything of a window to see. A program's window can be in front for a moment before it is shown. */
+export function windowShown(windowId: string): boolean {
+  const hwnd = parseHwnd(windowId);
+  return hwnd !== undefined && !!load()?.IsWindowVisible(hwnd) && windowFrame(windowId) !== undefined;
+}
+
 /** Lets go of a mouse button, if Windows sees it as held. */
 export function releaseMouseButton(button: 'left' | 'right'): void {
   const [key, up] = button === 'left' ? [0x01, 0x0004] : [0x02, 0x0010];

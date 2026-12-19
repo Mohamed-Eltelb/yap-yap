@@ -32,6 +32,7 @@ function setup(output: string | ((mode: string) => string), more: Partial<Window
     pauseEscape: vi.fn(),
     cursor: () => at,
     foreground: () => HWND,
+    shown: () => true,
     release: vi.fn(),
     ...more,
     runScript,
@@ -461,6 +462,17 @@ describe('after opening an app', () => {
     // Not a window yet, and Yap Yap itself.
     for (const other of ['0', '', '5']) { t.setFront(other); expect(await t.after(500)).toBeUndefined(); }
     t.setFront('77');
+    expect(await t.after(150)).toEqual({ ok: true });
+  });
+
+  it('does not take a window that nobody can see yet for the app', async () => {
+    const shown = new Set<string>();
+    const t = open({ shown: (hwnd) => shown.has(hwnd) });
+    t.setFront('77'); // for some milliseconds, while the app builds its window
+    expect(await t.after(300)).toBeUndefined();
+    t.setFront(HWND);
+    expect(await t.after(4_000)).toBeUndefined();
+    t.setFront('77'); shown.add('77');
     expect(await t.after(150)).toEqual({ ok: true });
   });
 

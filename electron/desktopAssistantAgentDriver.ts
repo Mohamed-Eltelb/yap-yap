@@ -18,7 +18,7 @@ import {
 } from './desktopAssistantAgentActions';
 import { AGENT_BOOTSTRAP, AGENT_CODE_EDITORS, AGENT_NO_TYPING, AGENT_SCRIPT } from './desktopAssistantAgentScript';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
-import { foregroundWindow, releaseMouseButton } from './win32';
+import { foregroundWindow, releaseMouseButton, windowShown } from './win32';
 
 type Point = { x: number; y: number };
 /** `onReady` is asked when the script is running and waits for the go-ahead; false ends it without any input. */
@@ -36,6 +36,8 @@ export type WindowsAgentDriverDeps = {
   cursor(): Point | undefined;
   runScript?: RunScript;
   foreground?: () => string;
+  /** Whether a window can be seen already. */
+  shown?: (hwnd: string) => boolean;
   /** Lets go of the mouse button that a killed script left down. */
   release?: (button: 'left' | 'right') => void;
 };
@@ -322,6 +324,7 @@ function looksLikeApp(name: string, window: AgentObservation['window']): boolean
 export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
   const run = deps.runScript ?? runAgentScript;
   const foreground = deps.foreground ?? foregroundWindow;
+  const shown = deps.shown ?? windowShown;
   const release = deps.release ?? releaseMouseButton;
   /** Where the mouse was left. Undefined means nobody can tell, which counts as moved. */
   let leftAt = deps.cursor();
@@ -391,7 +394,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     const there = looksLikeApp(name, observation.window);
     for (let waited = 0; waited < (there ? OPEN_AGAIN_WAIT_MS : OPEN_WAIT_MS); waited += OPEN_POLL_MS) {
       const now = foreground();
-      if (windowId.test(now) && now !== before && !deps.ownWindow(now)) return { ok: true };
+      if (windowId.test(now) && now !== before && !deps.ownWindow(now) && shown(now)) return { ok: true };
       await pause(OPEN_POLL_MS, signal);
       if (signal.aborted) return WORDS.CANCELLED;
     }
