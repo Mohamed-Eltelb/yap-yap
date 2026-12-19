@@ -702,6 +702,8 @@ function isPlainAddress(element: AgentElement): boolean {
   // From here on it is either a search or something to ask about.
   // A name without a dot can be a computer in the office: "intranet/delete?id=4".
   if (STARTS_LIKE_ADDRESS.test(text) || text.startsWith('/') || /^[^\s/]+\/\S*[?#]\S*$/.test(text)) return false;
+  // Other hosts that a browser may still open: "my_app.example.com?delete=1", "[::1]?x=1".
+  if (/[?#]/.test(text) && /[.:[\u3002\uff0e\uff61]/.test(text.split(/\s/)[0])) return false;
   if (/^[a-z][a-z0-9+.-]*:/i.test(text) && !SEARCH_PREFIX.test(text)) return false;
   // "ana@example.com" opens example.com.
   return /\s/.test(text) || !text.includes('@');
@@ -976,7 +978,7 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       }
       const pressed = `${v('Pressing', 'Press')} ${comboLabel(action.combo)}`;
       if (form !== 'approval') return pressed + where;
-      if (target && /^(?:(?:ctrl|shift)\+)*(?!f\d)[a-z0-9]+$/.test(action.combo.toLowerCase())) {
+      if (target && (agentActionPresses(action) || /^(?:(?:ctrl|shift)\+)*(?!f\d)[a-z0-9]+$/.test(action.combo.toLowerCase()))) {
         return `${pressed} ${target.editable ? 'in' : 'on'} ${elementName(target)}${surroundings(target)}`;
       }
       return pressed + (agentActionPresses(action) ? ' on an unknown control' : '') + where;

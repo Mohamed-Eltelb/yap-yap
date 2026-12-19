@@ -858,6 +858,8 @@ describe('what Enter and Space act on', () => {
     expect(title('space', on({ kind: 'Button', name: 'OK' }, win('explorer', 'Delete this file?', true)))).toBe('Press Space on OK in Delete this file? (Explorer)');
     expect(title('enter', on({ name: 'File name', editable: true }, win('notepad', 'Save As', true)))).toBe('Press Enter in File name in Save As (Notepad)');
     expect(title('delete', on({ kind: 'ListItem', name: 'report.docx' }, win('explorer')))).toBe('Press Delete on report.docx in Explorer');
+    expect(title('alt+enter', on({ name: 'Message #general', editable: true, value: 'hi' }, win('discord')))).toBe('Press Alt+Enter in Message #general in Discord');
+    expect(title('ctrl+alt+enter', on({ kind: 'Button', name: 'Next' }))).toBe('Press Ctrl+Alt+Enter on Next in Chrome');
     expect(title('alt+f4', on({ kind: 'ListItem', name: 'report.docx' }, win('explorer')))).toBe('Press Alt+F4 in Explorer');
   });
 
@@ -1101,7 +1103,8 @@ describe('Enter in a browser’s address bar', () => {
 
   it.each(['javascript:alert(1)', 'javascript: alert(1)', 'JavaScript:void(0)', 'data:text/html,x', 'file:///C:/x', 'C:\\Windows\\x', 'chrome://settings/reset', 'about:config', 'view-source:https://example.com',
     'ms-settings:privacy', 'mailto:ana@example.com?body=hi', 'tel:123', 'https:example.com', 'https://user:pw@example.com', 'https://bank.com@example.com', 'ana@example.com', 'https://example.com/?q=1', 'example.com?logout',
-    'example.com/delete?id=4', 'example.com/#/pay', 'https://example.com/a?x=1 and more', 'example.com/a b?x=1', 'localhost:3000/?x=1', '\\\\server\\share', '//example.com/x', '/etc', 'intranet/delete?id=4', 'exam\u200bple.com', 'a\nb', 'https://example.com\\@x.com'])(
+    'example.com/delete?id=4', 'example.com/#/pay', 'https://example.com/a?x=1 and more', 'example.com/a b?x=1', 'localhost:3000/?x=1', '\\\\server\\share', '//example.com/x', '/etc', 'intranet/delete?id=4', 'exam\u200bple.com', 'a\nb', 'https://example.com\\@x.com',
+    'my_app.example.com?delete=1', 'my_app.example.com/delete?x=a b', 'example.com.?delete=1', 'example。com?delete=1', '[::1]?x=1', '[::1]/x?y=1 2', 'example。com/#pay now'])(
     'asks for “%s”', value => { expect(enter(value)).toBe('risky'); });
 
   it('asks when the address cannot be read whole', () => {
