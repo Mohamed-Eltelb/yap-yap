@@ -66,8 +66,13 @@ const words = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').to
  */
 export function desktopAssistantAppCoversRequest(name: string, request: string): boolean {
   const asked = /^(?:(?:can|could|would|will|you|please) )*(?:open|launch) (?:up )?(?:the )?(.+?)(?: (?:app|application|program))?(?: for me)?(?: please)?$/.exec(words(request).join(' '))?.[1];
-  const known = new Set(words(name));
-  return Boolean(asked) && asked!.split(' ').every(word => known.has(word));
+  const known: string[] = [...words(name)];
+  return Boolean(asked) && asked!.split(' ').every(word => {
+    // Each word of the name counts once: "open Snip and Sketch and snip" asks for more than the app.
+    const at = known.indexOf(word);
+    if (at >= 0) known.splice(at, 1);
+    return at >= 0;
+  });
 }
 
 /** Useful local offers when the answer provider is unavailable or gives only instructions. */

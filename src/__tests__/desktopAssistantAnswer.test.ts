@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boundDesktopAssistantAnswer, DESKTOP_ASSISTANT_ANSWER_LIMIT, withoutDesktopAssistantEcho } from '../utils/desktopAssistantAnswer';
+import { boundDesktopAssistantAnswer, desktopAssistantAppCoversRequest, DESKTOP_ASSISTANT_ANSWER_LIMIT, withoutDesktopAssistantEcho } from '../utils/desktopAssistantAnswer';
 
 describe('voice assistant answers', () => {
   it('keeps answers within the limit intact', () => {
@@ -47,4 +47,9 @@ describe('Markdown in assistant answers', () => {
   it('leaves single asterisks and underscores in paths and wildcards alone', () => {
     expect(boundDesktopAssistantAnswer('Delete *.log files in C:\\my_logs\\old_files.', false)).toBe('Delete *.log files in C:\\my_logs\\old_files.');
   });
+});
+
+it('takes an app for the whole request only when every word asked for is in its name, as often as it was said', () => {
+  for (const [name, request] of [['Snip & Sketch', 'open Snip and Sketch, please'], ['Snip & Sketch', 'Open snip'], ['Slack', 'can you open the Slack app']]) expect(desktopAssistantAppCoversRequest(name, request), request).toBe(true);
+  for (const request of ['open Snip and Sketch and snip', 'Open Snip and Sketch and sketch', 'open Snip and Sketch and draw']) expect(desktopAssistantAppCoversRequest('Snip & Sketch', request), request).toBe(false);
 });
