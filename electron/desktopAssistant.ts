@@ -966,7 +966,8 @@ export function createDesktopAssistant(deps: {
     return (await found.resolved.launch()).status === 'opened';
   }
 
-  async function openInstalledApp(id: string, name: string, review = false, several = false) {
+  async function openInstalledApp(id: string, name: string, review = false) {
+    const several = agentTask.known() && mayHoldSecondAction(name);
     if (!currentThinkingTurn(id) || (review ? working !== 'answering' : Boolean(working))) return;
     working = 'opening';
     update({ phase: 'thinking', id, activity: 'opening', message: lastResult });
@@ -977,8 +978,9 @@ export function createDesktopAssistant(deps: {
       if (!found) return;
       let approximate = false;
       // Only an app with exactly that name is opened: a similar one would open and drop the rest of the request.
-      if (several && !('resolved' in found) && !('message' in found)) { askOwner(id); return; }
-      if ('missing' in found) {
+      // When the name came from the owner itself, it is not asked again.
+      if (several && !review && !('resolved' in found) && !('message' in found)) { askOwner(id); return; }
+      if ('missing' in found && !several) {
         // Not an exact Start menu name: match it against the installed names ("comet browser" → Comet).
         const [classic, registered] = await Promise.all([
           classicAppCatalog().eligibleLabels(current),
@@ -1013,7 +1015,7 @@ export function createDesktopAssistant(deps: {
         nextTurn('Couldn’t check installed apps. Try again.');
       }
     } catch {
-      if (current() && several) askOwner(id);
+      if (current() && several && !review) askOwner(id);
       else if (current()) nextTurn('Could not check installed apps. Try again.');
     }
   }
@@ -1114,7 +1116,7 @@ export function createDesktopAssistant(deps: {
         case 'diagnostic': showActionPreview(id, { diagnostic: request.diagnostic }); break;
         case 'app-query': void findInstalledApps(id, request.query); break;
         case 'open-target': void openCommand(id, request.command); break;
-        case 'open-app': void openInstalledApp(id, request.name, false, tasks && mayHoldSecondAction(request.name)); break;
+        case 'open-app': void openInstalledApp(id, request.name); break;
         case 'mark-screen': startDrawing(); break;
         case 'highlight': void highlight(id, request.label); break;
         case 'click': void previewControlClick(id, request.label, tasks); break;

@@ -207,6 +207,19 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       await flush();
       expect(t.of('ask')).toHaveLength(1);
       expect(mocks.launched).toEqual([]);
+      // Not a card for Discord either, which would drop the rest of the request after all.
+      expect(t.state()).toMatchObject({ phase: 'starting', message: 'I couldn’t find an installed app called “discord and leave the call”. Say “list my apps” to see what I can open.' });
+    });
+
+    it('opens no app once the same request became a task or an offer', async () => {
+      const { t, id } = await spoken(setting, 'open Discord and leave the call');
+      t.tell({ phase: setting === 'on' ? 'propose-task' : 'task-offer', id, task: 'task-1', destinations: TO });
+      await flush();
+      const before = t.state();
+      t.tell({ phase: 'propose-app', id, name: 'Discord' });
+      await flush();
+      expect(t.state()).toEqual(before);
+      expect(mocks.launched).toEqual([]);
     });
 
     it('can start the task or the offer from such a request', async () => {
