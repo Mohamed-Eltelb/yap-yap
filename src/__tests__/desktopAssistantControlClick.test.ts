@@ -121,3 +121,17 @@ it.skipIf(process.platform !== 'win32')('never clicks once the mouse was moved o
     'covered|20|', // the point is off every display
   ]);
 }, 20_000);
+
+it('tells a risky control apart from one that is not there', async () => {
+  const probe = vi.fn().mockResolvedValue(`${stamp}\nContinue\nCheckout - Shop - Chrome`);
+  const click = createDesktopAssistantControlClick({ foreground: () => '55', probe });
+  expect(await click.check('55', 'Continue', () => true, signal)).toBe('risky');
+  expect(await click.inspect('55', 'Continue', () => true, signal)).toBeUndefined();
+  expect(await click.check('55', 'Send', () => true, signal)).toBe('risky');
+  probe.mockResolvedValue(`${stamp}\nDelete account\nMail`);
+  expect(await click.check('55', 'Account', () => true, signal)).toBe('risky');
+  probe.mockResolvedValue('');
+  expect(await click.check('55', 'Nope', () => true, signal)).toBeUndefined();
+  probe.mockResolvedValue(found);
+  expect(await click.check('55', 'Reload', () => true, signal)).toMatchObject({ name: expect.any(String) });
+});

@@ -12,7 +12,7 @@ import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './
 import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
 import { desktopAssistantHighlightLabel, desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName, type DesktopAssistantAppResult } from './desktopAssistantAppCatalog';
-import { desktopAssistantRequest, mayHoldSecondAction } from './desktopAssistantRequest';
+import { desktopAssistantRequest, isRiskyDesktopAssistantControl, mayHoldSecondAction } from './desktopAssistantRequest';
 import { clearDesktopAssistantGlass, setDesktopAssistantGlass } from './desktopAssistantGlass';
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
@@ -88,6 +88,8 @@ export function createDesktopAssistant(deps: {
   let turnApproval: DesktopAssistantCommandApproval = 'ask';
   /** What the user asked this turn, so a control can be picked by description. */
   let turnRequest: string | undefined;
+  /** This turn's click was refused as risky, so a task that comes from it asks before every press. */
+  let turnRefusedClick = false;
   let controlPick: { id: string; names: Set<string>; done(name?: string): void } | undefined;
   let rearming = false;
   let lastResult: string | undefined;
@@ -222,6 +224,7 @@ export function createDesktopAssistant(deps: {
     appPages = undefined;
     commandTurn = undefined;
     turnRequest = undefined;
+    turnRefusedClick = false;
     approval.clear();
     commandAbort?.abort();
     commandAbort = undefined;
@@ -299,6 +302,7 @@ export function createDesktopAssistant(deps: {
     // Every outcome joins the follow-up history, not only answers the model wrote.
     if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX) });
     turnRequest = undefined;
+    turnRefusedClick = false;
     approval.clear();
     if (message !== undefined) lastResult = message;
     const id = randomUUID();
@@ -546,9 +550,14 @@ export function createDesktopAssistant(deps: {
     const current = () => currentThinkingTurn(id) && deps.canStart();
     const sameWindow = () => !abort.signal.aborted && foregroundWindow() === hwnd;
     try {
-      const target = await controlClick.inspect(hwnd, label, current, abort.signal);
+      const checked = await controlClick.check(hwnd, label, current, abort.signal);
       if (!currentThinkingTurn(id)) return;
-      if (!target && tasks && current()) { askOwner(id); return; }
+      const target = checked === 'risky' ? undefined : checked;
+      if (!target && tasks && current()) {
+        turnRefusedClick = checked === 'risky';
+        askOwner(id);
+        return;
+      }
       if (tasks) sendToOwner({ kind: 'discard-speech', id });
       const geometry = target && highlightBounds(target);
       if (!target || !geometry) {
@@ -1084,6 +1093,7 @@ export function createDesktopAssistant(deps: {
       sessionClock.verifyActivity();
       timeWork();
       turnRequest = msg.text.trim();
+      turnRefusedClick = false;
       turnApproval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
       commandTurn = { id, session, request: turnRequest, attempts: new Set(), steps: [] };
       if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
@@ -1105,6 +1115,8 @@ export function createDesktopAssistant(deps: {
       // What one click cannot do may be a task. The owner answers with a task, or with the offer to turn tasks on.
       const tasks = agentTask.known();
       const asTask = request.kind === 'click-unavailable' && 'task' in request && tasks;
+      const oneButton = asTask && 'label' in request ? request.label : undefined;
+      if (asTask) turnRefusedClick = isRiskyDesktopAssistantControl(turnRequest);
       if (!asTask && !(request.kind === 'click' && tasks) && request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
         sendToOwner({ kind: 'discard-speech', id });
       }
@@ -1121,7 +1133,7 @@ export function createDesktopAssistant(deps: {
         case 'highlight': void highlight(id, request.label); break;
         case 'click': void previewControlClick(id, request.label, tasks); break;
         case 'click-own-settings': void previewOwnedClick(id); break;
-        case 'click-unavailable': if (asTask) askOwner(id); else nextTurn('I click one named button or link at a time, and never ones that delete, send, pay, install or sign in. Click it yourself, or name another control.'); break;
+        case 'click-unavailable': if (oneButton) void previewControlClick(id, oneButton, tasks); else if (asTask) askOwner(id); else nextTurn('I click one named button or link at a time, and never ones that delete, send, pay, install or sign in. Click it yourself, or name another control.'); break;
         case 'ask': askOwner(id); break;
       }
     } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {
@@ -1150,7 +1162,7 @@ export function createDesktopAssistant(deps: {
       else nextTurn('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
     } else if ((msg.phase === 'propose-task' || msg.phase === 'task-offer') && currentThinkingTurn(id) && working === 'answering' && turnRequest) {
       // The task is what the user said, never text from this message.
-      agentTask.propose(msg, turnRequest);
+      agentTask.propose(msg, turnRequest, turnRefusedClick);
       if (agentTask.active()) working = 'agent';
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
       startDrawing();

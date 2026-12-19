@@ -35,8 +35,11 @@ export function desktopAssistantRequest(transcript: string) {
     // Coordinates and "it" name nothing a task could look for either.
     const vague = /^(?:at |it$|this$|that$)/i.test(target);
     // `task` marks what only agent mode can do: several steps, or a control that needs the user's yes first.
-    if (!vague && (compound.test(target) || isRiskyDesktopAssistantControl(target))) return { kind: 'click-unavailable', task: true } as const;
-    if (!label || vague || !/^\p{L}[\p{L}\p{N} ._'’()+&-]*$/u.test(label)) {
+    const named = label && /^\p{L}[\p{L}\p{N} ._'’()+&-]*$/u.test(label);
+    if (!vague && isRiskyDesktopAssistantControl(target)) return { kind: 'click-unavailable', task: true } as const;
+    // `label`: one button can be called "Save and close", so the caller may look for it first.
+    if (!vague && compound.test(target)) return { kind: 'click-unavailable', task: true, ...(named ? { label } : {}) } as const;
+    if (!named || vague) {
       return !vague && mayHoldSecondAction(target) ? { kind: 'click-unavailable', task: true } as const : { kind: 'click-unavailable' } as const;
     }
     return { kind: 'click', label } as const;

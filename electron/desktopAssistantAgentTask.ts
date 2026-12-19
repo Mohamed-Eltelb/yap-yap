@@ -55,6 +55,8 @@ type Task = {
   /** The user's own words. */
   request: string;
   destinations: AgentDestinations;
+  /** Decided by main from the user's words and the window. Nothing the owner or the model sends can change it. */
+  askBeforePressing: boolean;
   stage: 'offer' | 'confirming' | 'running';
   nonce?: string;
   timer?: ReturnType<typeof setTimeout>;
@@ -237,7 +239,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
           }
         },
       };
-      message = (await runDesktopAssistantAgent(task.request, withGlow, hooks, task.abort.signal)).message;
+      message = (await runDesktopAssistantAgent(task.request, withGlow, hooks, task.abort.signal, task.askBeforePressing)).message;
     } catch {
       message = 'Something went wrong, so I stopped.';
     }
@@ -302,7 +304,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         && host.turn()?.session === task.session && host.turn()?.id === task.id) void run(task);
       else end(task, SAY.notEnabled);
     },
-    propose(msg: Extract<AssistantOwnerUpdate, { phase: 'propose-task' | 'task-offer' }>, request: string) {
+    propose(msg: Extract<AssistantOwnerUpdate, { phase: 'propose-task' | 'task-offer' }>, request: string, askBeforePressing = false) {
       const turn = host.turn();
       const destinations = destinationsFrom(msg.destinations);
       if (current || !turn || typeof msg.task !== 'string' || !msg.task || msg.task.length > 100) return;
@@ -312,7 +314,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         host.finish(SAY.notStarted);
         return;
       }
-      const task: Task = { task: msg.task, id: turn.id, session: turn.session, request, destinations, stage: 'offer', abort: new AbortController() };
+      const task: Task = { task: msg.task, id: turn.id, session: turn.session, request, destinations, askBeforePressing, stage: 'offer', abort: new AbortController() };
       current = task;
       host.pauseIdle();
       // Pressing a card must not itself move the focus away from the window the task is about.

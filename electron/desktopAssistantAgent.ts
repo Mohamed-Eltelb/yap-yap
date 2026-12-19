@@ -2,6 +2,7 @@
 // act, and look again. It is plain TypeScript over an injected driver and hooks, so it never touches Electron or
 // Windows and is tested with fakes. It never rejects: every ending is a result the panel can show.
 import {
+  agentActionPresses,
   agentActionRisk,
   describeAgentAction,
   parseAgentAction,
@@ -85,6 +86,8 @@ export async function runDesktopAssistantAgent(
   driver: AgentDriver,
   hooks: AgentHooks,
   signal: AbortSignal,
+  /** The task came from a click that was refused as risky, so nothing is pressed without a card. */
+  askBeforePressing = false,
 ): Promise<AgentResult> {
   const history: AgentStep[] = [];
   let steps = 0;
@@ -262,7 +265,7 @@ export async function runDesktopAssistantAgent(
 
       const risk = agentActionRisk(action, current);
       if (risk === 'blocked') return result('failed', SAY.blocked);
-      if (risk === 'risky') {
+      if (risk === 'risky' || (askBeforePressing && agentActionPresses(action))) {
         const approvalLabel = describeAgentAction(action, current, 'approval');
         const answer = await waitOnUser((s) => hooks.approve(action, approvalLabel, current, s));
         if (answer.kind === 'aborted') return endedResult();

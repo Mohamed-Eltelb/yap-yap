@@ -122,7 +122,7 @@ const tidy = (text: string, max: number) => {
   return clean.length > max ? clean.slice(0, max - 1).trimEnd() + '…' : clean;
 };
 
-function parseTarget(hwnd: string, label: string, output: string): ClickTarget | undefined {
+function parseTarget(hwnd: string, label: string, output: string): ClickTarget | 'risky' | undefined {
   if (output.length > 1_200) return undefined;
   const [stamp = '', rawName = '', rawWindow = ''] = output.split(/\r?\n/);
   const match = targetStamp.exec(stamp.trim());
@@ -134,7 +134,8 @@ function parseTarget(hwnd: string, label: string, output: string): ClickTarget |
   // The label matched by name, but re-check what the control actually calls itself.
   // "OK" in a "Delete this file?" dialog is still a delete, so the window title counts too.
   const window = tidy(rawWindow, 80);
-  if (!name || isRiskyDesktopAssistantControl(name) || isRiskyDesktopAssistantControl(window)) return undefined;
+  if (!name) return undefined;
+  if (isRiskyDesktopAssistantControl(name) || isRiskyDesktopAssistantControl(window)) return 'risky';
   return Object.freeze({ hwnd, label, stamp: stamp.trim(), left, top, right, bottom, name, window });
 }
 
@@ -142,23 +143,30 @@ export function createDesktopAssistantControlClick(deps: Deps = { foreground: fo
   const prepared = new WeakSet<ClickTarget>();
   const stillActive = (hwnd: string, current: () => boolean, signal: AbortSignal) =>
     !signal.aborted && current() && deps.foreground() === hwnd;
+  /** Like `inspect`, but says when a control is refused as risky, which is not the same as not being there. */
+  async function check(hwnd: string, label: string, current: () => boolean, signal: AbortSignal): Promise<ClickTarget | 'risky' | undefined> {
+    const clean = desktopAssistantHighlightLabel(label);
+    if (!clean || !windowId.test(hwnd) || !stillActive(hwnd, current, signal)) return undefined;
+    if (isRiskyDesktopAssistantControl(clean)) return 'risky';
+    try {
+      const target = parseTarget(hwnd, clean, await deps.probe(hwnd, clean, 'inspect', signal));
+      if (!target || !stillActive(hwnd, current, signal)) return undefined;
+      if (target !== 'risky') prepared.add(target);
+      return target;
+    } catch { return undefined; }
+  }
   return {
+    check,
     async inspect(hwnd: string, label: string, current: () => boolean, signal: AbortSignal) {
-      const clean = desktopAssistantHighlightLabel(label);
-      if (!clean || !windowId.test(hwnd) || isRiskyDesktopAssistantControl(clean) || !stillActive(hwnd, current, signal)) return undefined;
-      try {
-        const target = parseTarget(hwnd, clean, await deps.probe(hwnd, clean, 'inspect', signal));
-        if (!target || !stillActive(hwnd, current, signal)) return undefined;
-        prepared.add(target);
-        return target;
-      } catch { return undefined; }
+      const target = await check(hwnd, label, current, signal);
+      return target === 'risky' ? undefined : target;
     },
     /** One approval, one activation: a target can only be used once. */
     async activate(target: ClickTarget, current: () => boolean, signal: AbortSignal) {
       if (!prepared.delete(target) || !stillActive(target.hwnd, current, signal)) return false;
       try {
         const again = parseTarget(target.hwnd, target.label, await deps.probe(target.hwnd, target.label, 'inspect', signal));
-        if (again?.stamp !== target.stamp || !stillActive(target.hwnd, current, signal)) return false;
+        if (!again || again === 'risky' || again.stamp !== target.stamp || !stillActive(target.hwnd, current, signal)) return false;
         const done = await deps.probe(target.hwnd, target.label, 'invoke', signal, target.stamp);
         return done === 'clicked' || done === 'invoked';
       } catch { return false; }

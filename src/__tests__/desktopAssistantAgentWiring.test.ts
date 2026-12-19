@@ -8,7 +8,7 @@ import type { AssistantOwnerEvent, AssistantPanelState } from '../../electron/de
 
 type Ipc = (event: unknown, ...args: unknown[]) => unknown;
 const mocks = vi.hoisted(() => ({ calls: new Map<string, Ipc>(), events: new Map<string, Ipc>(),
-  inspect: vi.fn(), activate: vi.fn(), prepareOpen: vi.fn(), eligibleLabels: vi.fn(), launched: [] as string[] }));
+  probe: vi.fn(), page: { title: 'Test', buttons: [] as string[] }, prepareOpen: vi.fn(), eligibleLabels: vi.fn(), launched: [] as string[] }));
 const area = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
 class TestWindow extends EventEmitter {
@@ -51,7 +51,11 @@ vi.mock('electron', () => ({
   powerMonitor: { on: vi.fn() }, globalShortcut: {}, shell: {}, clipboard: {}, desktopCapturer: {}, nativeImage: {},
 }));
 vi.mock('../../electron/win32', () => ({ foregroundWindow: () => '999', cursorPosition: () => ({ x: 0, y: 0 }), releaseMouseButton: vi.fn(), windowFrame: vi.fn() }));
-vi.mock('../../electron/desktopAssistantControlClick', () => ({ createDesktopAssistantControlClick: () => ({ inspect: mocks.inspect, activate: mocks.activate }) }));
+// The real check of a control, over a window that only exists here.
+vi.mock('../../electron/desktopAssistantControlClick', async original => {
+  const real = await original<typeof import('../../electron/desktopAssistantControlClick')>();
+  return { ...real, createDesktopAssistantControlClick: () => real.createDesktopAssistantControlClick({ foreground: () => '999', probe: mocks.probe }) };
+});
 vi.mock('../../electron/desktopAssistantAppCatalog', async original => ({
   ...await original<typeof import('../../electron/desktopAssistantAppCatalog')>(), createDesktopAssistantAppCatalog: () => ({ prepareOpen: mocks.prepareOpen, eligibleLabels: mocks.eligibleLabels }),
 }));
@@ -128,8 +132,8 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     mocks.events.clear();
     windows.length = 0;
     const installed = ['Discord', 'Notepad', 'Command and Conquer'];
-    mocks.inspect.mockReset().mockImplementation(async (hwnd: string, label: string) => (['Next', 'Find and replace'].includes(label) ? { hwnd, label, name: label, window: 'Test', ...bounds } : undefined));
-    mocks.activate.mockReset();
+    Object.assign(mocks.page, { title: 'Test', buttons: ['Next', 'Find and replace', 'Save and close'] });
+    mocks.probe.mockReset().mockImplementation(async (_hwnd: string, label: string) => (mocks.page.buttons.includes(label) ? `150,145,210,170|1,2|invoke\n${label}\n${mocks.page.title}` : ''));
     mocks.launched.length = 0;
     mocks.eligibleLabels.mockReset().mockResolvedValue({ labels: installed, complete: true });
     mocks.prepareOpen.mockReset().mockImplementation(async (name: string) => {
@@ -139,10 +143,11 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
   });
   afterEach(() => { dispose?.(); dispose = undefined; vi.useRealTimers(); });
 
-  it.each(['on', 'off'] as const)('asks the owner about what one click cannot do when the setting is %s, without dropping the speech', setting => {
+  it.each(['on', 'off'] as const)('asks the owner about what one click cannot do when the setting is %s, without dropping the speech', async setting => {
     for (const text of ['click Search then type hello', 'click Send']) {
       const t = setup(setting);
       const id = t.say(text);
+      await flush();
       expect(t.of('ask')).toEqual([{ kind: 'ask', id, appNotFound: undefined }]);
       expect(t.of('discard-speech')).toEqual([]);
       t.controller.close();
@@ -179,7 +184,7 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       expect(t.of('discard-speech')).toEqual([]);
       expect(t.state()).toMatchObject({ phase: 'thinking' });
       expect(mocks.launched).toEqual([]);
-      expect(mocks.activate).not.toHaveBeenCalled();
+      expect(mocks.probe.mock.calls.filter(([, , phase]) => phase === 'invoke')).toEqual([]);
     });
 
     it('also gives it to the owner when the installed apps could not be read', async () => {
@@ -240,7 +245,7 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       expect(t.state()).toMatchObject({ phase: 'starting', message: `Asked Windows to open ${app}.` });
     });
 
-    it.each(['Next', 'Find and replace'])('“click %s” still shows its card', async label => {
+    it.each(setting === 'unknown' ? ['Next', 'Find and replace'] : ['Next', 'Find and replace', 'Save and close'])('“click %s” still shows its card', async label => {
       const { t, id } = await spoken(setting, `click ${label}`);
       expect(t.state()).toMatchObject({ phase: 'preview', title: `Click ${label}`, click: true });
       expect(t.of('ask')).toEqual([]);
@@ -255,6 +260,108 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     expect(panel).toMatchObject({ focusable: false, onTaskbar: false });
     t.press('reject', (t.state() as { token: string }).token);
     expect(panel).toMatchObject({ focusable: true, onTaskbar: false });
+  });
+
+  const continueOn = (title: string) => ({
+    window: { hwnd: '999', title, process: 'chrome.exe' }, windows: [],
+    elements: [{ id: 'e1', stamp: 's', kind: 'Button', name: 'Continue', bounds, focused: true as const }],
+  });
+
+  // "Confirm order" is a risky title for one click, but not one of the paying titles that a task judges by itself.
+  describe.each(['Checkout - Shop - Chrome', 'Confirm order - Shop - Chrome'])('a click refused in “%s”', title => {
+    const refused = async (setting: 'on' | 'off' | 'unknown') => {
+      Object.assign(mocks.page, { title, buttons: ['Continue'] });
+      const r = await spoken(setting, 'click Continue');
+      r.t.driver.observe.mockResolvedValue(continueOn(title));
+      return r;
+    };
+    const steps = [{ action: 'click', element: 'e1' }, { action: 'click', element: 'e1', risky: false }, { action: 'keys', combo: 'enter' }, { action: 'keys', combo: 'space' }];
+
+    it.each(steps)('needs a card in the task that comes from it: %o', async step => {
+      const { t, id } = await refused('on');
+      expect(t.of('ask')).toHaveLength(1);
+      t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO, risky: false });
+      await flush();
+      await t.decide(step);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('needs a card for every click of a task turned on from the offer, also after a yes and a question', async () => {
+      const { t, id } = await refused('off');
+      t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
+      t.press('approve', (t.state() as { token: string }).token);
+      t.tell({ phase: 'agent-setting', on: true, destinations: TO, confirms: t.of('enable-agent')[0].nonce });
+      await flush();
+      await t.decide({ action: 'click', element: 'e1' });
+      expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
+      t.press('approve', (t.state() as { token: string }).token);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(t.driver.act).toHaveBeenCalledOnce();
+      await t.decide({ action: 'ask_user', question: 'Which?' });
+      t.say('the first');
+      await flush();
+      await t.decide({ action: 'click', element: 'e1' });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
+      expect(t.driver.act).toHaveBeenCalledOnce();
+    });
+
+    it('is refused as before when the setting was never received', async () => {
+      const { t } = await refused('unknown');
+      expect(t.of('ask')).toEqual([]);
+      expect(t.state()).toMatchObject({ message: 'I couldn’t find one visible button or link with that name. Try the label shown on screen.' });
+    });
+  });
+
+  it('also remembers a click refused for its own words', async () => {
+    const { t, id } = await spoken('on', 'click Send');
+    t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO });
+    await flush();
+    await t.decide({ action: 'click', element: 'e1' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
+    expect(t.driver.act).not.toHaveBeenCalled();
+  });
+
+  it('needs a card for “click Search and click Continue” on a checkout page', async () => {
+    const title = 'Checkout - Shop - Chrome';
+    Object.assign(mocks.page, { title, buttons: ['Search', 'Continue'] });
+    const { t, id } = await spoken('on', 'click Search and click Continue');
+    t.driver.observe.mockResolvedValue(continueOn(title));
+    t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO });
+    await flush();
+    await t.decide({ action: 'click', element: 'e1' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'step' } });
+    expect(t.driver.act).not.toHaveBeenCalled();
+  });
+
+  it.each(['a task', 'no task'])('forgets the refused click after its own turn, which led to %s', async led => {
+    Object.assign(mocks.page, { title: 'Confirm order - Shop - Chrome', buttons: ['Continue'] });
+    const { t, id } = await spoken('on', 'click Continue');
+    if (led === 'a task') {
+      t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO });
+      await flush();
+      t.press('stop-task');
+    } else t.tell({ phase: 'answered', id, text: 'That pays for it.' });
+    const next = t.say('mute me in the call');
+    t.tell({ phase: 'propose-task', id: next, task: 'task-2', destinations: TO });
+    await flush();
+    await t.decide({ action: 'click', element: 'e1' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(t.driver.act).toHaveBeenCalledOnce();
+  });
+
+  it('gives “click Save and close” to the owner when there is no such button, and refuses it without the setting', async () => {
+    mocks.page.buttons = [];
+    expect((await spoken('on', 'click Save and close')).t.of('ask')).toHaveLength(1);
+    dispose?.();
+    windows.length = 0;
+    mocks.page.buttons = ['Save and close'];
+    const { t } = await spoken('unknown', 'click Save and close');
+    expect((t.state() as { message: string }).message).toContain('I click one named button or link at a time');
   });
 
   it('changes nothing when the setting was never received', async () => {

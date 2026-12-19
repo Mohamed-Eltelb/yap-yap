@@ -441,6 +441,17 @@ const AGENT_RISKY = new RegExp(
 /** Whether plain text (already through judgedText) asks for a card. */
 const wordsRisky = (plain: string) => isRiskyDesktopAssistantControl(plain) || AGENT_RISKY.test(plain) || isDisguised(plain, false);
 
+// A window whose title says it is about paying: there a plain "Continue" can be the step that pays.
+const PAYING_TITLE = new RegExp(
+  '\\b(?:' + [
+    'check(?:ing)?[\\s-]*outs?', 'payments?', 'pay(?:ing)?', 'purchas(?:e|es|ing)', 'buy(?:ing)?', 'billing',
+    'plac(?:e|ing)\\s+(?:\\w+\\s+){0,2}orders?', 'orders?\\s+summar(?:y|ies)',
+  ].join('|') + ')\\b', 'i');
+// Kinds whose own name says what a click does. Anything else presses something, or could: old apps show buttons as panes.
+const NAMED_KINDS = new Set([
+  'listitem', 'tabitem', 'treeitem', 'dataitem', 'headeritem', 'hyperlink', 'checkbox', 'radiobutton', 'combobox', 'edit', 'slider', 'spinner', 'text',
+]);
+
 // Kinds whose Arabic, Chinese or other non-Latin names are judged by the same words: choosing a chat or a tab is not an act.
 const PLAIN_KINDS = new Set(['listitem', 'treeitem', 'tabitem']);
 
@@ -464,6 +475,8 @@ function clickConcern(element: AgentElement, observation: AgentObservation, proc
     const plain = judgedText(text);
     if (plain && (wordsRisky(plain) || (!plainKind && hasOnlyForeignLetters(plain)))) return { why: plain };
   }
+  const title = judgedText(observation.window.title);
+  if (PAYING_TITLE.test(title) && !NAMED_KINDS.has(judgedText(element.kind).toLowerCase())) return { why: title };
   return 'safe';
 }
 const clickRisk = (element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' =>
@@ -528,6 +541,14 @@ function typeRisk(action: Extract<AgentAction, { action: 'type' }>, observation:
 
 const typeTargets = (action: { element?: string }, observation: AgentObservation) =>
   action.element !== undefined ? observation.elements.filter((e) => e.id === action.element) : observation.elements.filter((e) => e.focused);
+
+/** A click, or a key that can press what has the focus. */
+export function agentActionPresses(action: AgentAction): boolean {
+  if (action.action === 'click' || action.action === 'click_at') return true;
+  if (action.action !== 'keys') return false;
+  const normal = normalizeCombo(action.combo);
+  return 'error' in normal || normal.key === 'enter' || normal.key === 'space';
+}
 
 export function agentActionRisk(action: AgentAction, observation: AgentObservation): 'risky' | 'blocked' | 'safe' {
   try {

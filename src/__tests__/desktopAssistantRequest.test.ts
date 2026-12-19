@@ -28,6 +28,8 @@ it('routes one named control to an approved click and refuses risky or chained c
   expect(desktopAssistantRequest('Click the Windows Settings Back button.')).toEqual({ kind: 'click', label: 'Windows Settings Back button' });
   expect(desktopAssistantRequest('Click at 280, 100.')).toEqual({ kind: 'click-unavailable' });
   expect(desktopAssistantRequest('Press Delete account.')).toEqual({ kind: 'click-unavailable', task: true });
+  // A button can be called this, so the caller looks for it first.
+  expect(desktopAssistantRequest('Click Save and close.')).toEqual({ kind: 'click-unavailable', task: true, label: 'Save and close' });
   expect(desktopAssistantRequest('Click Save then click Buy.')).toEqual({ kind: 'click-unavailable', task: true });
   expect(desktopAssistantRequest('Click Search, then type “hello world”')).toEqual({ kind: 'click-unavailable', task: true });
   expect(desktopAssistantRequest('Click Search, type hello.')).toEqual({ kind: 'click-unavailable', task: true });

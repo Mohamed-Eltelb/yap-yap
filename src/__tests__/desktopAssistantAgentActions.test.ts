@@ -691,3 +691,29 @@ describe('review fixes', () => {
     expect(failures.slice(0, 20)).toEqual([]);
   });
 });
+
+describe('a window about paying', () => {
+  const on = (title: string, kind = 'Button', name = 'Continue') => obs([el({ id: 'e1', kind, name, focused: true })], win('chrome', title));
+  const press = [{ action: 'click', element: 'e1' }, { action: 'keys', combo: 'enter' }, { action: 'keys', combo: 'space' }] as AgentAction[];
+
+  it('asks before a button is pressed, whatever the button is called', () => {
+    for (const title of ['Checkout - Shop - Chrome', 'Check out', 'Payment', 'Your payments', 'Pay', 'Paying', 'Purchase', 'Purchasing', 'Buy now', 'Buying', 'Billing',
+      'Place order', 'Place your order - Shop', 'Order summary', 'CHECK\u00adOUT', 'Ｐａｙｍｅｎｔ']) {
+      for (const name of ['Continue', 'Next']) for (const action of press) expect(risk(action, on(title, 'Button', name)), title).toBe('risky');
+    }
+    for (const kind of ['SplitButton', 'MenuItem', 'Pane', 'Custom', '', 'Something new']) expect(risk(press[0], on('Checkout', kind)), kind).toBe('risky');
+    expect(describeAgentAction(press[0], on('Checkout - Shop'), 'approval')).toBe('Click Continue in Checkout - Shop (Chrome)');
+  });
+
+  it('judges what is only chosen by its own name', () => {
+    for (const kind of ['ListItem', 'TabItem']) {
+      expect(risk(press[0], on('Checkout - Shop', kind, 'Delivery')), kind).toBe('safe');
+      expect(risk(press[0], on('Checkout - Shop', kind, 'Pay now')), kind).toBe('risky');
+    }
+  });
+
+  it('is not fooled by words that only look alike, or by other risky words in a title', () => {
+    for (const title of ['Playback', 'Repay', 'Payload viewer', 'Display settings', 'Keyboard layout', 'Buyer guide', 'Check the outline', 'Sort order',
+      'How to delete a file - Chrome']) for (const action of press) expect(risk(action, on(title, 'Button', 'Next')), title).toBe('safe');
+  });
+});
