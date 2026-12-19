@@ -92,7 +92,8 @@ function parseElement(value: unknown): Parsed | undefined {
   const bounds = parseRect(raw.box);
   if (!stamp || !stampFormat.test(stamp) || !kind || !/^[A-Za-z]+$/.test(kind) || name === undefined || automationId === undefined
     || context === undefined || !bounds) return undefined;
-  const editable = raw.editable === true;
+  // Firefox says that its address bar is a list to choose from, which reads as "not a field". The id alone proves nothing.
+  const editable = raw.editable === true || (kind === 'ComboBox' && automationId === 'urlbar-input' && raw.ownUi === true && raw.password !== true);
   // A name that was too long to send may end in anything: the element counts as unnamed, and a field as protected.
   const cut = raw.cut === true;
   const secret = raw.password === true || raw.cutId === true || (cut && editable) || isSecretAgentField(name, automationId);
@@ -351,8 +352,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     const failure = ended ? WORDS[word]
       : signal.aborted ? WORDS.CANCELLED
       : no('failed', 'This did not finish, so it may or may not have worked. Look again.');
-    // `PRESSED` is said right before a covered control is pressed without the mouse.
-    const pressed = down ? (lines.includes('UP') ? 'clicked' : 'maybe-clicked') : lines.includes('PRESSED') ? 'maybe-clicked' : undefined;
+    // `PRESSED` is said right before a key, and before a covered control is pressed without the mouse. One of these words
+    // after it means that the step ended before that.
+    const maybe = lines.includes('PRESSED') && !(ended && (word === 'MOVED' || word === 'CANCELLED' || NOTHING_SENT.has(word)));
+    const pressed = down ? (lines.includes('UP') ? 'clicked' : 'maybe-clicked') : maybe ? (mode === 'keys' ? 'maybe-pressed' : 'maybe-clicked') : undefined;
     if (pressed) return { ...failure, already: pressed };
     if (lines.includes('TYPED')) return { ...failure, already: 'typed', reason: `${failure.reason} But part of the text was already typed.` };
     return NOTHING_SENT.has(word) ? { ...failure, reason: `${failure.reason} Nothing was sent.` } : failure;

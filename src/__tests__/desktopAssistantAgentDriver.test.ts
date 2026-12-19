@@ -408,6 +408,24 @@ it('knows whether a click that did not finish happened', async () => {
   expect(await click('PRESSED\nOK 1,2')).toEqual({ ok: true });
 });
 
+it('knows that a key may have been pressed when it was stopped right before saying so', async () => {
+  const press = (output: string) => setup(output).driver.act({ action: 'keys', combo: 'enter' }, seen([search]), signal);
+  for (const output of ['PRESSED', 'PRESSED\nERROR', 'PRESSED\nLOST']) expect(await press(output), output).toMatchObject({ ok: false, already: 'maybe-pressed' });
+  // The last checks come after that mark, and they end the step before the key.
+  for (const output of ['', 'STALE', 'PRESSED\nHELD', 'PRESSED\nWINDOW', 'PRESSED\nMOVED', 'PRESSED\nCANCELLED']) expect(await press(output), output).not.toHaveProperty('already');
+  expect(await press('PRESSED\nOK')).toEqual({ ok: true });
+});
+
+it('takes the address bar of Firefox for a field, although it says it is a list to choose from', () => {
+  const bar = raw(1, { kind: 'ComboBox', name: 'Search with Google or enter address', automationId: 'urlbar-input', focused: true, ownUi: true, value: 'example.com/delete?id=4' });
+  const firefox = { window: { hwnd: HWND, title: 'New Tab', process: 'firefox', dialog: false } };
+  expect(seen([bar], firefox).elements[0]).toMatchObject({ editable: true });
+  expect(agentActionRisk({ action: 'keys', combo: 'enter', risky: false, english: 'Address', effect: 'Open the page' }, seen([bar], firefox))).toBe('risky');
+  // Any page can use that id, and other lists to choose from stay what they are.
+  expect(seen([{ ...bar, ownUi: undefined }], firefox).elements[0]).not.toHaveProperty('editable');
+  expect(seen([{ ...bar, automationId: 'size' }], firefox).elements[0]).not.toHaveProperty('editable');
+});
+
 it('lets go of the mouse button only when the script pressed it and did not say it let go', async () => {
   const run = async (output: string, action: Parameters<ReturnType<typeof setup>['driver']['act']>[0] = { action: 'click', element: 'e1' }) => {
     const { driver, deps } = setup(output);

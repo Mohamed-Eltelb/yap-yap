@@ -647,6 +647,8 @@ function Invoke-Keys {
   $now = Get-Focused
   $same = if ($node -and $now) { (Get-Own $now) -ceq (Get-Own $node) } else { !$node -and !$now }
   if (!$same) { Stop-With 'STALE' }
+  # Said before the last checks, so that it takes no time between them and the key. If one of them ends the step, it says so.
+  Write-YapYapMark 'PRESSED'
   Assert-Pointer
   Assert-Ready
   if (![YapYapAgent]::Combo($keys)) { Stop-With 'LOST' }

@@ -12,7 +12,7 @@ import {
 } from './desktopAssistantAgentActions';
 
 /** What had already happened when a step did not finish. */
-export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'clicked' | 'maybe-clicked' | 'unknown';
+export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'unknown';
 /** `note`: it worked, but the model should know something about it. */
 export type AgentActResult = { ok: true; note?: string } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string; already?: AgentAlready };
 
@@ -79,6 +79,7 @@ const ALREADY: Record<AgentAlready, string> = {
   typed: 'Part of the text was already typed.',
   'typed-all': 'The text was already typed.',
   pressed: 'The key was already pressed.',
+  'maybe-pressed': 'The key may already have been pressed.',
   clicked: 'The click had already happened.',
   'maybe-clicked': 'The click may already have happened.',
   unknown: 'The last step may already have happened.',
