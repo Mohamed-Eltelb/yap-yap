@@ -330,16 +330,6 @@ describe('tasks', () => {
     expect(card.querySelector('a, b, strong')).toBeNull();
   });
 
-  it('offers to turn tasks on', () => {
-    const control = vi.fn();
-    render(<DesktopAssistantPanelView control={control} state={{ phase: 'preview', id: 't', token: 'grant', command: '',
-      title: 'Let Yap Yap use your mouse and keyboard?', agent: { kind: 'offer', notes: ['What is in the window will be sent to Groq · model-a.'] } }} />);
-    expect(screen.getByRole('group').textContent).toContain('What is in the window will be sent to Groq · model-a.');
-    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
-    expect(control.mock.calls).toEqual([['reject', 'grant'], ['approve', 'grant']]);
-  });
-
   it('shows a question from a task as plain text, with Stop and without Mark screen', () => {
     const control = vi.fn();
     const message = 'Open **[this](https://example.com)**?';

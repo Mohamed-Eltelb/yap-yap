@@ -249,6 +249,8 @@ export function sanitizeLoadedState(
     settings: {
       ...DEFAULT_SETTINGS,
       ...(raw.settings ?? {}),
+      // Consent: a damaged or foreign value must never read as on.
+      desktopAssistantAgent: raw.settings?.desktopAssistantAgent === true ? true : undefined,
       transforms: readTransforms(raw.settings?.transforms),
       transformPickerShortcut: readTransformShortcut(raw.settings?.transformPickerShortcut, DEFAULT_SETTINGS.transformPickerShortcut),
       writingPreferences: parseWritingPreferences(raw.settings?.writingPreferences).join('\n'),
@@ -375,7 +377,8 @@ export async function loadPersistedState(): Promise<PersistedAppState> {
   }
 }
 
-export async function savePersistedState(state: PersistedAppState): Promise<void> {
+/** Resolves true only when the desktop store says that the state is on disk. */
+export async function savePersistedState(state: PersistedAppState): Promise<boolean> {
   // 1. Save full state (including audio blobs) to IndexedDB in browser
   await writeToIndexedDb(state);
 
@@ -404,8 +407,10 @@ export async function savePersistedState(state: PersistedAppState): Promise<void
     try {
       const saved = await window.yapyap.saveStore(withoutSavedAudio(state) as unknown as Record<string, unknown>);
       if (saved !== false) rememberAudioOnDisk(state.history);
+      return saved === true;
     } catch {
       // ignore
     }
   }
+  return false;
 }

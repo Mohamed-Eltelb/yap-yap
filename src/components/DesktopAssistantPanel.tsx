@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Copy, PenLine, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
+import { AgentDisclosure } from './AgentDisclosure';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
@@ -182,9 +183,17 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
             </div>
           )}
           {state.phase === 'preview' && (
-            <div className="yy-assistant-approval" role="group" aria-label={agent ? agent.kind === 'offer' ? 'Use your mouse and keyboard' : 'Step approval' : 'Command approval'}>
-            <p className="yy-assistant-command-title" dir={agent ? 'auto' : undefined}>{state.title}</p>
-            {agent ? (
+            <div className="yy-assistant-approval" data-offer={agent?.destinations ? 'true' : undefined} role="group" aria-label={agent ? agent.kind === 'offer' ? 'Use your mouse and keyboard' : 'Step approval' : 'Command approval'}>
+            {!agent?.destinations && <p className="yy-assistant-command-title" dir={agent ? 'auto' : undefined}>{state.title}</p>}
+            {agent?.destinations ? (
+              // The title scrolls with the text, so a small panel still has room for both buttons.
+              <div className="yy-assistant-disclosure" role="region" aria-label="What is sent" tabIndex={0}>
+                <p className="yy-assistant-command-title">{state.title}</p>
+                <div id={commandId} className="yy-assistant-agent-card">
+                  <AgentDisclosure destinations={agent.destinations} />
+                </div>
+              </div>
+            ) : agent ? (
               // Everything here can come from the screen or the model, so it is only ever text.
               <div id={commandId} className="yy-assistant-agent-card">
                 {state.command && <p className="yy-assistant-command-where" dir="auto">In {state.command}</p>}

@@ -180,6 +180,8 @@ export interface SettingsState {
   desktopAssistantCommands?: boolean;
   /** Ask before each command, run read-only ones on their own, or run every command without asking. */
   desktopAssistantCommandApproval?: 'ask' | 'safe' | 'full';
+  /** Lets the Desktop Assistant use the mouse and keyboard for a task. Only exactly `true` is on; Windows only. */
+  desktopAssistantAgent?: boolean;
   autoPaste: boolean;
   /** Leaves the dictation on the clipboard after delivery. Off restores what was there before. */
   keepOnClipboard: boolean;

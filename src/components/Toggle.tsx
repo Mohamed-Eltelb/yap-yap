@@ -3,10 +3,15 @@ export function Toggle({
   label,
   checked,
   onChange,
+  disabled,
+  describedBy,
 }: {
   label: string;
   checked: boolean;
   onChange: (val: boolean) => void;
+  disabled?: boolean;
+  /** Id of the text that explains the switch. */
+  describedBy?: string;
 }) {
   return (
     <button
@@ -14,8 +19,10 @@ export function Toggle({
       role="switch"
       aria-label={label}
       aria-checked={checked}
+      aria-describedby={describedBy}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors ${
+      className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
         checked ? 'bg-[var(--accent-blue-fill)]' : 'bg-[var(--bg-switch-off)]'
       }`}
     >

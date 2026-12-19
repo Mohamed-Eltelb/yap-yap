@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getInitialState, hasHistoryAudio, loadHistoryAudio, loadPersistedState, savePersistedState } from '../services/storage';
+import { getInitialState, hasHistoryAudio, loadHistoryAudio, loadPersistedState, sanitizeLoadedState, savePersistedState } from '../services/storage';
 import type { HistoryItem } from '../types/app';
 
 type Saved = { history: Array<Partial<HistoryItem> & { audioSaved?: boolean }> };
@@ -81,5 +81,32 @@ describe('Recordings loaded on demand', () => {
     expect(await loadHistoryAudio(item('f', 'data:audio/webm;base64,FFF'))).toBe('data:audio/webm;base64,FFF');
     expect(await loadHistoryAudio(item('g'))).toBeUndefined();
     expect(hasHistoryAudio(item('g'))).toBe(false);
+  });
+});
+
+describe('Whether a save reached the desktop store', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is true only when the store says so', async () => {
+    const state = getInitialState();
+    desktopStore(null);
+    expect(await savePersistedState(state)).toBe(true);
+    desktopStore(null, false);
+    expect(await savePersistedState(state)).toBe(false);
+    desktopStore(null);
+    vi.mocked(window.yapyap!.saveStore!).mockRejectedValueOnce(new Error('closed'));
+    expect(await savePersistedState(state)).toBe(false);
+    vi.stubGlobal('window', {});
+    expect(await savePersistedState(state)).toBe(false);
+  });
+});
+
+describe('Using the mouse and keyboard, as loaded', () => {
+  const loaded = (value?: unknown) => sanitizeLoadedState({ settings: { ...getInitialState().settings, ...(value === undefined ? {} : { desktopAssistantAgent: value }) } as never }).settings.desktopAssistantAgent;
+
+  it('is off for a new install, an older file, and anything but exactly true', () => {
+    expect(getInitialState().settings.desktopAssistantAgent).toBeUndefined();
+    for (const value of [undefined, null, false, 'true', 'on', 1, {}, [true]]) expect(loaded(value)).toBeUndefined();
+    expect(loaded(true)).toBe(true);
   });
 });

@@ -2,8 +2,8 @@
 // frozen copy of them for each task, so changing the settings never redirects a task that has started.
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { nextDesktopAssistantAgentStep, type DesktopAssistantImageTarget } from '../services/providers/engine';
-import type { ProviderConfig } from '../types/app';
+import { nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 
 type ImageModel = { target: DesktopAssistantImageTarget } | { reason: string };
 type Previous = readonly { question: string; answer: string }[];
@@ -11,11 +11,22 @@ type Previous = readonly { question: string; answer: string }[];
 export type AgentOwnerOptions = {
   /** The saved setting. Undefined means this build does not offer tasks, and nothing here says a word. */
   agent?: boolean;
-  /** Saves the setting as on. The task waits until `agent` reads true. */
-  onEnableAgent?(): void;
+  /** Saves the setting as on. The task waits until `agent` reads true. `stillWanted` turns false when the offer is over. */
+  onEnableAgent?(stillWanted: () => boolean): void;
   answerProvider?: ProviderConfig;
   imageModel?: ImageModel;
 };
+
+/** Tasks exist on Windows only. */
+export const desktopAssistantAgentAvailable = () => window.yapyap?.platform === 'win32' && Boolean(window.yapyap.desktopAssistant);
+
+/** The models the assistant answers with. The app and the setting's disclosure both use this, so they cannot disagree. */
+export function desktopAssistantModels(providers: Record<ProviderId, ProviderConfig>, settings: Pick<SettingsState, 'activeLlmProvider' | 'imageProvider'>) {
+  return {
+    answerProvider: settings.activeLlmProvider === 'none' ? undefined : providers[settings.activeLlmProvider],
+    imageModel: resolveDesktopAssistantImageModel(providers, settings.activeLlmProvider, settings.imageProvider),
+  };
+}
 
 /** Where a task's requests would go, in the words the user reads. Undefined when no AI provider can take them. */
 export function desktopAssistantAgentDestinations(provider: ProviderConfig | undefined, imageModel: ImageModel | undefined): AgentDestinations | undefined {
@@ -115,7 +126,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       else if (event.kind === 'enable-agent' && tasks.has(event.task) && options().agent !== undefined) {
         confirming = { task: event.task, nonce: event.nonce };
         if (options().agent) this.settingChanged();
-        else options().onEnableAgent?.();
+        else options().onEnableAgent?.(() => confirming?.nonce === event.nonce);
       }
     },
     /** This page no longer owns the assistant. */

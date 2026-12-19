@@ -122,7 +122,7 @@ describe('first use', () => {
     const t = setup();
     t.setting(false);
     t.offer('task-1', WITH_IMAGE);
-    expect(t.card()!.card).toEqual({ kind: 'offer', notes: ['What is in the window will be sent to Groq · model-a.', 'Pictures of the window will be sent to Gemini · model-b.'] });
+    expect(t.card()!.card).toEqual({ kind: 'offer', notes: [], destinations: WITH_IMAGE });
     expect(t.of('enable-agent')).toEqual([]);
     t.card()!.answer(true);
     await t.flush();

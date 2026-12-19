@@ -248,11 +248,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
 
   function offer(task: Task) {
     task.timer = setTimeout(() => end(task, SAY.offerExpired), AGENT_CARD_MS);
-    const { text, image } = task.destinations;
-    host.showCard('Let Yap Yap use your mouse and keyboard?', '', {
-      kind: 'offer',
-      notes: [`What is in the window will be sent to ${text}.`, ...(image ? [`Pictures of the window will be sent to ${image}.`] : [])],
-    }, accepted => {
+    host.showCard('Let Yap Yap use your mouse and keyboard?', '', { kind: 'offer', notes: [], destinations: task.destinations }, accepted => {
       if (current !== task || task.stage !== 'offer') return;
       const turn = host.turn();
       if (!accepted || !turn) { end(task, SAY.offerDeclined); return; }

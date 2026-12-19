@@ -17,7 +17,7 @@ const openai: ProviderConfig = { ...createDefaultProviders().openai, apiKey: 'fi
 const imageTarget = (destination: string) => ({ target: { provider: { ...openai }, model: 'eyes', base: 'https://example.com', destination } });
 const observation = { window: { title: 'T', process: 'p' }, elements: [], windows: [] } as unknown as ModelObservation;
 
-type Props = { agent?: boolean; provider?: ProviderConfig; image?: ReturnType<typeof imageTarget> | { reason: string }; onEnableAgent?: () => void; active?: boolean };
+type Props = { agent?: boolean; provider?: ProviderConfig; image?: ReturnType<typeof imageTarget> | { reason: string }; onEnableAgent?: (stillWanted: () => boolean) => void; active?: boolean };
 function Owner({ agent, provider = openai, image, onEnableAgent, active = true }: Props) {
   useDesktopAssistant({
     active, agent, onEnableAgent, provider: openai, answerProvider: provider, imageModel: image,
@@ -193,7 +193,7 @@ it('tells main about the setting when ready, on every change, and when it stops 
 });
 
 it('confirms "Turn on" only once the setting reads on, with the nonce and the destinations of the card', async () => {
-  const onEnableAgent = vi.fn();
+  const onEnableAgent = vi.fn<(stillWanted: () => boolean) => void>();
   const view = render(<Owner agent={false} onEnableAgent={onEnableAgent} />);
   await ask('[[YAP_TASK_OFFER]]');
   const { task, destinations } = of('task-offer')[0];
@@ -212,6 +212,21 @@ it('confirms "Turn on" only once the setting reads on, with the nonce and the de
   mocks.next.mockResolvedValueOnce('{}');
   await step(task);
   expect(mocks.next.mock.calls[0][0]).toMatchObject({ llmModel: 'model-a' });
+});
+
+it.each([
+  ['main gave up on the task', (task: string) => emit({ kind: 'agent-end', task })],
+  ['the session was closed', () => emit({ kind: 'cancel', id: 'a', session: 's' })],
+])('no longer wants the setting once %s', async (_name, end) => {
+  const onEnableAgent = vi.fn<(stillWanted: () => boolean) => void>();
+  render(<Owner agent={false} onEnableAgent={onEnableAgent} />);
+  await ask('[[YAP_TASK_OFFER]]');
+  const { task } = of('task-offer')[0];
+  await act(async () => emit({ kind: 'enable-agent', id: 'a', session: 's', task, nonce: 'nonce-1' }));
+  const stillWanted = onEnableAgent.mock.calls[0][0];
+  expect(stillWanted()).toBe(true);
+  await act(async () => end(task));
+  expect(stillWanted()).toBe(false);
 });
 
 it('does not turn anything on for a task it does not know', async () => {

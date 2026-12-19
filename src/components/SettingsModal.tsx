@@ -42,6 +42,8 @@ import { OtherAppIcons, type ImportSource } from './OtherAppIcons';
 import { Toggle } from './Toggle';
 import { DesktopAssistantSetting } from './DesktopAssistantSetting';
 import { isDesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
+import { AgentDisclosure } from './AgentDisclosure';
+import { desktopAssistantAgentAvailable, desktopAssistantAgentDestinations, desktopAssistantModels } from '../utils/desktopAssistantAgentOwner';
 import { StartingStylesDialog } from './StartingStylesDialog';
 
 interface Props {
@@ -170,6 +172,8 @@ export function SettingsModal({
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const agentModels = desktopAssistantModels(providers, settings);
+  const agentDestinations = desktopAssistantAgentDestinations(agentModels.answerProvider, agentModels.imageModel);
   const [capturingTarget, setCapturingTarget] = useState<ShortcutSlot | null>(null);
   const [shortcutError, setShortcutError] = useState<{ target: ShortcutSlot; combo: string[]; reason: 'used' | 'reserved' } | null>(null);
   const [languageDialog, setLanguageDialog] = useState<'targets' | 'variants' | 'spoken' | null>(null);
@@ -780,6 +784,29 @@ export function SettingsModal({
                               </label>
                             );
                           })}
+                        </div>
+                      </div>
+                    )}
+
+                    {desktopAssistantAgentAvailable() && (
+                      <div className="py-2.5">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                            Let the assistant use my mouse and keyboard
+                          </div>
+                          <Toggle
+                            label="Let the assistant use my mouse and keyboard"
+                            checked={settings.desktopAssistantAgent === true}
+                            // Turning it on agrees to a destination, so there has to be one. Turning it off always works.
+                            disabled={settings.desktopAssistantAgent !== true && !agentDestinations}
+                            describedBy="yy-agent-disclosure"
+                            onChange={(val) => onUpdateSettings({ desktopAssistantAgent: val })}
+                          />
+                        </div>
+                        <div id="yy-agent-disclosure" className="space-y-1.5 text-[12px] text-[var(--text-secondary)] mt-0.5 [overflow-wrap:anywhere]">
+                          {agentDestinations
+                            ? <AgentDisclosure destinations={agentDestinations} />
+                            : <p>Set up an AI model in Providers to use this.</p>}
                         </div>
                       </div>
                     )}

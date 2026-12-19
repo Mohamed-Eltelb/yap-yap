@@ -20,6 +20,8 @@ export type AgentCard = {
   /** The whole text that will be typed, with line breaks and hidden characters made visible. */
   text?: string;
   notes: string[];
+  /** On the offer: where the task would send things. The panel writes out what is sent. */
+  destinations?: AgentDestinations;
 };
 
 export const DESKTOP_ASSISTANT_SHORTCUTS = ['off', 'Control+Shift+F10', 'Control+Shift+F11'] as const;

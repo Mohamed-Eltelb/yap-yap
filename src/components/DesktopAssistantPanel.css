@@ -117,11 +117,11 @@ html.desktop-assistant-mode #splash { display: none; }
 .yy-assistant-answer { margin: 0; color: var(--yy-assistant-ink); }
 /* A slim thumb with no arrow buttons. scrollbar-width/scrollbar-color would replace these rules with
    Windows' own scrollbar, arrows included. */
-.yy-assistant-detail::-webkit-scrollbar { width: 4px; }
-.yy-assistant-detail::-webkit-scrollbar-button { display: none; }
-.yy-assistant-detail::-webkit-scrollbar-track { background: transparent; }
-.yy-assistant-detail::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 999px; }
-.yy-assistant-detail::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.38); }
+:is(.yy-assistant-detail, .yy-assistant-disclosure)::-webkit-scrollbar { width: 4px; }
+:is(.yy-assistant-detail, .yy-assistant-disclosure)::-webkit-scrollbar-button { display: none; }
+:is(.yy-assistant-detail, .yy-assistant-disclosure)::-webkit-scrollbar-track { background: transparent; }
+:is(.yy-assistant-detail, .yy-assistant-disclosure)::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 999px; }
+:is(.yy-assistant-detail, .yy-assistant-disclosure)::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.38); }
 /* Rendered Markdown: the scroll area keeps text's own line breaks, so its layout is reset here. */
 .yy-assistant-detail .yy-answer-markdown { white-space: normal; }
 .yy-assistant-detail .yy-answer-markdown > * { margin: 0; }
@@ -268,6 +268,24 @@ html.desktop-assistant-mode #splash { display: none; }
 .yy-assistant-agent-card { display: grid; gap: 8px; }
 .yy-assistant-agent-card p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .yy-assistant-agent-card code { max-height: 84px; }
+/* The offer: its text scrolls, its buttons stay in view. */
+.yy-assistant-approval[data-offer] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.yy-assistant-disclosure {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.yy-assistant-approval[data-offer] .yy-assistant-approval-actions { flex: none; }
+/* On a very low panel (large text), the space around things goes to the text. */
+@media (max-height: 260px) {
+  .yy-assistant:has(.yy-assistant-disclosure) { gap: 4px; padding-block: 4px; }
+  .yy-assistant-approval[data-offer] { padding: 8px 12px; }
+  .yy-assistant-approval[data-offer] .yy-assistant-approval-actions { margin-top: 6px; }
+}
 .yy-assistant-command-warning {
   display: flex;
   gap: 6px;
@@ -301,7 +319,7 @@ html.desktop-assistant-mode #splash { display: none; }
   background: var(--yy-assistant-ink);
   color: var(--yy-assistant-inset);
 }
-.yy-assistant :is(button, .yy-assistant-detail):focus-visible {
+.yy-assistant :is(button, .yy-assistant-detail, .yy-assistant-disclosure):focus-visible {
   outline: 2px solid var(--yy-assistant-focus);
   outline-offset: 2px;
 }

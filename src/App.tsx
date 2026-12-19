@@ -31,7 +31,6 @@ import { applyDictionaryReplacements, expandSnippets, snippetsSaidIn, snippetsFr
 import {
   detectWritingStyle,
   processTranscriptWithLlm,
-  resolveDesktopAssistantImageModel,
   transformSelectedText,
 } from './services/providers/engine';
 import { startLiveTranscription, type LiveTranscription } from './services/live';
@@ -71,6 +70,7 @@ import { deliverDictationResult } from './utils/dictationResult';
 import { answerAsPlainText } from './utils/answerText';
 import { createHudHitRectReporter } from './utils/hudMouseGate';
 import { useDesktopAssistant } from './utils/useDesktopAssistant';
+import { desktopAssistantAgentAvailable, desktopAssistantModels } from './utils/desktopAssistantAgentOwner';
 import { takeMicrophoneLease } from './utils/microphoneLease';
 import { isDesktopAssistantShortcut } from '../electron/desktopAssistantProtocol';
 
@@ -197,12 +197,22 @@ export function App() {
     typeof window !== 'undefined' && window.location.hash === '#/hud';
   const assistantDictionary = useMemo(() => dictionaryWordsFor(appState.dictionary, appState.settings.personalizationEnabled),
     [appState.dictionary, appState.settings.personalizationEnabled]);
+  const appStateRef = useRef(appState);
+  appStateRef.current = appState;
+  /** "Turn on" in the assistant's panel. The setting reads on, which starts the task, only once it is on disk. */
+  const enableAgent = async (stillWanted: () => boolean) => {
+    const { settings } = appStateRef.current;
+    const saved = await savePersistedState({ ...appStateRef.current, settings: { ...settings, desktopAssistantAgent: true } }).catch(() => false);
+    if (saved === true && stillWanted()) updateSettings({ desktopAssistantAgent: true });
+    // The user was told that it is still off, so no saved copy may say otherwise.
+    else void savePersistedState(appStateRef.current);
+  };
   useDesktopAssistant({
     active: hydrated && !isHudRoute,
     provider: appState.providers[appState.settings.activeSttProvider],
-    answerProvider: appState.settings.activeLlmProvider === 'none' ? undefined : appState.providers[appState.settings.activeLlmProvider],
-    imageModel: resolveDesktopAssistantImageModel(appState.providers, appState.settings.activeLlmProvider,
-      appState.settings.imageProvider),
+    ...desktopAssistantModels(appState.providers, appState.settings),
+    agent: desktopAssistantAgentAvailable() ? appState.settings.desktopAssistantAgent === true : undefined,
+    onEnableAgent: (stillWanted) => void enableAgent(stillWanted),
     commands: appState.settings.desktopAssistantCommands !== false,
     commandApproval: appState.settings.desktopAssistantCommands === false ? 'ask' : appState.settings.desktopAssistantCommandApproval ?? 'ask',
     dictionaryWords: assistantDictionary,

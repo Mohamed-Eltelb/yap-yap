@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DesktopAssistantPanelView } from '../components/DesktopAssistantPanel';
+import { SettingsModal } from '../components/SettingsModal';
+import { DEFAULT_SETTINGS } from '../data/seedData';
+import { createDefaultProviders } from '../services/providers/catalog';
+import { computeInsights } from '../services/stats';
+import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
+
+const LABEL = 'Let the assistant use my mouse and keyboard';
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) { this.open = true; };
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) { this.open = false; };
+  Element.prototype.scrollIntoView = function scrollIntoView() {};
+});
+const desktop = (value: unknown) => { (window as unknown as { yapyap: unknown }).yapyap = value; };
+beforeEach(() => desktop({ platform: 'win32', desktopAssistant: { configure: async () => true } }));
+afterEach(() => { cleanup(); delete window.yapyap; });
+
+/** Groq answers and cannot read images; Gemini reads them. */
+function models(patch: Partial<Record<ProviderId, Partial<ProviderConfig>>> = {}) {
+  const all = createDefaultProviders();
+  all.groq = { ...all.groq, apiKey: 'secret-groq-key', llmModel: 'openai/gpt-oss-20b' };
+  all.gemini = { ...all.gemini, apiKey: 'secret-gemini-key', llmModel: 'gemini-3.8-flash' };
+  for (const [id, value] of Object.entries(patch)) all[id as ProviderId] = { ...all[id as ProviderId], ...value };
+  return all;
+}
+
+function show(settings: object = {}, providers = models()) {
+  const onUpdateSettings = vi.fn();
+  render(
+    <SettingsModal
+      open openTranslationTargets={false} onTranslationTargetsOpened={() => {}} activeTab="settings" onChangeTab={() => {}} onClose={() => {}}
+      settings={{ ...DEFAULT_SETTINGS, activeLlmProvider: 'groq', ...settings } as SettingsState} onUpdateSettings={onUpdateSettings}
+      providers={providers} onUpdateProvider={() => {}} onRemoveProvider={() => {}} recentStyleSamples={{}}
+      onForgetLearnedStyle={() => ({ samples: {}, styleCorrections: {} })} onRestoreLearnedStyle={() => {}} onResetLearnedStyle={() => {}}
+      destinations={[]} stats={computeInsights([])} toast={null} importApps={[]} onOpenImport={() => {}} onRunSetup={() => {}}
+    />,
+  );
+  return onUpdateSettings;
+}
+const toggle = () => screen.getByRole('switch', { name: LABEL });
+const disclosure = () => document.getElementById(toggle().getAttribute('aria-describedby')!)!;
+
+describe('the setting', () => {
+  it.each([[undefined, 'false'], ['true', 'false'], [1, 'false'], [false, 'false'], [true, 'true']])('shows a saved %s as %s', (value, checked) => {
+    show({ desktopAssistantAgent: value });
+    expect(toggle().getAttribute('aria-checked')).toBe(checked);
+  });
+
+  it('saves true when turned on and false when turned off', () => {
+    const update = show();
+    fireEvent.click(toggle());
+    expect(update).toHaveBeenCalledExactlyOnceWith({ desktopAssistantAgent: true });
+    cleanup();
+    const off = show({ desktopAssistantAgent: true });
+    fireEvent.click(toggle());
+    expect(off).toHaveBeenCalledExactlyOnceWith({ desktopAssistantAgent: false });
+  });
+
+  it('names everything that is sent, and where, from the providers in use', () => {
+    show({ imageProvider: 'gemini' });
+    const [sent, picture, hidden] = [...disclosure().querySelectorAll('p')].map(p => p.textContent!);
+    expect(sent).toMatch(/^While it works, Yap Yap sends this to Groq · openai\/gpt-oss-20b: your request, recent questions and answers from this session, the steps so far/);
+    for (const item of ['text it typed', 'your answers to its questions', 'title, text, buttons', 'internal names', 'field contents', 'names of your open apps']) expect(sent).toContain(item);
+    // The picture's provider gets the conversation and the fields too, not only the picture.
+    expect(picture).toContain('all of that plus a screenshot of the window to Google Gemini · gemini-3.8-flash');
+    expect(hidden).toContain('a screenshot shows whatever is visible');
+    expect(document.body.textContent).not.toMatch(/secret-\w+-key/);
+  });
+
+  it('names the same provider twice when it also gets the pictures', () => {
+    show({ activeLlmProvider: 'gemini' });
+    expect([...disclosure().querySelectorAll('strong')].map(s => s.textContent)).toEqual(
+      ['Google Gemini · gemini-3.8-flash', 'all of that plus a screenshot of the window', 'Google Gemini · gemini-3.8-flash']);
+  });
+
+  it('says nothing about screenshots without an image model', () => {
+    show();
+    expect(disclosure().querySelectorAll('p')).toHaveLength(2);
+    expect(disclosure().textContent).not.toMatch(/screenshot/i);
+    expect(disclosure().textContent).toMatch(/are left out\.$/);
+  });
+
+  it.each([['no AI provider', { activeLlmProvider: 'none' }, models()], ['an AI provider without a key', {}, models({ groq: { apiKey: '' } })]])(
+    'cannot be turned on with %s, names no destination, and can still be turned off', (_name, settings, providers) => {
+      const update = show(settings, providers);
+      expect(disclosure().textContent).toBe('Set up an AI model in Providers to use this.');
+      fireEvent.click(toggle());
+      expect(update).not.toHaveBeenCalled();
+      cleanup();
+      const off = show({ ...settings, desktopAssistantAgent: true }, providers);
+      fireEvent.click(toggle());
+      expect(off).toHaveBeenCalledExactlyOnceWith({ desktopAssistantAgent: false });
+    });
+
+  it.each([['on macOS', { platform: 'darwin' }], ['on macOS, whatever the app exposes', { platform: 'darwin', desktopAssistant: { configure: async () => true } }], ['in a browser', undefined]])('is not there %s', (_name, value) => {
+    desktop(value);
+    show({ desktopAssistantAgent: true });
+    expect(screen.queryByRole('switch', { name: LABEL })).toBeNull();
+  });
+});
+
+describe('the offer card', () => {
+  const offer = (destinations: { text: string; image?: string }) => {
+    const control = vi.fn();
+    render(<DesktopAssistantPanelView control={control} state={{ phase: 'preview', id: 't', token: 'grant', command: '',
+      title: 'Let Yap Yap use your mouse and keyboard?', agent: { kind: 'offer', notes: [], destinations } }} />);
+    return control;
+  };
+
+  it('says the same as the setting, word for word', () => {
+    show({ imageProvider: 'gemini' });
+    const said = disclosure().textContent;
+    const [text, , image] = [...disclosure().querySelectorAll('strong')].map(s => s.textContent!);
+    cleanup();
+    offer({ text, image });
+    const region = screen.getByRole('region', { name: 'What is sent' });
+    expect(region.textContent).toBe('Let Yap Yap use your mouse and keyboard?' + said);
+  });
+
+  it('keeps its two buttons outside the text that scrolls, which the keyboard can reach', () => {
+    const control = offer({ text: 'Groq · a', image: 'Gemini · b' });
+    const region = screen.getByRole('region', { name: 'What is sent' });
+    expect(region.tabIndex).toBe(0);
+    const no = screen.getByRole('button', { name: 'Not now' });
+    const yes = screen.getByRole('button', { name: 'Turn on' });
+    expect(region.contains(no) || region.contains(yes)).toBe(false);
+    expect(document.getElementById(yes.getAttribute('aria-describedby')!)!.textContent).toContain('Groq · a');
+    fireEvent.click(no);
+    fireEvent.click(yes);
+    expect(control.mock.calls).toEqual([['reject', 'grant'], ['approve', 'grant']]);
+  });
+
+  it('does not mention screenshots without an image model', () => {
+    offer({ text: 'Groq · a' });
+    expect(document.body.textContent).toContain('Groq · a');
+    expect(document.body.textContent).not.toMatch(/screenshot/i);
+  });
+
+  it('shows a destination as text only', () => {
+    offer({ text: '<img src=x> **x** [y](https://example.com)' });
+    const region = screen.getByRole('region', { name: 'What is sent' });
+    expect(region.textContent).toContain('<img src=x> **x** [y](https://example.com)');
+    expect(region.querySelector('img, a')).toBeNull();
+  });
+});
