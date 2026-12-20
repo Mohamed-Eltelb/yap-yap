@@ -870,21 +870,8 @@ describe('what Enter and Space act on', () => {
     expect(title('enter', on({ name: 'PIN', secret: true, editable: true }))).toBe('Press a key in a protected field in Chrome');
   });
 
-  // As the real windows report them (Windows 11).
-  const row = (n: number, name: string, type = '') => [
-    el({ id: `f${n}`, kind: 'ListItem', name, automationId: String(n), bounds: { left: 0, top: n * 20, right: 500, bottom: n * 20 + 20 } }),
-    el({ id: `n${n}`, name: 'Name', value: name, editable: true, automationId: 'System.ItemNameDisplay', bounds: { left: 0, top: n * 20, right: 200, bottom: n * 20 + 20 } }),
-    el({ id: `t${n}`, name: 'Type', value: type, automationId: 'System.ItemTypeText', bounds: { left: 300, top: n * 20, right: 400, bottom: n * 20 + 20 } }),
-  ];
-  const explorerWindow = (value: string | undefined, more: Partial<AgentElement> = {}, rows = row(0, 'yapyap-note.txt', 'Text Document')) => obs([
-    el({ id: 'a', name: 'Address Bar', automationId: 'TextBox', editable: true, ...(value === undefined ? {} : { value }), ...more }),
-    el({ id: 's', name: ' Search Documents', automationId: 'TextBox', editable: true, value: 'cmd /c x' }),
-    el({ id: 'go', kind: 'Button', name: 'Go to "cmd /c calc"' }), el({ id: 'hit', kind: 'ListItem', name: 'cmd /c calc', context: 'Popup' }),
-    el({ id: 'back', kind: 'Button', name: 'Back', automationId: 'backButton' }), el({ id: 'x', kind: 'Button', name: 'Schließen', automationId: 'Close' }), ...rows,
-  ], win('explorer', 'Documents - File Explorer'));
   const click = (element: string) => ({ action: 'click', element, ...PLAIN }) as AgentAction;
   const pointed = { action: 'click_at', x: 5, y: 5, ...PLAIN } as AgentAction;
-  const focusOn = (o: AgentObservation, id: string) => ({ ...o, elements: o.elements.map((e) => ({ ...e, ...(e.id === id ? { focused: true as const } : {}) })) });
 
   it('always asks in Start, and says what was searched for', () => {
     const start = (value: string | undefined, process = 'SearchHost') => obs([el({ id: 'q', name: 'Search box', automationId: 'SearchTextBox', editable: true, focused: true, ...(value === undefined ? {} : { value }) }),
@@ -895,27 +882,6 @@ describe('what Enter and Space act on', () => {
     expect(describeAgentAction(click('open'), start('notepad'), 'approval')).toBe('Click Open in SearchHost, after searching for "notepad"');
     expect(describeAgentAction(pointed, start('notepad'), 'approval')).toBe('Click the screen at (5, 5) in SearchHost, after searching for "notepad"');
     expect(describeAgentAction(click('open'), start('notepad'))).toBe('Clicking Open in SearchHost');
-  });
-
-  it('asks before a program file is opened', () => {
-    const files = (name: string, type?: string) => explorerWindow('', {}, row(0, name, type));
-    for (const name of ['setup.exe', 'setup.msi', 'a.bat', 'a.cmd', 'a.ps1', 'a.vbs', 'a.js', 'a.scr', 'a.lnk', 'a.reg', 'a.appx', 'a.msix', 'a.msixbundle', 'a.jar', 'a.hta', 'a.com', 'report.pdf.exe', 'SETUP.EXE', 'setup.exe ', 'se\u200btup.e\u200bxe']) {
-      const o = files(name);
-      for (const action of [click('f0'), click('n0')]) expect(risk(action, o), name).toBe('risky');
-      for (const combo of ['enter', 'space']) expect(risk(press(combo), focusOn(o, 'f0')), `${combo} ${name}`).toBe('risky');
-      expect(risk(click('e1'), obs([el({ id: 'e1', kind: 'ListItem', name })], win('notepad', 'Open', true))), name).toBe('risky');
-    }
-    // A shortcut never shows its ending, and Windows can hide the others too.
-    for (const type of ['Shortcut', 'Application', 'Windows Command Script', 'Windows Installer Package', 'Registration Entries', 'JavaScript File']) expect(risk(click('f0'), files('yapyap-link', type)), type).toBe('risky');
-    for (const [name, type] of [['yapyap-folder', 'File folder'], ['notes', 'Text Document'], ['report.docx', 'Microsoft Word Document'], ['lib', 'Application extension'], ['photo.png', 'PNG File'], ['v1.2', 'File folder'], ['Photos', '']]) {
-      expect(risk(click('f0'), files(name, type)), name).toBe('safe');
-    }
-    // Most things on the desktop without an ending are shortcuts to programs.
-    const desktop = (name: string) => obs([el({ id: 'e1', kind: 'ListItem', name, focused: true })], win('explorer', 'Program Manager'));
-    for (const action of [click('e1'), press('enter')]) {
-      expect(risk(action, desktop('Spotify'))).toBe('risky');
-      expect(risk(action, desktop('notes.txt'))).toBe('safe');
-    }
   });
 
   it('asks before a downloaded program is opened, and not about a page that mentions one', () => {

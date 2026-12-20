@@ -504,27 +504,40 @@ function searchedFor(action: AgentAction, observation: AgentObservation): string
   return observation.elements.map((e) => (e.editable && !isSecret(e) ? e.value ?? '' : '')).find((text) => text.trim()) ?? '';
 }
 
-/** `Go to "cmd /c x"` and the suggestions under an address bar: they run what their name says. */
-function offersTyped(element: AgentElement, observation: AgentObservation, process: string): boolean {
-  if (!showsFiles(observation, process)) return false;
-  const kind = judgedText(element.kind).toLowerCase();
-  if (!CONTROL_KINDS.has(kind)) return Boolean(element.context);
-  return kind === 'button' && /["“„«].+["”“»]$/.test(judgedText(element.name));
+// --- Files ------------------------------------------------------------------------------------------------------------------
+
+// In a browser, names such as "Node.js" and "example.com" are everywhere.
+const DOWNLOADED_PROGRAM = /\.(?:exe|scr|pif|bat|cmd|ps1|vbs|vbe|jse|wsf|wsh|hta|msi|msp|msix|msixbundle|appx|appxbundle|appinstaller|appref-ms|reg|lnk|msc|cpl|jar|pyw?|settingcontent-ms)(?![\w.-])/i;
+/** Files that only show or play something. None of them can hold a script, a macro or a link to a program. */
+const DOCUMENT = /\.(txt|log|md|csv|pdf|docx|xlsx|pptx|jpe?g|png|gif|bmp|webp|heic|tiff?|mp3|m4a|wav|flac|ogg|mp4|m4v|mov|mkv|avi|webm)$/i;
+const DOCUMENT_TYPE = /\b(?:document|worksheet|presentation|file|image|picture|photo|audio|sound|video|movie)\b/i;
+const PROGRAM_TYPE = /shortcut|application|program|script|batch|command|install|package|registration|macro|executable/i;
+const FOLDER_TYPE = /\b(?:folder|disk|drive)$/i;
+/** "Windows (C:)". No file can have a colon in its name. */
+const DRIVE = /\([a-z]:\)$/i;
+
+/** Whether the place that gets clicked lies on the other one. */
+function liesOn({ bounds: a }: AgentElement, { bounds: b }: AgentElement): boolean {
+  const x = (a.left + a.right) / 2;
+  const y = (a.top + a.bottom) / 2;
+  return x >= b.left && x < b.right && y >= b.top && y < b.bottom;
 }
 
-// --- Program files ------------------------------------------------------------------------------------------------------
+/** A folder, a drive or an ordinary document. Windows can hide the ending of a program, so a type that is shown has to agree. */
+function opensHarmlessly(item: AgentElement, elements: AgentElement[]): boolean {
+  const name = judgedText(item.name);
+  if (DRIVE.test(name)) return true;
+  const ending = DOWNLOADED_PROGRAM.test(name.replace(DOCUMENT, '')) ? undefined : DOCUMENT.exec(name)?.[1];
+  const types = elements.filter((e) => e.automationId === 'System.ItemTypeText');
+  if (!types.length) return ending !== undefined;
+  const own = types.filter((e) => liesOn(e, item));
+  const type = own.length === 1 ? judgedText(own[0].value) : '';
+  if (FOLDER_TYPE.test(type)) return true;
+  return ending !== undefined && !PROGRAM_TYPE.test(type) && (DOCUMENT_TYPE.test(type) || type.toLowerCase().includes(ending.toLowerCase()));
+}
 
-const DESKTOP_TITLE = 'Program Manager';
-const PROGRAMS = 'exe|com|scr|pif|bat|cmd|ps1|vbs|vbe|jse|wsf|wsh|hta|msi|msp|msix|msixbundle|appx|appxbundle|appinstaller|appref-ms|reg|lnk|msc|cpl|jar|pyw?|settingcontent-ms';
-const PROGRAM_FILE = new RegExp(`\\.(?:${PROGRAMS}|js)$`, 'i');
-// In a browser, names such as "Node.js" and "example.com" are everywhere.
-const DOWNLOADED_PROGRAM = new RegExp(`\\.(?:${PROGRAMS.replace('com|', '')})(?![\\w.-])`, 'i');
-/** What the "Type" column says about a file whose ending is hidden, which a shortcut's always is. */
-const PROGRAM_TYPE = /\b(?:shortcut|application(?! extension)|(?:batch|command|javascript|vbscript|jscript|jar|python) (?:script|file)|(?:powershell|vbscript) script|script file|installer|registration entries|screen saver|control panel item)\b/i;
-const FILE_KINDS = new Set(['listitem', 'treeitem', 'dataitem']);
-
-/** Whether a press on this can open a file that runs: a program, a script, an installer or a shortcut. */
-function opensProgram(element: AgentElement, observation: AgentObservation, process: string): boolean {
+/** Whether a press on this could start a program. In a window with files, everything that is not known to be harmless could. */
+function mayStartProgram(element: AgentElement, observation: AgentObservation, process: string): boolean {
   const { window, elements } = observation;
   const kind = judgedText(element.kind).toLowerCase();
   const name = judgedText(element.name);
@@ -533,19 +546,19 @@ function opensProgram(element: AgentElement, observation: AgentObservation, proc
     if (element.ownUi || /^downloads\b/i.test(judgedText(window.title))) return DOWNLOADED_PROGRAM.test(name) || DOWNLOADED_PROGRAM.test(judgedText(element.context));
     return !/\s/.test(name) && DOWNLOADED_PROGRAM.test(name);
   }
-  if (process !== 'explorer' && !window.dialog) return false;
-  const middle = (e: AgentElement) => (e.bounds.top + e.bounds.bottom) / 2;
-  const sameRow = (item: AgentElement, cell: AgentElement) => middle(cell) >= item.bounds.top && middle(cell) < item.bounds.bottom;
-  if (FILE_CELL.test(element.automationId ?? '') && kind === 'edit') {
-    const item = elements.find((e) => e.kind === 'ListItem' && sameRow(e, element));
-    return item !== undefined && opensProgram(item, observation, process);
+  if (!showsFiles(observation, process)) return window.dialog === true && DOWNLOADED_PROGRAM.test(name);
+  const cell = kind === 'edit' && FILE_CELL.test(element.automationId ?? '');
+  // The button that ends a dialog calls itself a pane. Files have numbers too: the second one is also "1".
+  if ((CONTROL_KINDS.has(kind) && !cell) || (window.dialog && kind === 'pane' && element.automationId === '1')) {
+    // `Go to "cmd /c x"` runs what its name says, and "Open" opens what is selected.
+    if (kind === 'button' && /["“„«].+["”“»]$/.test(name)) return true;
+    return (!window.dialog && /^open\b/i.test(name)) || (['treeitem', 'hyperlink', 'button', 'menuitem'].includes(kind) && DOWNLOADED_PROGRAM.test(name));
   }
-  if (!FILE_KINDS.has(kind)) return false;
-  if (PROGRAM_FILE.test(name)) return true;
-  if (kind !== 'listitem' || /\.[a-z0-9]{1,5}$/i.test(name) && !/\.\d+$/.test(name)) return false;
-  if (window.title === DESKTOP_TITLE) return true;
-  const type = elements.find((e) => e.automationId === 'System.ItemTypeText' && sameRow(element, e));
-  return PROGRAM_TYPE.test(judgedText(type?.value));
+  // The suggestions under an address bar run what they say.
+  if (element.context) return true;
+  // What lies on an item opens that item.
+  const under = ['listitem', 'dataitem'].includes(kind) ? [element] : elements.filter((e) => ['ListItem', 'DataItem'].includes(e.kind) && !e.context && liesOn(element, e));
+  return under.length > 1 || (cell && !under.length) || !opensHarmlessly(under[0] ?? element, elements);
 }
 
 /** The one thing with the focus, when Enter would act on its text. */
@@ -601,7 +614,7 @@ function clickConcern(element: AgentElement, observation: AgentObservation, proc
   const name = judgedText(element.name);
   if (!name) return 'risky';
   const plainKind = PLAIN_KINDS.has(judgedText(element.kind).toLowerCase());
-  if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name)) || opensProgram(element, observation, process) || offersTyped(element, observation, process)) return 'risky';
+  if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name)) || mayStartProgram(element, observation, process)) return 'risky';
   // "Cancel" closes a question about deleting. Only in one about cancelling can it be the answer that does it.
   const kind = judgedText(element.kind).toLowerCase();
   const closes = kind === 'button' && /^cancel$/i.test(name);

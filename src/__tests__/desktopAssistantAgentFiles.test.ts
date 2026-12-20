@@ -163,3 +163,115 @@ describe('a field that runs what is typed', () => {
     expect(click(o, find(o, (e) => e.kind === 'SplitButton' && e.name === 'calc'))).toBe('safe');
   });
 });
+
+describe('an item in a window with files', () => {
+  /** One row as the details view lists it. Without a type there is no such column. */
+  const row = (name: string, type?: string, left = 0, top = 0): Partial<AgentElement>[] => [
+    { kind: 'ListItem', name, automationId: '0', bounds: { left, top, right: left + 400, bottom: top + 20 } },
+    { kind: 'Edit', name: 'Name', value: name, editable: true, automationId: 'System.ItemNameDisplay', bounds: { left: left + 2, top: top + 2, right: left + 100, bottom: top + 18 } },
+    ...(type === undefined ? [] : [{ kind: 'Edit', name: 'Type', value: type, automationId: 'System.ItemTypeText', bounds: { left: left + 200, top: top + 2, right: left + 300, bottom: top + 18 } }]),
+  ];
+  const WINDOWS = { explorer: {}, desktop: { title: 'Program Manager' }, dialog: { process: 'notepad', dialog: true as const, title: 'Open' } };
+  const inWindow = (rows: Partial<AgentElement>[], where: keyof typeof WINDOWS = 'explorer') => made([...rows, { kind: 'Edit', name: 'Search Box', automationId: 'SearchEditBox', editable: true }], WINDOWS[where]);
+  const item = (name: string, type?: string, where: keyof typeof WINDOWS = 'explorer') => {
+    const o = inWindow(row(name, type), where);
+    const [whole, cell] = [presses(o, o.elements[0]), click(o, o.elements[1])];
+    expect(cell, `the name of ${name}`).toBe(whole[0]);
+    return whole;
+  };
+
+  it.each(['explorer', 'desktop', 'dialog'] as const)('opens a folder, a drive and an ordinary document (%s)', (where) => {
+    for (const type of ['File folder', 'System Folder', 'Local Disk', 'USB Drive', 'Network Drive']) for (const name of ['Photos', 'v1.2', 'calc', 'node.js', 'setup.exe']) expect(item(name, type, where), `${name} ${type}`).toEqual(all('safe'));
+    expect(item('Windows (C:)', undefined, where)).toEqual(all('safe'));
+    for (const [name, type] of [['notes.txt', 'Text Document'], ['report.pdf', 'Microsoft Edge PDF Document'], ['REPORT.PDF', 'PDF-Datei'], ['a.docx', 'Microsoft Word Document'], ['a.xlsx', 'Microsoft Excel Worksheet'], ['a.pptx', 'Microsoft PowerPoint Presentation'],
+      ['a.csv', 'Microsoft Excel Comma Separated Values File'], ['a.jpg', 'JPG File'], ['photo.png', 'PNG File'], ['a.gif', 'GIF File'], ['a.mp3', 'MP3 File'], ['a.mp4', 'VLC media file (.mp4)'], ['v1.2 final.pdf', 'PDF File'], ['تقرير.pdf', 'PDF Document']]) {
+      for (const shown of [type, undefined]) expect(item(name, shown, where), `${name} ${shown}`).toEqual(all('safe'));
+    }
+  });
+
+  it.each(['explorer', 'desktop', 'dialog'] as const)('asks about everything else (%s)', (where) => {
+    for (const [name, type] of [
+      // What a name says counts for nothing when the type says something else, in any language.
+      ['invoice.pdf', 'Application'], ['invoice.pdf', 'Shortcut'], ['invoice.pdf', 'Anwendung'], ['invoice.pdf', 'Verknüpfung'], ['notes.txt', 'Windows Command Script'], ['a.pdf', 'Windows Batch File'], ['a.txt', 'JScript Script File'], ['a.txt', ''], ['a.pdf', 'Shortcut to PDF Document'],
+      ['Paint.NET', 'Shortcut'], ['setup.v2', 'Application'], ['setup.exe - Shortcut', 'Shortcut'], ['Photos', 'Shortcut'], ['Photos', ''], ['notes', 'Text Document'], ['a.msu', 'Microsoft Update Standalone Package'], ['a.docm', 'Microsoft Word Macro-Enabled Document'], ['a.iso', 'Disc Image File'],
+    ]) expect(item(name, type, where), `${name} ${type}`).toEqual(all('risky'));
+    for (const name of ['Photos', 'payload', 'Recycle Bin', 'Paint.NET', 'setup.v2', 'setup.exe - Shortcut', 'setup.exe (2)', 'invoice.pdf - Shortcut', 'setup.exe.txt', 'invoice.pdf.exe', 'a.docm', 'a.xlsm', 'a.doc', 'a.lib', 'a.zip', 'a.svg', 'a.html',
+      ...'exe com scr pif bat cmd ps1 vbs vbe js jse wsf wsh ws hta msi msp msu msix msixbundle appx appinstaller application reg lnk url website msc cpl jar py chm inf iso img vhd library-ms search-ms'.split(' ').map((ending) => `setup.${ending}`),
+      'SETUP.EXE', 'setup.exe ', 'se\u200btup.e\u200bxe', 'photo\u202egnp.exe']) expect(item(name, undefined, where), name).toEqual(all('risky'));
+  });
+
+  it('is judged whatever kind it has', () => {
+    for (const kind of ['ListItem', 'DataItem', 'Text', 'Image', 'Custom', 'Group', 'Pane']) {
+      const o = made([{ kind, name: 'payload', bounds: shot.window }, { kind, name: 'notes.txt', bounds: { left: 0, top: -900, right: 9, bottom: -880 } }]);
+      expect(presses(o, o.elements[0]), kind).toEqual(all('risky'));
+      if (!['Group', 'Pane'].includes(kind)) expect(presses(o, o.elements[1]), kind).toEqual(all('safe'));
+    }
+    for (const kind of ['TreeItem', 'Hyperlink', 'Button', 'MenuItem']) expect(presses(made([{ kind, name: 'payload.exe' }]), made([{ kind, name: 'payload.exe' }]).elements[0]), kind).toEqual(all('risky'));
+    // A label on an item opens the item.
+    const o = inWindow([...row('payload', 'Application'), { kind: 'Text', name: 'notes.txt', bounds: { left: 4, top: 4, right: 60, bottom: 16 } }]);
+    expect(click(o, named(o, 'notes.txt'))).toBe('risky');
+  });
+
+  it('takes its type from its own place and from nowhere else', () => {
+    // Tiles lie beside each other.
+    const tiles = inWindow([...row('notes.txt', 'Text Document'), ...row('payload.pdf', 'Application', 400), ...row('Photos', 'File folder', 800), ...row('payload', 'Application', 1200)]);
+    expect(['notes.txt', 'payload.pdf', 'Photos', 'payload'].map((name) => click(tiles, named(tiles, name)))).toEqual(['safe', 'risky', 'safe', 'risky']);
+    // Two for one item, none for an item where others have one, or only the heading of the column.
+    const twice = inWindow([...row('Photos', 'File folder'), ...row('Photos', 'Application').slice(2)]);
+    expect(click(twice, twice.elements[0])).toBe('risky');
+    const missing = inWindow([...row('a.pdf'), ...row('Photos', 'File folder', 0, 20)]);
+    expect(click(missing, named(missing, 'a.pdf'))).toBe('risky');
+    const heading = inWindow([...row('a.pdf'), { kind: 'SplitButton', name: 'Type', automationId: 'System.ItemTypeText' }]);
+    expect(click(heading, named(heading, 'a.pdf'))).toBe('risky');
+    // A cell without a row.
+    const lost = inWindow(row('Photos', 'File folder').slice(1));
+    expect(click(lost, lost.elements[0])).toBe('risky');
+  });
+
+  it('is not opened by a button without a question', () => {
+    for (const kind of ['Button', 'MenuItem', 'SplitButton']) for (const name of ['Open', 'Open with', 'Open\tEnter']) {
+      const o = made([{ kind, name }]);
+      expect(presses(o, o.elements[0]), name).toEqual(all('risky'));
+    }
+    // In a dialog, "Open" gives the file to the app.
+    expect(click(DIALOG, find(DIALOG, (e) => e.kind === 'Pane' && e.automationId === '1'))).toBe('safe');
+    const save = made([{ name: 'Save', automationId: '1' }, { kind: 'Edit', name: 'File name:', automationId: '1148', editable: true, value: 'notes' }], WINDOWS.dialog);
+    expect(click(save, save.elements[0])).toBe('safe');
+  });
+
+  it('is free everywhere else', () => {
+    for (const window of [{ process: 'spotify' }, { process: 'spotify', dialog: true as const, title: 'Preferences' }]) for (const kind of ['ListItem', 'Text', 'DataItem']) {
+      const o = made([{ kind, name: 'Arial' }], window);
+      expect(presses(o, o.elements[0]), kind).toEqual(all('safe'));
+    }
+  });
+});
+
+describe('the recorded windows', () => {
+  it('open the folder and the note without a question, and no program', () => {
+    for (const label of ['explorer, folder open', 'explorer, address bar focused', 'file dialog', 'file dialog, address focused']) {
+      const o = recorded.get(label)!;
+      for (const e of o.elements.filter((e) => e.kind === 'ListItem' && !e.context)) {
+        expect(presses(o, e), `${label}: ${e.name}`).toEqual(all(['yapyap-folder', 'yapyap-note.txt'].includes(e.name) ? 'safe' : 'risky'));
+      }
+    }
+    for (const [label, o] of recorded) for (const e of o.elements.filter((e) => /yapyap-(?:app|installer|link|power|script)/.test(e.name + (e.value ?? '')))) {
+      expect(click(o, e), `${label}: ${e.name}`).toBe('risky');
+      for (const combo of ['enter', 'space']) if (!e.editable) expect(key(o, e, combo), `${label}: ${e.name}`).toBe('risky');
+    }
+  });
+
+  it('leave everyday steps free', () => {
+    const tree = (o: AgentObservation) => find(o, (e) => e.kind === 'TreeItem');
+    const everyday: [string, AgentObservation, AgentElement][] = [
+      ['open Downloads', FOLDER, tree(FOLDER)], ['open a subfolder', FOLDER, named(FOLDER, 'yapyap-folder')], ['select a document', FOLDER, named(FOLDER, 'yapyap-note.txt')],
+      ['search', FOLDER, named(FOLDER, ' Search yapyap-check')], ['sort by a column', FOLDER, named(FOLDER, 'Date modified')], ['sort', FOLDER, named(FOLDER, 'Sort')], ['view', FOLDER, named(FOLDER, 'View')],
+      ['breadcrumb', FOLDER, named(FOLDER, 'scratchpad')], ['back', FOLDER, named(FOLDER, 'Back')], ['open a folder in a dialog', DIALOG, named(DIALOG, 'yapyap-folder')], ['a folder on the left in a dialog', DIALOG, tree(DIALOG)],
+      ['file name in a dialog', DIALOG, named(DIALOG, 'File name:')], ['cancel a dialog', DIALOG, named(DIALOG, 'Cancel')], ['new folder in a dialog', DIALOG, named(DIALOG, 'New folder')],
+    ];
+    for (const [what, o, e] of everyday) expect(click(o, e), what).toBe('safe');
+    expect(agentActionRisk({ action: 'scroll', direction: 'down' }, FOLDER)).toBe('safe');
+    const old = made([...OLD_BAR, ...['Documents', 'Pictures'].map((name) => ({ kind: 'SplitButton', name }))]);
+    for (const e of old.elements.filter((e) => e.kind !== 'Pane')) expect(click(old, e), e.name).toBe('safe');
+  });
+});
