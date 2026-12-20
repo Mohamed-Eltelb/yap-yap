@@ -887,6 +887,8 @@ describe('what Enter and Space act on', () => {
   it('asks before a downloaded program is opened, and not about a page that mentions one', () => {
     const page = (name: string, more: Partial<AgentElement> = {}, title = 'News - Chrome') => obs([el({ id: 'e1', kind: 'Button', name, ...more })], win('chrome', title));
     expect(risk(click('e1'), page('setup.exe Open file', { ownUi: true }))).toBe('risky');
+    for (const name of ['setup.exe. Open', 'setup.exe.', 'Downloaded setup.exe. Open file']) expect(risk(click('e1'), page(name, { ownUi: true })), name).toBe('risky');
+    for (const name of ['setup.exe.pdf Open file', 'setup.exe-notes.pdf', 'example.com.eg']) expect(risk(click('e1'), page(name, { ownUi: true })), name).toBe('safe');
     expect(risk(click('e1'), page('Open file', { ownUi: true, context: 'setup.exe' }))).toBe('risky');
     expect(risk(click('e1'), page('setup.exe', { kind: 'Hyperlink' }, 'Downloads - Chrome'))).toBe('risky');
     expect(risk(click('e1'), page('Yap-Yap-1.1.0-windows-x64.exe', { kind: 'Hyperlink' }))).toBe('risky');

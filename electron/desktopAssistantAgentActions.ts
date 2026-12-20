@@ -507,7 +507,7 @@ function searchedFor(action: AgentAction, observation: AgentObservation): string
 // --- Files ------------------------------------------------------------------------------------------------------------------
 
 // In a browser, names such as "Node.js" and "example.com" are everywhere.
-const DOWNLOADED_PROGRAM = /\.(?:exe|scr|pif|bat|cmd|ps1|vbs|vbe|jse|wsf|wsh|hta|msi|msp|msix|msixbundle|appx|appxbundle|appinstaller|appref-ms|reg|lnk|msc|cpl|jar|pyw?|settingcontent-ms)(?![\w.-])/i;
+const DOWNLOADED_PROGRAM = /\.(?:exe|scr|pif|bat|cmd|ps1|vbs|vbe|jse|wsf|wsh|hta|msi|msp|msix|msixbundle|appx|appxbundle|appinstaller|appref-ms|reg|lnk|msc|cpl|jar|pyw?|settingcontent-ms)(?![\w-]|\.\w)/i;
 /** Files that only show or play something. None of them can hold a script, a macro or a link to a program. */
 const DOCUMENT = /\.(txt|log|md|csv|pdf|docx|xlsx|pptx|jpe?g|png|gif|bmp|webp|heic|tiff?|mp3|m4a|wav|flac|ogg|mp4|m4v|mov|mkv|avi|webm)$/i;
 const DOCUMENT_TYPE = /\b(?:document|worksheet|presentation|file|image|picture|photo|audio|sound|video|movie)\b/i;
