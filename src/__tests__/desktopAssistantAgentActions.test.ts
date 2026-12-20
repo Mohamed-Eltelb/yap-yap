@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_KEYS,
   agentActionRisk,
+  agentActionVerdict,
   agentStatedReason,
   describeAgentAction,
   isSecretAgentField,
@@ -948,6 +949,49 @@ describe('what Enter and Space act on', () => {
     // The code has its own reason, or there is no card at all.
     expect(why({ effect: 'Delete the message' }, on({ kind: 'Button', name: 'Send' }))).toBeUndefined();
     expect(why({})).toBeUndefined();
+  });
+});
+
+describe('why a step asks', () => {
+  const verdict = (action: object, o: AgentObservation) => agentActionVerdict({ ...PLAIN, ...action } as AgentAction, o);
+  const reasons = (action: object, o: AgentObservation) => {
+    const found = verdict(action, o);
+    expect(found.risk).toBe('risky');
+    return [...found.reasons].sort();
+  };
+  const onto = (e: Partial<AgentElement>, window = win('discord')) => obs([el({ id: 'e1', kind: 'Button', name: 'Next', focused: true, ...e })], window, { screenshot: shot });
+  const CLICK = { action: 'click', element: 'e1' };
+  const key = (combo: string) => ({ action: 'keys', combo });
+
+  it('names each kind of reason', () => {
+    for (const action of [CLICK, key('enter'), key('space')]) {
+      expect(reasons(action, onto({ name: '' }))).toEqual(['unknown']);
+      expect(reasons(action, onto({ name: 'Delete' }))).toEqual(['word']);
+      expect(reasons(action, onto({ name: 'OK', context: 'Delete message' }))).toEqual(['word']);
+      expect(reasons(action, onto({ kind: 'ListItem', name: 'setup.exe' }, win('explorer')))).toEqual(['program']);
+      expect(reasons(action, onto({ kind: 'ListItem', name: 'Notepad' }, win('searchhost')))).toEqual(['program']);
+    }
+    expect(reasons({ action: 'click_at', x: 1, y: 1 }, onto({}))).toEqual(['unknown']);
+    expect(reasons(key('enter'), onto({ kind: 'Edit', name: 'Message', editable: true }))).toEqual(['send']);
+    expect(reasons({ action: 'type', text: 'a\nb' }, onto({ kind: 'Edit', name: 'Message', editable: true }))).toEqual(['send']);
+    expect(reasons(key('ctrl+v'), onto({ kind: 'Edit', name: 'Message', editable: true }))).toEqual(['paste']);
+    expect(reasons(key('ctrl+s'), onto({}))).toEqual(['shortcut']);
+    for (const said of [{ risky: true }, { risky: undefined }, { effect: undefined }, { effect: 'Deletes the chat' }]) expect(reasons({ ...CLICK, ...said }, onto({}))).toEqual(['model']);
+  });
+
+  it('gives all of them, so that none hides another', () => {
+    const program = onto({ kind: 'ListItem', name: 'Delete me.exe' }, win('explorer'));
+    expect(reasons({ ...CLICK, risky: true }, program)).toEqual(['model', 'program', 'word']);
+    // Ctrl+Shift+Enter starts a program with all rights.
+    expect(reasons(key('ctrl+shift+enter'), program)).toEqual(['program', 'send', 'word']);
+    expect(reasons({ ...key('enter'), risky: true }, obs([], win('')))).toEqual(['model', 'unknown']);
+  });
+
+  it('has none when the step does not ask, and one when it cannot be judged', () => {
+    expect(verdict(CLICK, onto({}))).toEqual({ risk: 'safe', reasons: [] });
+    expect(verdict({ action: 'type', text: 'ls', risky: true }, onto({ kind: 'Edit', editable: true, terminal: true }))).toEqual({ risk: 'blocked', reasons: [] });
+    expect(verdict({ ...key('enter'), risky: true }, onto({ kind: 'Edit', name: 'Address', automationId: '41477', editable: true }))).toEqual({ risk: 'refused', reasons: [] });
+    expect(verdict(CLICK, { window: null } as unknown as AgentObservation)).toEqual({ risk: 'risky', reasons: ['unknown'] });
   });
 });
 

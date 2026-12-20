@@ -613,27 +613,29 @@ function statedRisk(action: AgentAction, pressed: AgentElement | undefined, proc
 
 const isSecret = (e: AgentElement) => e.secret === true || secretByName(e.name, e.automationId, e.editable === true);
 
-/** Why a click on this element needs a card: the text that made it so, or '' when the element itself is the reason. */
-function clickConcern(element: AgentElement, observation: AgentObservation, process: string): 'risky' | { why: string } | 'safe' {
+/** Why a click on this element needs a card. `why` is the text around it, when only that makes it so. */
+function clickConcern(element: AgentElement, observation: AgentObservation, process: string): { reasons: AgentRiskReason[]; why?: string } {
   const name = judgedText(element.name);
-  if (!name) return 'risky';
-  const plainKind = PLAIN_KINDS.has(judgedText(element.kind).toLowerCase());
-  if (nameRisky(name, process) || (!plainKind && hasOnlyForeignLetters(name)) || mayStartProgram(element, observation, process)) return 'risky';
-  // "Cancel" closes a question about deleting. Only in one about cancelling can it be the answer that does it.
   const kind = judgedText(element.kind).toLowerCase();
+  const unreadable = (text: string) => !PLAIN_KINDS.has(kind) && hasOnlyForeignLetters(text);
+  const own: AgentRiskReason[] = [];
+  if (!name || unreadable(name)) own.push('unknown');
+  if (nameRisky(name, process)) own.push('word');
+  if (mayStartProgram(element, observation, process)) own.push('program');
+
+  const around: { reason: AgentRiskReason; text: string }[] = [];
+  // "Cancel" closes a question about deleting. Only in one about cancelling can it be the answer that does it.
   const closes = kind === 'button' && /^cancel$/i.test(name);
-  const around = [element.context, observation.window.dialog ? observation.window.title : undefined];
-  for (const text of around) {
+  for (const text of [element.context, observation.window.dialog ? observation.window.title : undefined]) {
     const plain = judgedText(text);
-    if (closes && !/\bcancel/i.test(plain)) continue;
-    if (plain && (wordsRisky(plain) || (!plainKind && hasOnlyForeignLetters(plain)))) return { why: plain };
+    if (!plain || (closes && !/\bcancel/i.test(plain))) continue;
+    if (wordsRisky(plain)) around.push({ reason: 'word', text: plain });
+    else if (unreadable(plain)) around.push({ reason: 'unknown', text: plain });
   }
   const title = judgedText(observation.window.title);
-  if (PAYING_TITLE.test(title) && !NAMED_KINDS.has(kind)) return { why: title };
-  return 'safe';
+  if (PAYING_TITLE.test(title) && !NAMED_KINDS.has(kind)) around.push({ reason: 'word', text: title });
+  return { reasons: [...own, ...around.map(({ reason }) => reason)], ...(!own.length && around.length ? { why: around[0].text } : {}) };
 }
-const clickRisk = (element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' =>
-  clickConcern(element, observation, process) === 'safe' ? 'safe' : 'risky';
 
 // Where Enter can be harmless: the browser's own address bar, depending on what is in it, and search boxes that only search.
 const ADDRESS_BAR = /^(?:address and search bar|address bar|url|search or enter (?:web )?address|search with .{1,40} or enter address)$/;
@@ -662,59 +664,58 @@ function isPlainAddress(element: AgentElement): boolean {
   return /\s/.test(text) || !text.includes('@');
 }
 
-function enterInFieldRisk(element: AgentElement, observation: AgentObservation, process: string): 'risky' | 'safe' {
-  if (observation.window.dialog || element.multiline) return 'risky';
+function enterInFieldRisk(element: AgentElement, observation: AgentObservation, process: string): AgentRiskReason[] {
   const name = judgedText(element.name);
   const context = judgedText(element.context);
-  if (wordsRisky(name) || (context && wordsRisky(context))) return 'risky';
+  const asks = (): AgentRiskReason[] => ['send', ...clickConcern(element, observation, process).reasons];
+  if (observation.window.dialog || element.multiline || wordsRisky(name) || (context && wordsRisky(context))) return asks();
   const lower = name.toLowerCase();
   if (BROWSERS.has(process) && (ADDRESS_BAR.test(lower) || judgedText(element.automationId).toLowerCase() === 'urlbar-input')) {
-    return element.ownUi && isPlainAddress(element) ? 'safe' : 'risky';
+    return element.ownUi && isPlainAddress(element) ? [] : asks();
   }
-  if (/\b(?:search|find)\b/.test(lower) && !NOT_A_SEARCH.test(lower) && !LAUNCHERS.has(process)) return 'safe';
-  return 'risky';
+  if (/\b(?:search|find)\b/.test(lower) && !NOT_A_SEARCH.test(lower) && !LAUNCHERS.has(process)) return [];
+  return asks();
 }
 
-function keysRisk(combo: string, observation: AgentObservation, process: string): 'risky' | 'safe' {
+function keysRisk(combo: string, observation: AgentObservation, process: string): AgentRiskReason[] {
   const normal = normalizeCombo(combo);
-  if ('error' in normal) return 'risky';
+  if ('error' in normal) return ['unknown'];
   const { mods, key } = normal;
   const focused = observation.elements.filter((e) => e.focused);
   const target = focused.length === 1 ? focused[0] : undefined;
   const plain = mods.length === 0;
   const editorWithBreaks = !!target?.editable && !!target.multiline && VERIFIED_EDITORS.has(process) && !observation.window.dialog;
 
-  if (normal.combo === 'ctrl+v') return 'risky';
-  if (key === 'enter' && (plain || normal.combo === 'shift+enter') && editorWithBreaks) return 'safe';
-  if (normal.combo === 'shift+enter') return 'risky';
-  if ((key === 'enter' || key === 'space') && plain) {
-    if (!target) return 'risky';
-    if (!target.editable || (key === 'space' && FILE_CELL.test(target.automationId ?? ''))) {
-      // The key goes to whatever this area decides, which its name does not say.
-      return isAgentWholeArea(target) ? 'risky' : clickRisk(target, observation, process);
-    }
-    return key === 'enter' ? enterInFieldRisk(target, observation, process) : 'safe';
+  if (isPaste(normal.combo)) return target?.editable ? ['paste'] : ['paste', 'unknown'];
+  if (key === 'enter' && (plain || normal.combo === 'shift+enter') && editorWithBreaks) return [];
+  if (key === 'enter' || key === 'space') {
+    // The key goes to whatever a whole area decides, which its name does not say.
+    const pressed: AgentRiskReason[] = !target ? ['unknown']
+      : [...(!target.editable && isAgentWholeArea(target) ? ['unknown' as const] : []), ...clickConcern(target, observation, process).reasons];
+    if (!plain) return [key === 'enter' ? 'send' : 'shortcut', ...pressed];
+    if (!target || !target.editable || (key === 'space' && FILE_CELL.test(target.automationId ?? ''))) return pressed;
+    return key === 'enter' ? enterInFieldRisk(target, observation, process) : [];
   }
-  if ((plain && SAFE_PLAIN_KEYS.has(key)) || SAFE_COMBOS.has(normal.combo)) return 'safe';
-  if ((normal.combo === 'ctrl+c' || normal.combo === 'ctrl+z') && target) return 'safe';
-  if (BROWSER_COMBOS.has(normal.combo) && BROWSERS.has(process) && !observation.window.dialog) return 'safe';
+  if ((plain && SAFE_PLAIN_KEYS.has(key)) || SAFE_COMBOS.has(normal.combo)) return [];
+  if ((normal.combo === 'ctrl+c' || normal.combo === 'ctrl+z') && target) return [];
+  if (BROWSER_COMBOS.has(normal.combo) && BROWSERS.has(process) && !observation.window.dialog) return [];
   if (target?.editable) {
-    if (plain && (key === 'backspace' || key === 'delete')) return 'safe';
-    if ((plain || normal.combo === `shift+${key}`) && /^[a-z0-9]$/.test(key)) return 'safe';
+    if (plain && (key === 'backspace' || key === 'delete')) return [];
+    if ((plain || normal.combo === `shift+${key}`) && /^[a-z0-9]$/.test(key)) return [];
   }
-  return 'risky';
+  return ['shortcut'];
 }
 
-function typeRisk(action: Extract<AgentAction, { action: 'type' }>, observation: AgentObservation, process: string): 'risky' | 'safe' {
+function typeRisk(action: Extract<AgentAction, { action: 'type' }>, observation: AgentObservation, process: string): AgentRiskReason[] {
   const targets = typeTargets(action, observation);
   const target = targets.length === 1 ? targets[0] : undefined;
-  if (!target || !target.editable) return 'risky';
-  if (typeof action.text !== 'string' || OTHER_CONTROLS.test(action.text)) return 'risky';
+  if (!target || !target.editable) return ['unknown'];
+  if (typeof action.text !== 'string' || OTHER_CONTROLS.test(action.text)) return ['unknown'];
   if (LINE_BREAK_OR_TAB.test(action.text)) {
     const verified = VERIFIED_EDITORS.has(process) && !observation.window.dialog;
-    return verified && target.multiline ? 'safe' : 'risky';
+    return verified && target.multiline ? [] : ['send'];
   }
-  return 'safe';
+  return [];
 }
 
 const typeTargets = (action: { element?: string }, observation: AgentObservation) =>
@@ -737,22 +738,41 @@ export function agentActionPresses(action: AgentAction): boolean {
 /** 'blocked' ends the task. 'refused' only means that this step is not done: the model may find another way. */
 export type AgentRisk = 'risky' | 'blocked' | 'refused' | 'safe';
 
-export function agentActionRisk(action: AgentAction, observation: AgentObservation): AgentRisk {
+/**
+ * Why a step asks:
+ * - 'unknown': nobody can tell what it presses or where it goes;
+ * - 'program': it may start a program;
+ * - 'word': a risky word in the name of the control or around it;
+ * - 'send': Enter or a line break that may send or open what is in the field;
+ * - 'paste': it pastes whatever is in the clipboard;
+ * - 'shortcut': a key combination whose effect is not known;
+ * - 'model': what the model said about it, or left out.
+ */
+export type AgentRiskReason = 'unknown' | 'program' | 'word' | 'send' | 'paste' | 'shortcut' | 'model';
+/** `reasons` holds every reason, not only the first, so that nobody takes one of them for the only one. It is empty unless the step is risky. */
+export type AgentVerdict = { risk: AgentRisk; reasons: AgentRiskReason[] };
+
+export function agentActionVerdict(action: AgentAction, observation: AgentObservation): AgentVerdict {
   try {
-    return judgeRisk(action, observation);
+    const verdict = judgeStep(action, observation);
+    if (typeof verdict === 'string') return { risk: verdict, reasons: [] };
+    return { risk: verdict.length ? 'risky' : 'safe', reasons: [...new Set(verdict)] };
   } catch {
     // Anything this file cannot make sense of counts as risky.
-    return 'risky';
+    return { risk: 'risky', reasons: ['unknown'] };
   }
 }
+
+/** The verdict without its reasons. */
+export const agentActionRisk = (action: AgentAction, observation: AgentObservation): AgentRisk => agentActionVerdict(action, observation).risk;
 
 /**
  * Why there is a card, when nothing but the model's own words asks for one. Undefined when the code has its own reason,
  * which the card's title shows, or when there is no card.
  */
 export function agentStatedReason(action: AgentAction, observation: AgentObservation): { says: string } | { note: string } | undefined {
-  if (agentActionRisk(action, observation) !== 'risky') return undefined;
-  if (agentActionRisk({ ...action, risky: false, english: 'Open', effect: 'Open the page' }, observation) !== 'safe') return undefined;
+  const { reasons } = agentActionVerdict(action, observation);
+  if (reasons.length !== 1 || reasons[0] !== 'model') return undefined;
   const { english = '', effect = '' } = action;
   if (!agentActionPresses(action)) return effect ? { says: cut(effect, QUOTED_CHARS) } : { note: 'The AI marked this step as risky.' };
   // Without its whole answer there is nothing to quote that would explain the card.
@@ -761,9 +781,15 @@ export function agentStatedReason(action: AgentAction, observation: AgentObserva
   return { says: cut(enough ? effect : `${english}: ${effect}`, QUOTED_CHARS) };
 }
 
-function judgeRisk(action: AgentAction, observation: AgentObservation): AgentRisk {
+/** Whether what the model said about the step, or left out, asks for a card by itself. */
+const modelAsks = (action: AgentAction, observation: AgentObservation) => action.risky === true
+  || (agentActionPresses(action) && statedRisk(action, pressedElement(action, observation), processKey(observation.window.process)));
+
+/** Every reason to ask, none when the step is safe, or why it is not done at all. */
+function judgeStep(action: AgentAction, observation: AgentObservation): AgentRiskReason[] | 'blocked' | 'refused' {
   if (observation.own && !OWN_WINDOW_ACTIONS.includes(action.action)) return 'refused';
   const process = processKey(observation.window.process);
+  const model = (): AgentRiskReason[] => (modelAsks(action, observation) ? ['model'] : []);
 
   if (action.action === 'type' || action.action === 'keys') {
     // Nothing is typed into a shell or a remote computer: a keystroke there can run a command.
@@ -776,26 +802,29 @@ function judgeRisk(action: AgentAction, observation: AgentObservation): AgentRis
       if ('error' in normal || !SECRET_FRIENDLY_COMBOS.has(normal.combo)) return 'blocked';
     }
     // Without a known app there is no telling whether it is a shell.
-    if (!process) return 'risky';
+    if (!process) return ['unknown', ...model()];
   }
   if (wouldRunTyped(action, observation, process)) return 'refused';
 
-  if (isStart(process) && agentActionPresses(action)) return 'risky';
-  if (action.risky === true || (agentActionPresses(action) && statedRisk(action, pressedElement(action, observation), process))) return 'risky';
+  // Whatever is pressed in Start can be the program that was found.
+  const inStart: AgentRiskReason[] = isStart(process) && agentActionPresses(action) ? ['program'] : [];
+  return [...inStart, ...stepRisk(action, observation, process), ...model()];
+}
 
+function stepRisk(action: AgentAction, observation: AgentObservation, process: string): AgentRiskReason[] {
   switch (action.action) {
     case 'click_at':
-      return 'risky';
+      return ['unknown'];
     case 'click': {
       const matches = observation.elements.filter((e) => e.id === action.element);
-      return matches.length === 1 ? clickRisk(matches[0], observation, process) : 'risky';
+      return matches.length === 1 ? clickConcern(matches[0], observation, process).reasons : ['unknown'];
     }
     case 'type':
       return typeRisk(action, observation, process);
     case 'keys':
       return keysRisk(action.combo, observation, process);
     default:
-      return 'safe';
+      return [];
   }
 }
 
@@ -894,9 +923,8 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
   const focused = observation.elements.filter((e) => e.focused);
   /** The app, or what around the control makes a press risky. */
   const surroundings = (e: AgentElement) => {
-    const concern = clickConcern(e, observation, processKey(observation.window.process));
-    const why = typeof concern === 'object' ? concern.why
-      : e.editable ? lineText(e.context) || (observation.window.dialog ? observation.window.title : '') : '';
+    const why = clickConcern(e, observation, processKey(observation.window.process)).why
+      ?? (e.editable ? lineText(e.context) || (observation.window.dialog ? observation.window.title : '') : '');
     return why ? ` in ${label(why, NAME_CHARS)}${app ? ` (${app})` : ''}` : where;
   };
 
