@@ -903,6 +903,7 @@ describe('what Enter and Space act on', () => {
       'Permanently block Ana', 'It posts the comment', 'It calls Ana', 'This shares the file', 'Also post the comment', 'Immediately share the file', 'Publicly post the comment', 'Clicking shares the file', 'Quick format the disk',
       'Send search results to Ana', 'Send the search query to Ana', 'Forward 3 messages to Ana', 'Return missed call', 'Return the missed call', 'Call back the missed call', 'Dial the missed call', 'Initiate a call', 'Open a video call with Ana',
       'Message sent', 'Turn the PC off', 'Turns the computer off', 'Shut it down', 'Shut the PC down', 'Kill the process', 'Kills the process', 'Close the account', 'Close your account', 'Sell the stock', 'Sells shares', 'Issue a refund', 'Issues refund',
+      'Start sharing', 'Starts sharing your screen', 'Open the video call', 'Open the video call with Ana', 'Deleted the message', 'Posted the comment', 'Orders 2 pizzas', 'Posts saved drafts', 'Calls Ahmed', 'Blocks Fred',
       'Button that shares the file', 'Start sharing the file', 'Begin formatting', 'Start the run', 'Start the format', 'Let Ana call the number']) {
       expect(worded('Knopf', 'Button', effect), effect).toBe('risky');
     }
@@ -912,7 +913,7 @@ describe('what Enter and Space act on', () => {
   it('still takes a name for a name', () => {
     for (const effect of ['Posts', 'Orders', 'Calls', 'Blocks', 'Orders history', 'Orders overview', 'Posts by Ana', 'Posts and replies', 'Posts you liked', 'Likes 12', 'Shares 30', 'Calls tab', 'Reports dashboard', 'Runs in the background',
       'Running apps', 'Formatting options', 'Sharing settings', 'Weekly report', 'Quick reply', 'This post', 'Show the post', 'Open the order', 'Recently deleted', 'Show sent items', 'Run the search', 'Submit the search', 'Send search',
-      'Skip forward', 'Show missed calls', 'Skip forward 10 seconds', 'Forward 10 seconds', 'Top selling', 'Best sellers', 'Close the tab', 'Turn the page', 'Refund policy', 'Open the account page', 'Video call history', 'Close the account menu', 'Open the payments page']) {
+      'Skip forward', 'Show missed calls', 'Skip forward 10 seconds', 'Forward 10 seconds', 'Top selling', 'Best sellers', 'Close the tab', 'Turn the page', 'Refund policy', 'Open the account page', 'Orders shipped', 'Posts saved', 'Orders delivered', 'Calls missed', 'Start sharing settings', 'Open the video call window', 'Open the video call page', 'Open a video call tab', 'Video call history', 'Close the account menu', 'Open the payments page']) {
       expect(worded('Knopf', 'Button', effect), effect).toBe('safe');
     }
   });

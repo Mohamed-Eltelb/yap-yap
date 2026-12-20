@@ -8,7 +8,7 @@ import { isRiskyDesktopAssistantControl } from './desktopAssistantRequest';
 // Text is judged after it is made plain: look-alike, invisible and odd-width characters must not hide a word.
 export const CONTROLS = /\p{Cc}/gu;
 const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
-const STROKE_LETTING: Record<string, string> = {
+const STROKE_LETTERS: Record<string, string> = {
   đ: 'd', Đ: 'D', ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', ħ: 'h', Ħ: 'H', ŧ: 't', Ŧ: 'T', ı: 'i', ƀ: 'b', ƶ: 'z', Ƶ: 'Z', ǥ: 'g', Ǥ: 'G',
   ð: 'd', Ð: 'D', þ: 'p', Þ: 'P', ŋ: 'n', Ŋ: 'N',
 };
@@ -24,7 +24,7 @@ export function judgedText(text: unknown): string {
     .replace(INVISIBLE, '')
     .normalize('NFD')
     .replace(/[\p{M}\u0640]/gu, '')
-    .replace(/[đĐłŁøØħĦŧŦıƀƶƵǥǤðÐþÞŋŊ]/g, (c) => STROKE_LETTING[c])
+    .replace(/[đĐłŁøØħĦŧŦıƀƶƵǥǤðÐþÞŋŊ]/g, (c) => STROKE_LETTERS[c])
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -81,7 +81,7 @@ const PHRASES = new RegExp('\\b(?:' + [
   // "the order" is only a thing, but placing it is not.
   '(?:plac|complet|finish|finali[sz]|mak|start|begin|creat|initiat|return|increas|rais)\\w*\\s+(?:(?:an?|the|this|your|my|new|missed|video|voice|phone|group)\\s+){0,3}(?:orders?|calls?|bids?|posts?|bookings?|reservations?|runs?|formats?|tweets?)',
   '(?:re)?dial(?:s|ling|ing)? (?:(?:the|this|your|a)\\s+)?(?:missed )?calls?',
-  'open(?:s|ing)? (?:an?|the|new) (?:new )?(?:video|voice|phone|audio|group) call',
+  'open(?:s|ing)? (?:an?|the|new) (?:new )?(?:video|voice|phone|audio|group) call(?! (?:window|page|tab|panel|screen|view)\\b)',
   'book (?:now|it|this|an?|the|my|your|online|tickets?|flights?|hotels?|rooms?|tables?|appointments?|seats?)', 'bid (?:now|on)', 'report (?:user|post|message|comment|spam|abuse|this|the|a)',
 ].join('|') + ')\\b', 'i');
 
@@ -101,7 +101,7 @@ const THINGS: Record<string, string> = {
   block: 'list|quote|editor|type', share: 'prices?|options|settings|menu|count|history', book: 'club|shelf|store|cover|title|list|review|by', format: 'options|settings|painter|menu|type|list',
   run: 'history|settings|options|list|time', bid: 'history|list', invite: 'list', upgrade: 'history|options', report: 'history|list|title|type|by', reply: 'count|settings', vote: 'count', merge: 'conflicts?',
 };
-const THING = new RegExp(`\\b(?:${Object.entries(THINGS).map(([noun, after]) => `${noun}(?:s|ing)? (?:${after})`).join('|')})\\b`, 'gi');
+const THING = new RegExp(`\\b(?:${Object.entries(THINGS).map(([noun, after]) => `${noun.replace(/e$/, '')}(?:e?s?|ing) (?:${after})`).join('|')})\\b`, 'gi');
 /** "report.docx" */
 const FILE_NAME = new RegExp(`\\b(?:${NOUN_ACTS.join('|')})\\.[a-z][a-z0-9]{1,4}\\b`, 'gi');
 
@@ -162,6 +162,8 @@ const AFTER_A_NAME = new Set(list(`
   and or by of in from about near you that which are is was per history list page tab section menu button icon link view overview dashboard panel screen feed area column filter folder
   archive settings options panel count number left received made sent liked today yesterday apps tasks background
 `));
+/** These too, when nothing follows: "Orders shipped" is a name, "Posts saved drafts" is not. */
+const ENDS_A_NAME = new Set(list('shipped delivered saved missed completed returned scheduled archived pinned'));
 /** A verb stands at the start of a sentence or after one of these. */
 const BEFORE_A_VERB = new Set(list('and to then or please will &'));
 /** These can come before the verb: "It posts the comment", "Also post it", "Permanently block Ana". */
@@ -219,7 +221,7 @@ export function statedWordsRisky(plain: string): boolean {
     const verbPlace = from < 0 || tokens[from] === '' || BEFORE_A_VERB.has(tokens[from])
       || (form?.form === 'base' && LETTING.has(tokens[from - 1]) && after !== undefined && STARTS_AN_OBJECT.has(after));
     // "Calls Ana" does something. "Likes 12" is a count.
-    const doneTo = after !== undefined && after !== '' && !AFTER_A_NAME.has(after) && !(/^\d/.test(after) && !tokens[i + 2] && form?.base !== 'call');
+    const doneTo = after !== undefined && after !== '' && !AFTER_A_NAME.has(after) && !(ENDS_A_NAME.has(after) && !tokens[i + 2]) && !(/^\d/.test(after) && !tokens[i + 2] && form?.base !== 'call');
     forPhrases.push(form && (form.form !== 'past' || verbPlace) ? form.base : token);
     if (!form || PHRASE_STARTS.has(form.base)) { alone.push(token); return; }
     const acts = form.form === 'noun' ? true
