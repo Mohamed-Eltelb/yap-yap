@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { agentActionRisk, type AgentAction, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
+import { agentActionRisk, agentActionVerdict, type AgentAction, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
 import { createWindowsAgentDriver } from '../../electron/desktopAssistantAgentDriver';
 import { cursorPosition, foregroundWindow, windowFrame } from '../../electron/win32';
 
@@ -152,6 +152,22 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
       for (const combo of ['enter', 'space']) expect(agentActionRisk({ action: 'keys', combo, ...PLAIN }, focused)).toBe('risky');
     }
     expect(agentActionRisk(click(one(observation, 'ListItem', 'note.txt').id), observation)).toBe('safe');
+    expect(existsSync(marker())).toBe(false);
+  }, 40_000);
+
+  // Enter would run the .cmd file along with the others, so it is only judged here and never sent.
+  it('asks before Enter when everything is selected', async () => {
+    let observation = await look();
+    expect(await act(click(one(observation, 'ListItem', 'note.txt').id), observation)).toEqual({ ok: true });
+    observation = await look();
+    // With Windows set to open on one click, the note is open now and its window is in front.
+    const enter: AgentAction = { action: 'keys', combo: 'enter', ...PLAIN };
+    expect(observation.elements.find((e) => e.focused)).toMatchObject({ name: 'note.txt', selection: '1 this' });
+    expect(agentActionRisk(enter, observation)).toBe('safe');
+    expect(await act({ action: 'keys', combo: 'ctrl+a', ...PLAIN }, observation)).toEqual({ ok: true });
+    observation = await look();
+    expect(observation.elements.find((e) => e.focused)?.selection).toBe('3');
+    for (const combo of ['enter', 'space']) expect(agentActionVerdict({ ...enter, combo }, observation)).toEqual({ risk: 'risky', reasons: ['program'] });
     expect(existsSync(marker())).toBe(false);
   }, 40_000);
 

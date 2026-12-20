@@ -575,9 +575,23 @@ it('sends what was in the field along with Enter, and only with Enter', async ()
     const { result } = await envFor({ name: 'Dokumente durchsuchen', automationId: 'TextBox', parentId, value: 'x', mark }, 'a', explorer);
     expect((result as { reason?: string }).reason?.includes('runs whatever is typed') ?? false, parentId).toBe(!started);
   }
+  // So is what is selected in a list of files, for any key that opens it.
+  const item = { kind: 'ListItem', name: 'setup.exe', editable: false };
+  const desktop = { window: { ...explorer.window, className: 'Progman' } };
+  for (const combo of ['enter', 'space', 'ctrl+enter']) {
+    expect((await envFor({ ...item, selection: '3' }, combo, desktop)).env).toMatchObject({ YAPYAP_AGENT_SELECTION: '3' });
+    expect((await envFor({ ...item, selection: '1 that' }, combo, desktop)).env).toMatchObject({ YAPYAP_AGENT_SELECTION: 'none' });
+  }
+  expect((await envFor({ ...item, selection: '3' }, 'ctrl+a', desktop)).env).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
+  expect((await envFor({ ...item, selection: '3' }, 'enter')).env).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
   // A mark that is not one is dropped, and so is everything about a protected field.
   expect((await envFor({ value: 'cats', mark: '$(calc)' }, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: 'none' });
   expect(JSON.stringify(seen([raw(1, { kind: 'Edit', name: 'CVV', editable: true, value: '123', mark, valueCut: true })]))).not.toContain('bbb');
+});
+
+it('looks again when the selection changed before Enter', async () => {
+  const { driver } = setup('SELECTION');
+  expect(await driver.act({ action: 'keys', combo: 'enter' }, seen([search]), signal)).toEqual({ ok: false, kind: 'stale', reason: 'Something else is selected now. Nothing was sent.' });
 });
 
 it('looks again when the text in the field changed before Enter', async () => {

@@ -21,6 +21,8 @@ public static class World {
   static Dictionary<string, int> counts;
   static List<Tuple<string, int, Action>> hooks;
   public static FakeElement Root, Focus, Under;
+  // The items of a list that are selected, null when the list does not say.
+  public static List<FakeElement> Selected;
   public static bool FocusThrows, HeldDown, Higher, Physical, Swapped;
   public static IntPtr FrontWindow, TopAtPoint;
   public static string FrameNow, Path;
@@ -28,7 +30,7 @@ public static class World {
   public static FakeInput Input;
   public static void Reset() {
     Said = new System.IO.StringWriter(); hooks = new List<Tuple<string, int, Action>>(); Start();
-    Focus = Under = null; FocusThrows = HeldDown = Higher = Swapped = false; Physical = true;
+    Focus = Under = null; Selected = null; FocusThrows = HeldDown = Higher = Swapped = false; Physical = true;
     FrontWindow = TopAtPoint = new IntPtr(1); FrameNow = "0,0,1000,800"; Path = "C:\\apps\\chat.exe"; Cursor = new int[] { 500, 600 }; Input = new FakeInput();
   }
   public static void Start() { Trace = new List<string>(); Sent = new List<string>(); counts = new Dictionary<string, int>(); }
@@ -61,6 +63,13 @@ public class FakeText {
   public FakeText DocumentRange { get { return this; } }
   public string GetText(int max) { return Value.Length > max ? Value.Substring(0, max) : Value; }
 }
+// An item's own pattern leads to its list, and the list's pattern to everything selected in it.
+public class FakeSelection {
+  public FakeSelection Current { get { return this; } }
+  public FakeSelection SelectionContainer { get { return this; } }
+  public FakeSelection GetCurrentPattern(object pattern) { return this; }
+  public FakeElement[] GetSelection() { World.Event("selection"); return World.Selected.ToArray(); }
+}
 public class FakeElement {
   public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "", Text;
   public bool IsPassword, IsOffscreen, IsEnabled = true, IsKeyboardFocusable = true, HasValue, ReadOnly, HasText, Dialog, Invokable, Gone;
@@ -89,7 +98,9 @@ public class FakeElement {
   }
   public void SetFocus() { World.Focus = Live; World.Send("focus:" + Live.AutomationId); }
   public bool TryGetCurrentPattern(object pattern, out object found) { found = Live.Invokable ? new FakePattern { Of = Live } : null; return Live.Invokable; }
-  public object GetCurrentPattern(object pattern) { World.Event("value:" + Live.AutomationId); if (Live.Text == null) throw new InvalidOperationException(); return new FakeText { Value = Live.Text }; }
+  public object GetCurrentPattern(object pattern) {
+    if (((System.Windows.Automation.AutomationIdentifier)pattern).ProgrammaticName.StartsWith("SelectionItem")) { if (World.Selected == null) throw new InvalidOperationException(); return new FakeSelection(); }
+    World.Event("value:" + Live.AutomationId); if (Live.Text == null) throw new InvalidOperationException(); return new FakeText { Value = Live.Text }; }
   public FakeElement[] FindAll(object scope, object condition) {
     if (Live.Gone) throw new System.Windows.Automation.ElementNotAvailableException();
     var all = new List<FakeElement>(); foreach (var child in Live.Children) all.Add(child.Look()); return all.ToArray();
@@ -172,7 +183,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -218,6 +229,8 @@ const CODE = "[World]::Path = 'C:\\apps\\Code.exe'";
 const PAGE = "[World]::Focus = New-Fake 'RootWebArea' @{ Kind = 'Document'; Name = 'README.md - my-app'; HasText = $true; HasValue = $true; ReadOnly = $true }";
 const focus = (kind: string, more = '', id = 'w') => `[World]::Focus = New-Fake '${id}' @{ Kind = '${kind}'; Name = 'README.md'${more} }`;
 /** One of the two boxes at the top of File Explorer, with the focus. The script's source is ASCII, so the name is too. */
+const file = (selected: string, more = '') => `[World]::Path = 'C:\\Windows\\explorer.exe'; $a = New-Fake 'a' @{ Kind = 'ListItem'; Name = 'a.txt' }; $b = New-Fake 'b' @{ Kind = 'ListItem'; Name = 'b.cmd' }; [World]::Focus = $a; ${selects(selected)}${more}`;
+const selects = (which: string) => (which ? `[World]::Selected = [FakeElement[]]@(${which === 'none' ? '' : which})` : '[World]::Selected = $null');
 const explorerBox = (name: string, around: string) => `[World]::Path = 'C:\\Windows\\explorer.exe'; $search.AutomationId = 'TextBox'; $search.Name = -join [char[]]@(${[...name].map((c) => c.charCodeAt(0)).join(', ')}); $search.Parent = New-Fake '${around}' @{ Kind = 'Group' }`;
 const clicked = ['DOWN', 'UP', 'OK 150,320'];
 
@@ -350,6 +363,18 @@ const cases: Case[] = [
   { name: 'Enter in the Run box', ...keys, before: "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Parent = New-Fake '12298' @{ Kind = 'ComboBox'; Name = 'Open:' }", said: 'COMMAND', sent: [] },
   { name: 'the group around a box is told', mode: 'observe', before: explorerBox('Adressleiste', 'PART_AutoSuggestBox'), said: /"parentId":"PART_AutoSuggestBox"/, sent: [] },
   { name: 'typing into the search box of File Explorer', mode: 'type', env: type('cats'), before: "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Name = ' Search Documents'", said: ['TYPED', 'OK'], sent: ['text:cats'], tail: ['focused', 'cursor', 'held', 'front'] },
+
+  // What is selected in a list of files, all of which Enter opens
+  ...([['$a', '1 this'], ['$b', '1'], ['$a, $b', '2'], ['none', '0']] as const).flatMap(([selected, told]): Case[] => [
+    { name: `tells that "${told}" is selected`, mode: 'observe', before: file(selected), said: new RegExp(`"selection":"${told}"`), sent: [] },
+    { name: `Enter with "${told}" selected, as it was judged`, mode: 'keys', env: { KEYS: '13', SELECTION: told }, before: file(selected), said: ['PRESSED', 'OK'], sent: ['combo:13'] },
+  ]),
+  { name: 'a cell of the one selected file', mode: 'observe', before: file('$a', "; [World]::Focus = New-Fake 'System.Size' @{ Name = 'Size'; Parent = $a }"), said: /"selection":"1 this"/, sent: [] },
+  { name: 'a selection that cannot be read', mode: 'observe', before: file(''), said: /^(?!.*"selection").*a\.txt/, sent: [] },
+  { name: 'a list in another app is not asked', mode: 'observe', before: file('$a', "; [World]::Path = 'C:\\apps\\chat.exe'"), said: /^(?!.*"selection").*a\.txt/, sent: [] },
+  { name: 'Enter with a selection nobody can read, which the user said yes to', mode: 'keys', env: { KEYS: '13', SELECTION: 'none' }, before: file(''), said: ['PRESSED', 'OK'], sent: ['combo:13'] },
+  ...([['more was selected', '$a', '1 this', '$a, $b'], ['another one was selected', '$a', '1 this', '$b'], ['nothing can be read any more', '$a', '1 this', '']] as const)
+    .map(([name, before, told, after]): Case => ({ name: `Enter after ${name}`, mode: 'keys', env: { KEYS: '13', SELECTION: told }, before: file(before), then: selects(after), said: 'SELECTION', sent: [] })),
 
   // Typing
   { name: 'types in pieces, breaks as Shift+Enter', mode: 'type', env: type('12345678901234567890ab\r\nc\td'), said: ['TYPED', 'OK'], sent: ['text:12345678901234567890', 'text:ab', 'combo:16,13', 'text:c', 'combo:9', 'text:d'], tail: ['focused', 'cursor', 'held', 'front'] },

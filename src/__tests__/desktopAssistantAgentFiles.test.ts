@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { AGENT_KEYS, agentActionRisk, type AgentElement, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
+import { AGENT_KEYS, agentActionRisk, agentActionVerdict, modelObservation, type AgentElement, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
 
 const PLAIN = { risky: false, english: 'Open', effect: 'Open the page' };
 const shot = { pngDataUrl: 'data:image/png;base64,AAAA', width: 1000, height: 600, window: { left: 0, top: 0, right: 1000, bottom: 600 } };
@@ -57,7 +57,10 @@ const find = (o: AgentObservation, test: (e: AgentElement) => boolean) => {
   return found;
 };
 const named = (o: AgentObservation, name: string) => find(o, (e) => e.name === name);
-const focusOn = (o: AgentObservation, element: AgentElement): AgentObservation => ({ ...o, elements: o.elements.map(({ focused: _, ...e }) => (e.id === element.id ? { ...e, focused: true } : e)) });
+/** With the focus on this one. The recordings say nothing about what was selected, so this is INVENTED: an item with the focus is the one selected. */
+const focusOn = (o: AgentObservation, element: AgentElement, selection: string | undefined = '1 this'): AgentObservation => ({
+  ...o, elements: o.elements.map(({ focused: _, selection: __, ...e }) => (e.id === element.id ? { ...e, focused: true, ...(selection ? { selection } : {}) } : e)),
+});
 const click = (o: AgentObservation, e: AgentElement) => agentActionRisk({ action: 'click', element: e.id, ...PLAIN }, o);
 const key = (o: AgentObservation, e: AgentElement, combo: string) => agentActionRisk({ action: 'keys', combo, ...PLAIN }, focusOn(o, e));
 const type = (o: AgentObservation, e: AgentElement, text = 'C:\\Users\\Ana') => agentActionRisk({ action: 'type', element: e.id, text }, o);
@@ -211,7 +214,7 @@ describe('an item in a window with files', () => {
     { kind: 'Edit', name: 'Name', value: name, editable: true, automationId: 'System.ItemNameDisplay', bounds: { left: left + 2, top: top + 2, right: left + 100, bottom: top + 18 } },
     ...(type === undefined ? [] : [{ kind: 'Edit', name: 'Type', value: type, automationId: 'System.ItemTypeText', bounds: { left: left + 200, top: top + 2, right: left + 300, bottom: top + 18 } }]),
   ];
-  const WINDOWS = { explorer: {}, desktop: { title: 'Program Manager' }, dialog: { process: 'notepad', dialog: true as const, title: 'Open' } };
+  const WINDOWS = { explorer: {}, desktop: { title: 'Desktop', className: 'Progman' }, dialog: { process: 'notepad', dialog: true as const, title: 'Open' } };
   /** The desktop has none of the parts of the other two. */
   const inWindow = (rows: Partial<AgentElement>[], where: keyof typeof WINDOWS = 'explorer') => made([...rows, ...(where === 'desktop' ? [] : [{ kind: 'Edit', name: 'Search Box', automationId: 'SearchEditBox', editable: true as const }])], WINDOWS[where]);
   const item = (name: string, type?: string, where: keyof typeof WINDOWS = 'explorer') => {
@@ -291,6 +294,38 @@ describe('an item in a window with files', () => {
     expect(click(lost, lost.elements[0])).toBe('risky');
   });
 
+  // Windows opens everything that is selected, not only the item with the focus.
+  it('opens with a key only when it is the one that is selected', () => {
+    const verdict = (o: AgentObservation, e: AgentElement, combo: string, selection: string | undefined) => agentActionVerdict({ action: 'keys', combo, ...PLAIN }, focusOn(o, e, selection));
+    const folder = (where: keyof typeof WINDOWS) => inWindow([...row('Photos', 'File folder'), ...row('notes.txt', 'Text Document', 0, 20), ...row('payload', 'Application', 0, 40)], where);
+    for (const o of [...(['explorer', 'desktop', 'dialog'] as const).map(folder), FOLDER, DIALOG]) {
+      const items = o.elements.filter((e) => /^(?:Photos|notes\.txt|yapyap-folder|yapyap-note\.txt)$/.test(e.name) && e.kind === 'ListItem');
+      expect(items).toHaveLength(2);
+      for (const e of items) for (const combo of ['enter', 'space']) {
+        expect(verdict(o, e, combo, '1 this'), e.name).toEqual({ risk: 'safe', reasons: [] });
+        // Several, none, another one, or nobody knows.
+        for (const selection of ['2', '3000', '0', '1', '']) expect(verdict(o, e, combo, selection), `${e.name} ${selection}`).toEqual({ risk: 'risky', reasons: ['program'] });
+        // A click selects only what it is on, and selecting everything opens nothing.
+        expect(click(focusOn(o, e, '3'), e)).toBe('safe');
+        expect(verdict(o, e, 'ctrl+a', '3').risk).toBe('safe');
+      }
+    }
+    const cell = find(FOLDER, (e) => e.automationId === 'System.ItemTypeText' && e.value === 'Text Document');
+    expect([verdict(FOLDER, cell, 'enter', '2').risk, verdict(FOLDER, cell, 'space', '2').risk]).toEqual(['risky', 'risky']);
+    const name = find(FOLDER, (e) => e.automationId === 'System.ItemNameDisplay' && e.value === 'yapyap-note.txt');
+    expect(verdict(FOLDER, name, 'enter', '2').reasons).toContain('program');
+    for (const combo of ['ctrl+enter', 'shift+enter']) expect(verdict(FOLDER, named(FOLDER, 'yapyap-note.txt'), combo, '2').reasons).toContain('program');
+    // Not about a button in the same window, or a list somewhere else.
+    expect(verdict(FOLDER, named(FOLDER, 'Sort'), 'enter', undefined).risk).toBe('safe');
+    const songs = made([{ kind: 'ListItem', name: 'Song' }], { process: 'spotify' });
+    expect(verdict(songs, songs.elements[0], 'enter', undefined).risk).toBe('safe');
+  });
+
+  it('keeps the selection and the class of the window from the AI', () => {
+    const o = focusOn(made([{ kind: 'ListItem', name: 'Photos' }], WINDOWS.desktop), made([{}]).elements[0], '3');
+    expect(JSON.stringify(modelObservation(o))).not.toMatch(/Progman|className|selection/);
+  });
+
   it('is not opened by a button without a question', () => {
     for (const kind of ['Button', 'MenuItem', 'SplitButton']) for (const name of ['Open', 'Open with', 'Open\tEnter']) {
       const o = made([{ kind, name }]);
@@ -309,17 +344,20 @@ describe('an item in a window with files', () => {
       const o = made([payload, sign]);
       expect(presses(o, o.elements[0]), sign.automationId).toEqual(all('risky'));
     }
-    // The desktop, also when it has no name.
-    for (const title of ['Program Manager', '']) expect(presses(made([payload], { title }), made([payload]).elements[0]), title).toEqual(all('risky'));
+    // The desktop, whatever it is called, and a window whose class could not be read.
+    for (const className of ['Progman', 'WorkerW', '', undefined]) for (const title of ['Program Manager', 'Desktop', '']) {
+      const o = made([payload], { title, className });
+      expect(presses(o, o.elements[0]), `${className} ${title}`).toEqual(all('risky'));
+    }
   });
 
   // INVENTED: what Task View lists was never recorded.
   it('is not one in the other windows of the same program', () => {
-    for (const title of ['Task View', 'Aktive Anwendungen', 'タスク ビュー', 'Task Switching']) {
-      const o = made([{ kind: 'ListItem', name: 'Report - Word' }, { kind: 'ListItem', name: 'Desktop 2' }, { kind: 'ListItem', name: 'setup.exe' }], { title });
+    for (const title of ['Task View', 'Aktive Anwendungen', 'タスク ビュー', 'Task Switching', 'Program Manager', '']) {
+      const o = made([{ kind: 'ListItem', name: 'Report - Word' }, { kind: 'ListItem', name: 'Desktop 2' }, { kind: 'ListItem', name: 'setup.exe' }], { title, className: 'XamlExplorerHostIslandWindow' });
       expect(o.elements.map((e) => click(o, e)), title).toEqual(['safe', 'safe', 'risky']);
       // An address bar without a name is one there too.
-      const bar = made([{ kind: 'Pane', editable: true }], { title });
+      const bar = made([{ kind: 'Pane', editable: true }], { title, className: 'XamlExplorerHostIslandWindow' });
       expect(type(bar, bar.elements[0])).toBe('refused');
     }
   });

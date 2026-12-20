@@ -30,6 +30,8 @@ export type AgentElement = {
   automationId?: string;
   /** Automation id of the control right around a field of File Explorer. */
   parentId?: string;
+  /** For the focused item in a list of files: how many items of it are selected. "1 this" when it is the only one. Missing when nobody knows. */
+  selection?: string;
   /** Name of the nearest dialog around the element. */
   context?: string;
   bounds: AgentRect;
@@ -40,7 +42,8 @@ export type AgentScreenshot = { pngDataUrl: string; width: number; height: numbe
 export type AgentObservation = {
   /** Yap Yap's own window is in front. Nothing in it was read, so a task can only go to another app. */
   own?: true;
-  window: { hwnd: string; title: string; process: string; dialog?: true };
+  /** `className` is the kind of window, the same in every language. */
+  window: { hwnd: string; title: string; process: string; className?: string; dialog?: true };
   elements: AgentElement[];
   windows: { id: string; hwnd: string; app: string }[];
   screenshot?: AgentScreenshot;
@@ -474,16 +477,16 @@ const RUN_BOX = '12298';
 const FILE_CELL = /^System\./;
 /** What only a window with a list of files has: that list, the folders beside it, its search box, its address bar and the file name of a dialog. */
 const FILE_PARTS = new Set(['listview', 'ProperTreeHost', 'SearchEditBox', OLD_ADDRESS, '1148']);
-/** The name of the desktop in Windows. */
-const DESKTOP = 'Program Manager';
+/** The desktop. Its title may be translated. */
+const DESKTOP = new Set(['Progman', 'WorkerW']);
 export const AGENT_ENTER_REFUSED = 'This runs whatever is typed in it, so I never type, paste or press Enter there. To open a folder, click it in File Explorer, for example in the list on the left. To open an app, use open_app.';
 
 /** File Explorer, the desktop and Control Panel, and the dialogs that open or save a file. */
 function showsFiles({ elements, window }: AgentObservation, process: string): boolean {
   const explorer = process === 'explorer' && !window.dialog;
   if (!explorer && !window.dialog) return false;
-  // Task View and other windows of explorer.exe have none of these. The desktop has only its name, so a window without one counts too.
-  if (explorer && ['', DESKTOP].includes(window.title.trim())) return true;
+  // Task View and other windows of explorer.exe have none of these, and neither has the desktop. A window of an unknown class may be the desktop.
+  if (explorer && (!window.className || DESKTOP.has(window.className))) return true;
   return elements.some(({ automationId = '' }) => FILE_PARTS.has(automationId) || FILE_CELL.test(automationId) || (explorer && automationId === EXPLORER_FIELD));
 }
 const isRunBox = ({ elements, window }: AgentObservation, process: string) =>
@@ -605,6 +608,19 @@ function mayStartProgram(element: AgentElement, observation: AgentObservation, p
   // What lies on an item opens that item.
   const under = ['listitem', 'dataitem'].includes(kind) ? [element] : elements.filter((e) => ['ListItem', 'DataItem'].includes(e.kind) && !e.context && liesOn(element, e));
   return under.length > 1 || (cell && !under.length) || !opensHarmlessly(under[0] ?? element, elements);
+}
+
+/** Windows opens everything that is selected in a list of files, whichever item has the focus. */
+const opensSelection = (focused: AgentElement, observation: AgentObservation, process: string) =>
+  showsFiles(observation, process) && (!CONTROL_KINDS.has(judgedText(focused.kind).toLowerCase()) || FILE_CELL.test(focused.automationId ?? ''));
+
+/** The one thing with the focus, when Enter or Space would open what is selected around it. */
+export function agentSelectedItem(action: AgentAction, observation: AgentObservation): AgentElement | undefined {
+  if (action.action !== 'keys') return undefined;
+  const normal = normalizeCombo(action.combo);
+  const target = pressedElement(action, observation);
+  if ('error' in normal || !['enter', 'space'].includes(normal.key) || !target) return undefined;
+  return opensSelection(target, observation, processKey(observation.window.process)) ? target : undefined;
 }
 
 /** The one thing with the focus, when Enter would act on its text. */
@@ -735,8 +751,10 @@ function keysRisk(combo: string, observation: AgentObservation, process: string)
     // The key goes to whatever a whole area decides, which its name does not say.
     const pressed: AgentRiskReason[] = !target ? ['unknown']
       : [...(!target.editable && isAgentWholeArea(target) ? ['unknown' as const] : []), ...clickConcern(target, observation, process).reasons];
+    const several = !!target && target.selection !== '1 this' && opensSelection(target, observation, process);
+    if (several && !pressed.includes('program')) pressed.push('program');
     if (!plain) return [key === 'enter' ? 'send' : 'shortcut', ...pressed];
-    if (!target || !target.editable || (key === 'space' && FILE_CELL.test(target.automationId ?? ''))) return pressed;
+    if (!target || !target.editable || several || (key === 'space' && FILE_CELL.test(target.automationId ?? ''))) return pressed;
     return key === 'enter' ? enterInFieldRisk(target, observation, process) : [];
   }
   if ((plain && SAFE_PLAIN_KEYS.has(key)) || SAFE_COMBOS.has(normal.combo)) return [];

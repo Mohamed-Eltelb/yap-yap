@@ -8,6 +8,7 @@ import {
   AGENT_ENTER_REFUSED,
   agentActionRisk,
   agentEnterField,
+  agentSelectedItem,
   isSecretAgentField,
   type AgentAction,
   type AgentElement,
@@ -63,6 +64,7 @@ const FEW_ELEMENTS = 3;
 
 const windowId = /^-?[1-9]\d{0,18}$/;
 const stampFormat = /^-?\d+(?:,-?\d+){0,30}\|-?\d+,-?\d+,-?\d+,-?\d+\|[0-9a-f]{64}$/;
+const selectionFormat = /^(?:1 this|\d{1,7})$/;
 const markFormat = /^\d{1,9}:[0-9a-f]{64}$/;
 // The window's own buttons say nothing about whether its content can be read.
 const CAPTION_IDS = new Set(['minimize', 'maximize', 'restore', 'close', 'minimize-restore', 'maximize-restore']);
@@ -99,6 +101,7 @@ function parseElement(value: unknown): Parsed | undefined {
   const secret = raw.password === true || raw.cutId === true || (cut && editable) || isSecretAgentField(name, automationId);
   const fieldValue = str(raw.value, 5_000);
   const mark = str(raw.mark, 100);
+  const selection = str(raw.selection, 10);
   return {
     offscreen: raw.offscreen === true || bounds.right === bounds.left || bounds.bottom === bounds.top,
     element: {
@@ -117,6 +120,7 @@ function parseElement(value: unknown): Parsed | undefined {
       ...(raw.ownUi === true ? { ownUi: true as const } : {}),
       ...(automationId ? { automationId } : {}),
       ...(parentId ? { parentId } : {}),
+      ...(selection && selectionFormat.test(selection) ? { selection } : {}),
       ...(context && !cut ? { context } : {}),
       bounds,
     },
@@ -154,6 +158,7 @@ function parseReading(output: string): Reading | undefined {
   const hwnd = str(win?.hwnd, 20);
   const title = str(win?.title, 2_000);
   const process = str(win?.process, 300);
+  const className = str(win?.className, 300);
   if (!raw || !win || !hwnd || !windowId.test(hwnd) || title === undefined || process === undefined || !Array.isArray(raw.elements)) return undefined;
 
   const given = raw.elements.slice(0, 10_000);
@@ -166,7 +171,7 @@ function parseReading(output: string): Reading | undefined {
 
   return {
     observation: {
-      window: { hwnd, title, process, ...(win.dialog === true ? { dialog: true as const } : {}) },
+      window: { hwnd, title, process, ...(className ? { className } : {}), ...(win.dialog === true ? { dialog: true as const } : {}) },
       elements,
       windows: parseWindows(raw.windows, hwnd),
     },
@@ -279,6 +284,7 @@ const no = (kind: Failure['kind'], reason: string): Failure => ({ ok: false, kin
 const WORDS: Record<string, Failure> = {
   STALE: no('stale', 'The control changed or the focus moved.'),
   CHANGED: no('stale', 'The text in the field changed.'),
+  SELECTION: no('stale', 'Something else is selected now.'),
   COMMAND: no('failed', AGENT_ENTER_REFUSED),
   WINDOW: no('window', 'Another window came to the front.'),
   MOVED: no('moved', 'The mouse was moved.'),
@@ -301,7 +307,7 @@ const WORDS: Record<string, Failure> = {
   ERROR: no('failed', 'The control could not be read.'),
 };
 /** These end a step before its input, unless part of a text had already gone in. */
-const NOTHING_SENT = new Set(['STALE', 'CHANGED', 'COMMAND', 'WINDOW', 'HELD', 'SCALED', 'LATE']);
+const NOTHING_SENT = new Set(['STALE', 'CHANGED', 'SELECTION', 'COMMAND', 'WINDOW', 'HELD', 'SCALED', 'LATE']);
 const resultLine = /^([A-Z]+)(?: (-?\d{1,6}),(-?\d{1,6}))?$/;
 
 /** Ends early when stopped. */
@@ -449,10 +455,12 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         const names = action.combo.split('+');
         const keys = names.map((name) => (Object.prototype.hasOwnProperty.call(KEY_CODES, name) ? KEY_CODES[name] : 0));
         if (keys.includes(0)) return no('failed', 'That key is not allowed.');
-        // What was judged, and shown on the card, is the text as it was then. The script compares it right before the key.
+        // What was judged, and shown on the card, is the text or the selection as it was then. The script compares it right before the key.
         const field = agentEnterField(action, observation);
+        const item = agentSelectedItem(action, observation);
         const env = {
           ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
+          ...(item ? { YAPYAP_AGENT_SELECTION: item.selection ?? 'none' } : {}),
         };
         if (!names.includes('esc')) return runAction('keys', observation, env, signal);
         // Yap Yap's own Escape shortcut would take the key and stop the task. It is off only from the moment the script is

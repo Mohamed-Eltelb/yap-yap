@@ -361,6 +361,19 @@ function Get-Text($node, [int]$max) {
   return $null
 }
 # Stands for a text without holding it. Equal marks mean that nothing in it changed.
+# How many items are selected in the list around a focused item, '1 this' when it is only that one, $null when nobody can
+# tell. The list is asked once, not its items, because there can be thousands.
+function Get-Selection($node) {
+  for ($depth = 0; $node -and $depth -lt 4 -and @('ListItem', 'DataItem') -notcontains $node.Kind; $depth++) { $node = Get-Up $node }
+  if (!$node) { return $null }
+  try {
+    $holder = $node.Element.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.SelectionContainer
+    $selected = $holder.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    if ($null -eq $selected) { return $null }
+    if ($selected.Count -eq 1 -and ($selected[0].GetRuntimeId() -join ',') -ceq $node.Id) { return '1 this' }
+    return [string]$selected.Count
+  } catch { return $null }
+}
 function Get-Mark($text) {
   if ($null -eq $text) { return 'none' }
   $hash = $hasher.ComputeHash([Text.Encoding]::Unicode.GetBytes([string]$text))
@@ -450,6 +463,8 @@ function Show-Observation {
   foreach ($group in @($front, $texts, $hidden)) {
     foreach ($node in $group) { if ($chosen.Count -lt 150) { $chosen.Add($node) } else { $complete = $false } }
   }
+  $process = [YapYapAgent]::ProcessOf($hwnd)
+  $app = Get-ProcessName $process
   $elements = foreach ($node in $chosen) {
     try {
       $context = Get-Context $node
@@ -464,6 +479,10 @@ function Show-Observation {
       if ($focused -and $node.Id -eq $focused.Id) {
         $item.focused = $true
         if (Test-Frame $node) { $item.frame = $true }
+        if ($title -or $app -eq 'explorer') {
+          $selection = Get-Selection $node
+          if ($selection) { $item.selection = $selection }
+        }
       }
       if ($node.OwnUi) { $item.ownUi = $true }
       # The address bar and the search box of File Explorer differ only in what lies around them.
@@ -488,12 +507,11 @@ function Show-Observation {
       $item
     } catch { $complete = $false }
   }
-  $process = [YapYapAgent]::ProcessOf($hwnd)
   # A program with more rights hides its controls, so nothing is known about its fields.
   if ([YapYapAgent]::Above($process)) { $complete = $false }
   $windows = Get-OtherWindows
   $result = @{
-    window = @{ hwnd = $hwnd.ToInt64().ToString(); title = Get-Short $top.Name ${NAME_CAP}; process = Get-ProcessName $process; dialog = [bool]$title }
+    window = @{ hwnd = $hwnd.ToInt64().ToString(); title = Get-Short $top.Name ${NAME_CAP}; process = $app; className = [YapYapAgent]::ClassOf($hwnd); dialog = [bool]$title }
     complete = $complete; password = [bool]$anyPassword; elements = @($elements); windows = @($windows)
   }
   $json = ConvertTo-Json -InputObject $result -Depth 5 -Compress
@@ -674,6 +692,12 @@ function Invoke-Keys {
   # Enter sends or opens what is in the field, so that has to be the text that was judged and shown.
   if ($env:YAPYAP_AGENT_VALUE) {
     if (!$node -or $node.Password -or (Get-Mark (Get-Text $node ${MARK_CAP})) -cne $env:YAPYAP_AGENT_VALUE) { Stop-With 'CHANGED' }
+  }
+  # Enter opens everything that is selected, so that has to be what was judged: 'none' when it could not be read.
+  if ($env:YAPYAP_AGENT_SELECTION) {
+    $selection = Get-Selection $node
+    if (!$selection) { $selection = 'none' }
+    if ($selection -cne $env:YAPYAP_AGENT_SELECTION) { Stop-With 'SELECTION' }
   }
   $now = Get-Focused
   $same = if ($node -and $now) { (Get-Own $now) -ceq (Get-Own $node) } else { !$node -and !$now }
