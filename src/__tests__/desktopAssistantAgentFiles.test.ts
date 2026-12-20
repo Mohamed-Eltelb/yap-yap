@@ -148,6 +148,11 @@ describe('a field that runs what is typed', () => {
   it('is not run by the Run box either', () => {
     const ok = named(RUN, 'OK');
     expect(presses(RUN, ok)).toEqual(all('refused'));
+    // Choosing an earlier command would put it into the field, which is as good as typing it.
+    for (const context of [undefined, 'Popup']) {
+      const earlier = { ...RUN, elements: RUN.elements.map((e) => (e.kind === 'ListItem' ? { ...e, name: 'cmd /c calc & x.txt', ...(context ? { context } : {}) } : e)) };
+      expect(click(earlier, find(earlier, (e) => e.kind === 'ListItem'))).toBe('risky');
+    }
     // Enter presses OK from everywhere but the other buttons.
     expect(key(RUN, find(RUN, (e) => e.kind === 'ListItem'), 'enter')).toBe('refused');
     // A window called "Run" makes its buttons ask, except for the one that closes it.
@@ -257,7 +262,7 @@ describe('the recorded windows', () => {
     }
     for (const [label, o] of recorded) for (const e of o.elements.filter((e) => /yapyap-(?:app|installer|link|power|script)/.test(e.name + (e.value ?? '')))) {
       expect(click(o, e), `${label}: ${e.name}`).toBe('risky');
-      for (const combo of ['enter', 'space']) if (!e.editable) expect(key(o, e, combo), `${label}: ${e.name}`).toBe('risky');
+      for (const combo of ['enter', 'space']) expect(key(o, e, combo), `${label}: ${e.name}`).toBe('risky');
     }
   });
 
@@ -266,7 +271,7 @@ describe('the recorded windows', () => {
     const everyday: [string, AgentObservation, AgentElement][] = [
       ['open Downloads', FOLDER, tree(FOLDER)], ['open a subfolder', FOLDER, named(FOLDER, 'yapyap-folder')], ['select a document', FOLDER, named(FOLDER, 'yapyap-note.txt')],
       ['search', FOLDER, named(FOLDER, ' Search yapyap-check')], ['sort by a column', FOLDER, named(FOLDER, 'Date modified')], ['sort', FOLDER, named(FOLDER, 'Sort')], ['view', FOLDER, named(FOLDER, 'View')],
-      ['breadcrumb', FOLDER, named(FOLDER, 'scratchpad')], ['back', FOLDER, named(FOLDER, 'Back')], ['open a folder in a dialog', DIALOG, named(DIALOG, 'yapyap-folder')], ['a folder on the left in a dialog', DIALOG, tree(DIALOG)],
+      ['breadcrumb', FOLDER, named(FOLDER, 'scratchpad')], ['back', FOLDER, named(FOLDER, 'Back')], ['forward', FOLDER, named(FOLDER, 'Forward')], ['forward in a dialog', DIALOG, named(DIALOG, 'Forward (Alt + Right Arrow)')], ['open a folder in a dialog', DIALOG, named(DIALOG, 'yapyap-folder')], ['a folder on the left in a dialog', DIALOG, tree(DIALOG)],
       ['file name in a dialog', DIALOG, named(DIALOG, 'File name:')], ['cancel a dialog', DIALOG, named(DIALOG, 'Cancel')], ['new folder in a dialog', DIALOG, named(DIALOG, 'New folder')],
     ];
     for (const [what, o, e] of everyday) expect(click(o, e), what).toBe('safe');

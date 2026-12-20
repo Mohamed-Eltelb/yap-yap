@@ -546,6 +546,8 @@ function mayStartProgram(element: AgentElement, observation: AgentObservation, p
     if (element.ownUi || /^downloads\b/i.test(judgedText(window.title))) return DOWNLOADED_PROGRAM.test(name) || DOWNLOADED_PROGRAM.test(judgedText(element.context));
     return !/\s/.test(name) && DOWNLOADED_PROGRAM.test(name);
   }
+  // An earlier command, which would go into the field.
+  if (isRunBox(observation, process)) return !CONTROL_KINDS.has(kind);
   if (!showsFiles(observation, process)) return window.dialog === true && DOWNLOADED_PROGRAM.test(name);
   const cell = kind === 'edit' && FILE_CELL.test(element.automationId ?? '');
   // The button that ends a dialog calls itself a pane. Files have numbers too: the second one is also "1".
@@ -586,8 +588,8 @@ function wouldRunTyped(action: AgentAction, observation: AgentObservation, proce
   return focused.some((e) => runsWhatIsTyped(e, observation, process)) || (enter && inRunBox && target?.kind !== 'Button');
 }
 
-/** A control's name, already through judgedText. Going forward in a browser is the one harmless "Forward". */
-const isBrowserForward = (plain: string, process: string) => BROWSERS.has(process) && plain.toLowerCase() === 'forward';
+/** A control's name, already through judgedText. Going forward in a browser or in folders is the one harmless "Forward". */
+const isBrowserForward = (plain: string, process: string) => /^forward \(alt ?\+ ?right arrow\)$/i.test(plain) || ((BROWSERS.has(process) || process === 'explorer') && plain.toLowerCase() === 'forward');
 const nameRisky = (plain: string, process: string) => wordsRisky(plain) && !isBrowserForward(plain, process);
 
 /**
@@ -685,7 +687,7 @@ function keysRisk(combo: string, observation: AgentObservation, process: string)
   if (normal.combo === 'shift+enter') return 'risky';
   if ((key === 'enter' || key === 'space') && plain) {
     if (!target) return 'risky';
-    if (!target.editable) {
+    if (!target.editable || (key === 'space' && FILE_CELL.test(target.automationId ?? ''))) {
       // The key goes to whatever this area decides, which its name does not say.
       return isAgentWholeArea(target) ? 'risky' : clickRisk(target, observation, process);
     }
