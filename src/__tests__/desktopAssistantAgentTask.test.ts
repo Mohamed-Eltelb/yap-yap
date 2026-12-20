@@ -390,6 +390,23 @@ describe('approval', () => {
     expect(t.card()!.card).toEqual({ kind: 'step', notes, ...(field === undefined ? {} : { field }) });
   });
 
+  it.each<[string, object, string[]]>([
+    ['enter', { selection: '3' }, ['This can open all 3 selected items.']],
+    ['space', { selection: '3000' }, ['This can open all 3000 selected items.']],
+    ['delete', { selection: '3' }, ['This acts on all 3 selected items.']],
+    ['enter', { selection: '1 this' }, []],
+    ['enter', {}, []],
+  ])('says on the card for %s how many items are selected: %j', async (combo, selection, notes) => {
+    const t = setup();
+    t.driver.observe.mockImplementation(async () => ({
+      ...observation(), window: { ...observation().window, title: 'Documents', process: 'explorer', className: 'CabinetWClass' },
+      elements: [{ id: 'e1', stamp, kind: 'ListItem', name: 'payload', focused: true, bounds: box, ...selection }],
+    }));
+    await t.begin();
+    await t.decide({ action: 'keys', combo });
+    expect(t.card()!.card).toEqual({ kind: 'step', notes });
+  });
+
   it('does not show a field for Space or another key, or the content of a protected one', async () => {
     const t = await focusedOn({ editable: true, value: 'hello' });
     await t.decide({ action: 'keys', combo: 'ctrl+s' });

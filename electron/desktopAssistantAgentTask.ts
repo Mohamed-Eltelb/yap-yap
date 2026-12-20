@@ -2,7 +2,7 @@
 // place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
 import { randomUUID } from 'node:crypto';
 import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentDriver, type AgentHooks } from './desktopAssistantAgent';
-import { agentActionPresses, agentEnterField, agentStatedReason, isAgentWholeArea, isPaste, modelObservation, redactAgentValue, type AgentAction, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
+import { agentActionPresses, agentEnterField, agentSelectedItem, agentStatedReason, isAgentWholeArea, isPaste, modelObservation, redactAgentValue, type AgentAction, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
 export const AGENT_CARD_MS = 45_000;
@@ -128,6 +128,9 @@ function cardFor(action: AgentAction, observation: AgentObservation, destination
   else if (field && field.value === undefined) notes.push('I can’t read what is in the field.');
   else if (field?.valueCut) notes.push('The field holds more text than is shown here.');
   if (action.action === 'keys' && agentActionPresses(action) && !field && !focusedControl(observation)) notes.push('I can’t tell which control this presses.');
+  // The title names only the item with the focus.
+  const selected = Number(agentSelectedItem(action, observation)?.selection);
+  if (selected > 1) notes.push(`This ${agentActionPresses(action) ? 'can open' : 'acts on'} all ${selected} selected items.`);
   const reason = agentStatedReason(action, observation);
   if (reason && 'note' in reason) notes.push(reason.note);
   return {

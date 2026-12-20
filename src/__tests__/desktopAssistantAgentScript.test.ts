@@ -1,6 +1,7 @@
 // The real rules of the agent script over a pretend Windows: C# classes take the place of user32 and UI Automation, so the
 // order of looking and sending can be followed step by step and nothing on this computer moves. `sent` is everything that
 // would have reached the mouse, the keyboard or a control.
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { AGENT_BOOTSTRAP, AGENT_MAIN, AGENT_RULES, AGENT_SCRIPT } from '../../electron/desktopAssistantAgentScript';
@@ -85,7 +86,7 @@ public class FakeElement {
     if (Live.Gone) throw new System.Windows.Automation.ElementNotAvailableException();
     var copy = Look(); World.Event("read:" + Live.AutomationId); return copy;
   }
-  public int[] GetRuntimeId() { return new int[] { 42, Id }; }
+  public int[] GetRuntimeId() { return Id < 0 ? null : new int[] { 42, Id }; }
   public object GetCachedPropertyValue(object key) {
     string name = key as string ?? ((System.Windows.Automation.AutomationIdentifier)key).ProgrammaticName;
     if (name == "RuntimeId") return GetRuntimeId();
@@ -229,7 +230,12 @@ const CODE = "[World]::Path = 'C:\\apps\\Code.exe'";
 const PAGE = "[World]::Focus = New-Fake 'RootWebArea' @{ Kind = 'Document'; Name = 'README.md - my-app'; HasText = $true; HasValue = $true; ReadOnly = $true }";
 const focus = (kind: string, more = '', id = 'w') => `[World]::Focus = New-Fake '${id}' @{ Kind = '${kind}'; Name = 'README.md'${more} }`;
 /** One of the two boxes at the top of File Explorer, with the focus. The script's source is ASCII, so the name is too. */
-const file = (selected: string, more = '') => `[World]::Path = 'C:\\Windows\\explorer.exe'; $a = New-Fake 'a' @{ Kind = 'ListItem'; Name = 'a.txt' }; $b = New-Fake 'b' @{ Kind = 'ListItem'; Name = 'b.cmd' }; [World]::Focus = $a; ${selects(selected)}${more}`;
+const file = (selected: string, more = '') => `[World]::Path = 'C:\\Windows\\explorer.exe'; $a = New-Fake 'a' @{ Id = 901; Kind = 'ListItem'; Name = 'a.txt' }; $b = New-Fake 'b' @{ Id = 902; Kind = 'ListItem'; Name = 'b.cmd' }; $c = New-Fake 'c' @{ Id = 903; Kind = 'ListItem'; Name = 'c.cmd' }; [World]::Focus = $a; ${selects(selected)}${more}`;
+/** What stands for these items, in any order. */
+const markOf = (which: string) => {
+  const ids = [...which.matchAll(/\$([abc])/g)].map(([, name]) => `42,${901 + 'abc'.indexOf(name)}`).sort().join(';');
+  return `${ids.length}:${createHash('sha256').update(Buffer.from(ids, 'utf16le')).digest('hex')}`;
+};
 const selects = (which: string) => (which ? `[World]::Selected = [FakeElement[]]@(${which === 'none' ? '' : which})` : '[World]::Selected = $null');
 const explorerBox = (name: string, around: string) => `[World]::Path = 'C:\\Windows\\explorer.exe'; $search.AutomationId = 'TextBox'; $search.Name = -join [char[]]@(${[...name].map((c) => c.charCodeAt(0)).join(', ')}); $search.Parent = New-Fake '${around}' @{ Kind = 'Group' }`;
 const clicked = ['DOWN', 'UP', 'OK 150,320'];
@@ -367,14 +373,17 @@ const cases: Case[] = [
   // What is selected in a list of files, all of which Enter opens
   ...([['$a', '1 this'], ['$b', '1'], ['$a, $b', '2'], ['none', '0']] as const).flatMap(([selected, told]): Case[] => [
     { name: `tells that "${told}" is selected`, mode: 'observe', before: file(selected), said: new RegExp(`"selection":"${told}"`), sent: [] },
-    { name: `Enter with "${told}" selected, as it was judged`, mode: 'keys', env: { KEYS: '13', SELECTION: told }, before: file(selected), said: ['PRESSED', 'OK'], sent: ['combo:13'] },
+    { name: `stands for the selection, "${told}"`, mode: 'observe', before: file(selected), said: new RegExp(`"selectionMark":"${markOf(selected)}"`), sent: [] },
+    ...['13', '46', '16,46', '17,88'].map((keys): Case => ({ name: `${keys} with "${told}" selected, as it was judged`, mode: 'keys', env: { KEYS: keys, SELECTION: markOf(selected) }, before: file(selected), said: ['PRESSED', 'OK'], sent: [`combo:${keys}`] })),
   ]),
   { name: 'a cell of the one selected file', mode: 'observe', before: file('$a', "; [World]::Focus = New-Fake 'System.Size' @{ Name = 'Size'; Parent = $a }"), said: /"selection":"1 this"/, sent: [] },
   { name: 'a selection that cannot be read', mode: 'observe', before: file(''), said: /^(?!.*"selection").*a\.txt/, sent: [] },
+  { name: 'a selection with an item that has no id', mode: 'observe', before: file('$a, $x', "; $x = [FakeElement]::new(); $x.Id = -1; [World]::Selected = [FakeElement[]]@($a, $x)"), said: /^(?!.*"selection).*a\.txt/, sent: [] },
   { name: 'a list in another app is not asked', mode: 'observe', before: file('$a', "; [World]::Path = 'C:\\apps\\chat.exe'"), said: /^(?!.*"selection").*a\.txt/, sent: [] },
   { name: 'Enter with a selection nobody can read, which the user said yes to', mode: 'keys', env: { KEYS: '13', SELECTION: 'none' }, before: file(''), said: ['PRESSED', 'OK'], sent: ['combo:13'] },
-  ...([['more was selected', '$a', '1 this', '$a, $b'], ['another one was selected', '$a', '1 this', '$b'], ['nothing can be read any more', '$a', '1 this', '']] as const)
-    .map(([name, before, told, after]): Case => ({ name: `Enter after ${name}`, mode: 'keys', env: { KEYS: '13', SELECTION: told }, before: file(before), then: selects(after), said: 'SELECTION', sent: [] })),
+  ...([['more was selected', '$a', '$a, $b'], ['another one was selected', '$a', '$b'], ['as many others were selected', '$a, $b', '$a, $c'], ['nothing can be read any more', '$a', '']] as const)
+    .flatMap(([name, before, after]) => ['13', '32', '46', '16,46', '17,88'].map((keys): Case => ({ name: `${keys} after ${name}`, mode: 'keys', env: { KEYS: keys, SELECTION: markOf(before) }, before: file(before), then: selects(after), said: 'SELECTION', sent: [] }))),
+  { name: 'the same items in another order', mode: 'keys', env: { KEYS: '46', SELECTION: markOf('$a, $b') }, before: file('$a, $b'), then: selects('$b, $a'), said: ['PRESSED', 'OK'], sent: ['combo:46'] },
 
   // Typing
   { name: 'types in pieces, breaks as Shift+Enter', mode: 'type', env: type('12345678901234567890ab\r\nc\td'), said: ['TYPED', 'OK'], sent: ['text:12345678901234567890', 'text:ab', 'combo:16,13', 'text:c', 'combo:9', 'text:d'], tail: ['focused', 'cursor', 'held', 'front'] },

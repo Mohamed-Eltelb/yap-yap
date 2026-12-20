@@ -576,14 +576,22 @@ it('sends what was in the field along with Enter, and only with Enter', async ()
     expect((result as { reason?: string }).reason?.includes('runs whatever is typed') ?? false, parentId).toBe(!started);
   }
   // So is what is selected in a list of files, for any key that opens it.
-  const item = { kind: 'ListItem', name: 'setup.exe', editable: false };
+  const item = { kind: 'ListItem', name: 'setup.exe', editable: false, selection: '3', selectionMark: mark };
   const desktop = { window: { ...explorer.window, className: 'Progman' } };
-  for (const combo of ['enter', 'space', 'ctrl+enter']) {
-    expect((await envFor({ ...item, selection: '3' }, combo, desktop)).env).toMatchObject({ YAPYAP_AGENT_SELECTION: '3' });
-    expect((await envFor({ ...item, selection: '1 that' }, combo, desktop)).env).toMatchObject({ YAPYAP_AGENT_SELECTION: 'none' });
+  for (const combo of ['enter', 'space', 'ctrl+enter', 'delete', 'shift+delete', 'ctrl+x']) {
+    expect((await envFor(item, combo, desktop)).env, combo).toMatchObject({ YAPYAP_AGENT_SELECTION: mark });
+    for (const broken of [{ selection: '1 that' }, { selection: undefined }, { selectionMark: '3' }, { selectionMark: undefined }]) {
+      expect((await envFor({ ...item, ...broken }, combo, desktop)).env, combo).toMatchObject({ YAPYAP_AGENT_SELECTION: 'none' });
+      expect(seen([raw(1, { ...item, ...broken, focused: true })], desktop).elements[0]).not.toHaveProperty('selection');
+    }
   }
-  expect((await envFor({ ...item, selection: '3' }, 'ctrl+a', desktop)).env).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
-  expect((await envFor({ ...item, selection: '3' }, 'enter')).env).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
+  for (const combo of ['ctrl+a', 'ctrl+c', 'down']) expect((await envFor(item, combo, desktop)).env, combo).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
+  // The name of a file, with the focus on it.
+  expect((await envFor({ kind: 'Edit', name: 'Name', automationId: 'System.ItemNameDisplay', selection: '3', selectionMark: mark }, 'delete', desktop)).env).toMatchObject({ YAPYAP_AGENT_SELECTION: mark });
+  // Any other list whose selection was read, such as one in a dialog, but nothing that has none.
+  expect((await envFor(item, 'delete')).env).toMatchObject({ YAPYAP_AGENT_SELECTION: mark });
+  expect((await envFor({ ...item, selection: undefined }, 'delete')).env).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
+  expect((await envFor({ kind: 'Edit', name: 'Message' }, 'delete', desktop)).env).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
   // A mark that is not one is dropped, and so is everything about a protected field.
   expect((await envFor({ value: 'cats', mark: '$(calc)' }, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: 'none' });
   expect(JSON.stringify(seen([raw(1, { kind: 'Edit', name: 'CVV', editable: true, value: '123', mark, valueCut: true })]))).not.toContain('bbb');

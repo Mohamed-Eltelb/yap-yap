@@ -102,6 +102,7 @@ function parseElement(value: unknown): Parsed | undefined {
   const fieldValue = str(raw.value, 5_000);
   const mark = str(raw.mark, 100);
   const selection = str(raw.selection, 10);
+  const selectionMark = str(raw.selectionMark, 100);
   return {
     offscreen: raw.offscreen === true || bounds.right === bounds.left || bounds.bottom === bounds.top,
     element: {
@@ -120,7 +121,7 @@ function parseElement(value: unknown): Parsed | undefined {
       ...(raw.ownUi === true ? { ownUi: true as const } : {}),
       ...(automationId ? { automationId } : {}),
       ...(parentId ? { parentId } : {}),
-      ...(selection && selectionFormat.test(selection) ? { selection } : {}),
+      ...(selection && selectionFormat.test(selection) && selectionMark && markFormat.test(selectionMark) ? { selection, selectionMark } : {}),
       ...(context && !cut ? { context } : {}),
       bounds,
     },
@@ -460,7 +461,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         const item = agentSelectedItem(action, observation);
         const env = {
           ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
-          ...(item ? { YAPYAP_AGENT_SELECTION: item.selection ?? 'none' } : {}),
+          ...(item ? { YAPYAP_AGENT_SELECTION: item.selectionMark ?? 'none' } : {}),
         };
         if (!names.includes('esc')) return runAction('keys', observation, env, signal);
         // Yap Yap's own Escape shortcut would take the key and stop the task. It is off only from the moment the script is

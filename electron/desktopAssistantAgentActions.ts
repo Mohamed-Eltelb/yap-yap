@@ -32,6 +32,8 @@ export type AgentElement = {
   parentId?: string;
   /** For the focused item in a list of files: how many items of it are selected. "1 this" when it is the only one. Missing when nobody knows. */
   selection?: string;
+  /** Opaque: stands for which items are selected, so that a later change can be seen. There whenever `selection` is. */
+  selectionMark?: string;
   /** Name of the nearest dialog around the element. */
   context?: string;
   bounds: AgentRect;
@@ -475,19 +477,19 @@ export const WRITES_NOTHING: readonly string[] = ['ctrl+a', 'ctrl+c', 'ctrl+f', 
 const RUN_BOX = '12298';
 /** A cell in a list of files ("Name", "Type"), which belongs to the row of one file. */
 const FILE_CELL = /^System\./;
-/** What only a window with a list of files has: that list, the folders beside it, its search box, its address bar and the file name of a dialog. */
+/** What only a dialog with a list of files has: that list, the folders beside it, its search box, its address bar and the file name. */
 const FILE_PARTS = new Set(['listview', 'ProperTreeHost', 'SearchEditBox', OLD_ADDRESS, '1148']);
-/** The desktop. Its title may be translated. */
-const DESKTOP = new Set(['Progman', 'WorkerW']);
+/** Where Windows shows the open windows: Task View and Alt+Tab, in Windows 11 and 10. Their titles are translated. */
+const WINDOW_SWITCHERS = new Set(['XamlExplorerHostIslandWindow', 'MultitaskingViewFrame']);
 export const AGENT_ENTER_REFUSED = 'This runs whatever is typed in it, so I never type, paste or press Enter there. To open a folder, click it in File Explorer, for example in the list on the left. To open an app, use open_app.';
 
-/** File Explorer, the desktop and Control Panel, and the dialogs that open or save a file. */
+/**
+ * File Explorer, the desktop and Control Panel, and the dialogs that open or save a file. In explorer.exe every window is
+ * one unless it is known to be another: the list of elements may be too short to show any sign of files.
+ */
 function showsFiles({ elements, window }: AgentObservation, process: string): boolean {
-  const explorer = process === 'explorer' && !window.dialog;
-  if (!explorer && !window.dialog) return false;
-  // Task View and other windows of explorer.exe have none of these, and neither has the desktop. A window of an unknown class may be the desktop.
-  if (explorer && (!window.className || DESKTOP.has(window.className))) return true;
-  return elements.some(({ automationId = '' }) => FILE_PARTS.has(automationId) || FILE_CELL.test(automationId) || (explorer && automationId === EXPLORER_FIELD));
+  if (process === 'explorer') return !WINDOW_SWITCHERS.has(window.className ?? '');
+  return window.dialog === true && elements.some(({ automationId = '' }) => FILE_PARTS.has(automationId) || FILE_CELL.test(automationId));
 }
 const isRunBox = ({ elements, window }: AgentObservation, process: string) =>
   window.dialog === true && ['explorer', 'taskmgr'].includes(process) && elements.some((e) => e.automationId === RUN_BOX);
@@ -527,7 +529,7 @@ const DOWNLOADED_PROGRAM = /\.(?:exe|scr|pif|bat|cmd|ps1|vbs|vbe|jse|wsf|wsh|hta
 const DOCUMENT = /\.(txt|log|md|csv|pdf|docx|xlsx|pptx|jpe?g|png|gif|bmp|webp|heic|tiff?|mp3|m4a|wav|flac|ogg|mp4|m4v|mov|mkv|avi|webm)$/i;
 /** What Windows and Office call these files when the type does not name the ending, as in "PDF File". */
 const DOCUMENT_TYPES: Record<string, readonly string[]> = {
-  txt: ['text document'], log: ['text document'], csv: ['microsoft excel comma separated values file'], pdf: ['adobe acrobat document'], bmp: ['bitmap image'],
+  txt: ['text document'], log: ['text document'], md: ['markdown source file'], csv: ['microsoft excel comma separated values file'], pdf: ['adobe acrobat document'], bmp: ['bitmap image'],
   docx: ['microsoft word document'], xlsx: ['microsoft excel worksheet'], pptx: ['microsoft powerpoint presentation'],
 };
 /** Two spellings of one ending. */
@@ -536,7 +538,7 @@ const SAME_ENDING: Record<string, string> = { jpg: 'jpe?g', jpeg: 'jpe?g', tif: 
 const PROGRAM_TYPE = /shortcut|application|program|script|batch|command|install|package|registration|macro|executable/i;
 /** Whole names only: "Virtual Hard Disk" is a file. */
 const FOLDER_TYPE = /^(?:file folder|system folder|compressed \(zipped\) folder|local disk|removable disk|(?:usb|network|cd|dvd|dvd rw) drive)$/i;
-/** "Windows (C:)". No file can have a colon in its name. */
+/** "Windows (C:)". No file can have this colon in its name, but others that look like it, so this is for the name as it is. */
 const DRIVE = /\([a-z]:\)$/i;
 
 /** Whether the place that gets clicked lies on the other one. */
@@ -558,9 +560,9 @@ function typeFits(ending: string, type: string): boolean {
  */
 function opensHarmlessly(item: AgentElement, elements: AgentElement[]): boolean {
   const name = judgedText(item.name);
-  if (DRIVE.test(name)) return true;
   const ending = DOWNLOADED_PROGRAM.test(name.replace(DOCUMENT, '')) ? undefined : DOCUMENT.exec(name)?.[1].toLowerCase();
   const own = elements.filter((e) => e.automationId === 'System.ItemTypeText' && liesOn(e, item));
+  if (DRIVE.test(item.name) && !own.length) return true;
   // Items can overlap, so the type may lie on no other one either.
   const shared = own.length === 1 && elements.some((e) => e !== item && ['ListItem', 'DataItem'].includes(e.kind) && !e.context && liesOn(own[0], e));
   const type = own.length === 1 && !shared ? judgedText(own[0].value) : '';
@@ -568,15 +570,21 @@ function opensHarmlessly(item: AgentElement, elements: AgentElement[]): boolean 
   return ending !== undefined && typeFits(ending, type);
 }
 
+/** "(F5)" or "(Alt + Up Arrow)". */
+const SHORTCUT = /\((?:f\d{1,2}|[^()+]+\+[^()]+)\)$/i;
+
 /**
  * The button beside an address bar, which runs the text in it and names it: `Go to "cmd"`, in any word order. Buttons that
- * only go to a folder say their shortcut after its name: `Up to "Ana" (Alt + Up Arrow)`.
+ * only go to a folder say their shortcut after its name: `Up to "Ana" (Alt + Up Arrow)`. It counts only when it is not the
+ * end of what was typed.
  */
 function runsAddress(name: string, observation: AgentObservation, process: string): boolean {
-  if (/["“”„«»「」『』]/.test(name) && !name.endsWith(')')) return true;
+  const shortcut = SHORTCUT.test(name);
+  if (/["“”„«»「」『』]/.test(name) && !shortcut) return true;
+  const plain = name.toLowerCase();
   return observation.elements.some((e) => {
     const typed = runsWhatIsTyped(e, observation, process) ? judgedText(e.value).toLowerCase() : '';
-    return typed !== '' && name.toLowerCase().includes(typed);
+    return typed !== '' && (shortcut ? plain.endsWith(typed) : plain.includes(typed));
   });
 }
 
@@ -614,13 +622,14 @@ function mayStartProgram(element: AgentElement, observation: AgentObservation, p
 const opensSelection = (focused: AgentElement, observation: AgentObservation, process: string) =>
   showsFiles(observation, process) && (!CONTROL_KINDS.has(judgedText(focused.kind).toLowerCase()) || FILE_CELL.test(focused.automationId ?? ''));
 
-/** The one thing with the focus, when Enter or Space would open what is selected around it. */
+/** The one thing with the focus, when the key acts on what is selected around it: opens it, deletes it or cuts it. */
 export function agentSelectedItem(action: AgentAction, observation: AgentObservation): AgentElement | undefined {
   if (action.action !== 'keys') return undefined;
   const normal = normalizeCombo(action.combo);
   const target = pressedElement(action, observation);
-  if ('error' in normal || !['enter', 'space'].includes(normal.key) || !target) return undefined;
-  return opensSelection(target, observation, processKey(observation.window.process)) ? target : undefined;
+  if ('error' in normal || !target || (!['enter', 'space', 'delete'].includes(normal.key) && normal.combo !== 'ctrl+x')) return undefined;
+  const listed = target.selection !== undefined && ['listitem', 'dataitem'].includes(judgedText(target.kind).toLowerCase());
+  return listed || opensSelection(target, observation, processKey(observation.window.process)) ? target : undefined;
 }
 
 /** The one thing with the focus, when Enter would act on its text. */
@@ -754,14 +763,16 @@ function keysRisk(combo: string, observation: AgentObservation, process: string)
     const several = !!target && target.selection !== '1 this' && opensSelection(target, observation, process);
     if (several && !pressed.includes('program')) pressed.push('program');
     if (!plain) return [key === 'enter' ? 'send' : 'shortcut', ...pressed];
-    if (!target || !target.editable || several || (key === 'space' && FILE_CELL.test(target.automationId ?? ''))) return pressed;
-    return key === 'enter' ? enterInFieldRisk(target, observation, process) : [];
+    if (!target?.editable || (key === 'space' && FILE_CELL.test(target.automationId ?? ''))) return pressed;
+    const field = key === 'enter' ? enterInFieldRisk(target, observation, process) : [];
+    return several ? [...field, ...pressed] : field;
   }
   if ((plain && SAFE_PLAIN_KEYS.has(key)) || SAFE_COMBOS.has(normal.combo)) return [];
   if ((normal.combo === 'ctrl+c' || normal.combo === 'ctrl+z') && target) return [];
   if (BROWSER_COMBOS.has(normal.combo) && BROWSERS.has(process) && !observation.window.dialog) return [];
   if (target?.editable) {
-    if (plain && (key === 'backspace' || key === 'delete')) return [];
+    // On the name of a file, Delete is about the file.
+    if (plain && (key === 'backspace' || (key === 'delete' && !FILE_CELL.test(target.automationId ?? '')))) return [];
     if ((plain || normal.combo === `shift+${key}`) && /^[a-z0-9]$/.test(key)) return [];
   }
   return ['shortcut'];
@@ -850,7 +861,8 @@ const modelAsks = (action: AgentAction, observation: AgentObservation) => action
 function judgeStep(action: AgentAction, observation: AgentObservation): AgentRiskReason[] | 'blocked' | 'refused' {
   if (observation.own && !OWN_WINDOW_ACTIONS.includes(action.action)) return 'refused';
   const process = processKey(observation.window.process);
-  const model = (): AgentRiskReason[] => (modelAsks(action, observation) ? ['model'] : []);
+  // Without a known app there is no telling whether it is a shell.
+  const unknownApp = !process && (action.action === 'type' || action.action === 'keys');
 
   if (action.action === 'type' || action.action === 'keys') {
     // Nothing is typed into a shell or a remote computer: a keystroke there can run a command.
@@ -862,14 +874,12 @@ function judgeStep(action: AgentAction, observation: AgentObservation): AgentRis
       const normal = normalizeCombo(action.combo);
       if ('error' in normal || !SECRET_FRIENDLY_COMBOS.has(normal.combo)) return 'blocked';
     }
-    // Without a known app there is no telling whether it is a shell.
-    if (!process) return ['unknown', ...model()];
   }
-  if (wouldRunTyped(action, observation, process)) return 'refused';
+  if (!unknownApp && wouldRunTyped(action, observation, process)) return 'refused';
 
   // Whatever is pressed in Start can be the program that was found.
-  const inStart: AgentRiskReason[] = isStart(process) && agentActionPresses(action) ? ['program'] : [];
-  return [...inStart, ...stepRisk(action, observation, process), ...model()];
+  const first: AgentRiskReason[] = [...(unknownApp ? ['unknown' as const] : []), ...(isStart(process) && agentActionPresses(action) ? ['program' as const] : [])];
+  return [...first, ...stepRisk(action, observation, process), ...(modelAsks(action, observation) ? ['model' as const] : [])];
 }
 
 function stepRisk(action: AgentAction, observation: AgentObservation, process: string): AgentRiskReason[] {

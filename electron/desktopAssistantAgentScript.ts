@@ -361,8 +361,8 @@ function Get-Text($node, [int]$max) {
   return $null
 }
 # Stands for a text without holding it. Equal marks mean that nothing in it changed.
-# How many items are selected in the list around a focused item, '1 this' when it is only that one, $null when nobody can
-# tell. The list is asked once, not its items, because there can be thousands.
+# What is selected in the list around a focused item, $null when nobody can tell. Told says how many items, '1 this' when it
+# is only that one. Mark stands for which ones. The list is asked once, not all its items, because there can be thousands.
 function Get-Selection($node) {
   for ($depth = 0; $node -and $depth -lt 4 -and @('ListItem', 'DataItem') -notcontains $node.Kind; $depth++) { $node = Get-Up $node }
   if (!$node) { return $null }
@@ -370,8 +370,11 @@ function Get-Selection($node) {
     $holder = $node.Element.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.SelectionContainer
     $selected = $holder.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
     if ($null -eq $selected) { return $null }
-    if ($selected.Count -eq 1 -and ($selected[0].GetRuntimeId() -join ',') -ceq $node.Id) { return '1 this' }
-    return [string]$selected.Count
+    $ids = [string[]]@(foreach ($item in $selected) { $item.GetRuntimeId() -join ',' })
+    if ($ids -contains '') { return $null }
+    [Array]::Sort($ids, [StringComparer]::Ordinal)
+    $told = if ($ids.Count -eq 1 -and $ids[0] -ceq $node.Id) { '1 this' } else { [string]$ids.Count }
+    return @{ Told = $told; Mark = Get-Mark ($ids -join ';') }
   } catch { return $null }
 }
 function Get-Mark($text) {
@@ -481,7 +484,7 @@ function Show-Observation {
         if (Test-Frame $node) { $item.frame = $true }
         if ($title -or $app -eq 'explorer') {
           $selection = Get-Selection $node
-          if ($selection) { $item.selection = $selection }
+          if ($selection) { $item.selection = $selection.Told; $item.selectionMark = $selection.Mark }
         }
       }
       if ($node.OwnUi) { $item.ownUi = $true }
@@ -693,11 +696,12 @@ function Invoke-Keys {
   if ($env:YAPYAP_AGENT_VALUE) {
     if (!$node -or $node.Password -or (Get-Mark (Get-Text $node ${MARK_CAP})) -cne $env:YAPYAP_AGENT_VALUE) { Stop-With 'CHANGED' }
   }
-  # Enter opens everything that is selected, so that has to be what was judged: 'none' when it could not be read.
+  # Enter opens everything that is selected and Delete deletes it, so that has to be what was judged: 'none' when it could
+  # not be read.
   if ($env:YAPYAP_AGENT_SELECTION) {
     $selection = Get-Selection $node
-    if (!$selection) { $selection = 'none' }
-    if ($selection -cne $env:YAPYAP_AGENT_SELECTION) { Stop-With 'SELECTION' }
+    $mark = if ($selection) { $selection.Mark } else { 'none' }
+    if ($mark -cne $env:YAPYAP_AGENT_SELECTION) { Stop-With 'SELECTION' }
   }
   $now = Get-Focused
   $same = if ($node -and $now) { (Get-Own $now) -ceq (Get-Own $node) } else { !$node -and !$now }

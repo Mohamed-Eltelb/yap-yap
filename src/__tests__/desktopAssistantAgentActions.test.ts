@@ -985,6 +985,10 @@ describe('why a step asks', () => {
     // Ctrl+Shift+Enter starts a program with all rights.
     expect(reasons(key('ctrl+shift+enter'), program)).toEqual(['program', 'send', 'word']);
     expect(reasons({ ...key('enter'), risky: true }, obs([], win('')))).toEqual(['model', 'unknown']);
+    // In an app without a name.
+    for (const combo of ['enter', 'space']) expect(reasons(key(combo), onto({ name: 'Delete' }, win('')))).toEqual(['unknown', 'word']);
+    expect(reasons(key('tab'), onto({}, win('')))).toEqual(['unknown']);
+    expect(reasons({ action: 'type', text: 'a\nb' }, onto({ kind: 'Edit', name: 'Message', editable: true }, win('')))).toEqual(['send', 'unknown']);
   });
 
   it('has none when the step does not ask, and one when it cannot be judged', () => {

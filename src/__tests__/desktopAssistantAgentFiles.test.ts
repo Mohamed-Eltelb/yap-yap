@@ -226,14 +226,14 @@ describe('an item in a window with files', () => {
 
   it.each(['explorer', 'desktop', 'dialog'] as const)('opens a folder, a drive and an ordinary document (%s)', (where) => {
     for (const type of ['File folder', 'System Folder', 'Local Disk', 'USB Drive', 'Network Drive']) for (const name of ['Photos', 'v1.2', 'calc', 'node.js', 'setup.exe']) expect(item(name, type, where), `${name} ${type}`).toEqual(all('safe'));
-    expect(item('Windows (C:)', undefined, where)).toEqual(all('safe'));
+    for (const type of [undefined, 'Local Disk', 'Network Drive']) expect(item('Windows (C:)', type, where)).toEqual(all('safe'));
     for (const [name, type] of [['notes.txt', 'Text Document'], ['report.pdf', 'Microsoft Edge PDF Document'], ['REPORT.PDF', 'PDF-Datei'], ['a.docx', 'Microsoft Word Document'], ['a.xlsx', 'Microsoft Excel Worksheet'], ['a.pptx', 'Microsoft PowerPoint Presentation'],
       ['a.csv', 'Microsoft Excel Comma Separated Values File'], ['a.jpg', 'JPG File'], ['photo.png', 'PNG File'], ['a.gif', 'GIF File'], ['a.mp3', 'MP3 File'], ['a.mp4', 'VLC media file (.mp4)'], ['v1.2 final.pdf', 'PDF File'], ['تقرير.pdf', 'PDF Document']]) {
       expect(item(name, type, where), `${name} ${type}`).toEqual(all('safe'));
       // Windows always hides the ending of a shortcut, so a name alone proves nothing.
       expect(item(name, undefined, where), name).toEqual(all('risky'));
     }
-    for (const [name, type] of [['a.jpg', 'JPEG image'], ['a.jpeg', 'JPG File'], ['a.tif', 'TIFF Image'], ['a.log', 'Text Document'], ['a.pdf', 'Adobe Acrobat Document'], ['a.bmp', 'Bitmap image'], ['a.pdf', 'Fichier PDF'], ['a.pdf', 'PDF ファイル'], ['a.pdf', 'PDF文件']]) {
+    for (const [name, type] of [['a.jpg', 'JPEG image'], ['a.jpeg', 'JPG File'], ['a.tif', 'TIFF Image'], ['a.log', 'Text Document'], ['a.pdf', 'Adobe Acrobat Document'], ['a.bmp', 'Bitmap image'], ['a.md', 'Markdown Source File'], ['a.pdf', 'Fichier PDF'], ['a.pdf', 'PDF ファイル'], ['a.pdf', 'PDF文件']]) {
       expect(item(name, type, where), `${name} ${type}`).toEqual(all('safe'));
     }
   });
@@ -259,6 +259,14 @@ describe('an item in a window with files', () => {
     for (const name of ['Photos', 'payload', 'Recycle Bin', 'Paint.NET', 'setup.v2', 'setup.exe - Shortcut', 'setup.exe (2)', 'invoice.pdf - Shortcut', 'setup.exe.txt', 'invoice.pdf.exe', 'a.docm', 'a.xlsm', 'a.doc', 'a.lib', 'a.zip', 'a.svg', 'a.html',
       ...'exe com scr pif bat cmd ps1 vbs vbe js jse wsf wsh ws hta msi msp msu msix msixbundle appx appinstaller application reg lnk url website msc cpl jar py chm inf iso img vhd library-ms search-ms'.split(' ').map((ending) => `setup.${ending}`),
       'SETUP.EXE', 'setup.exe ', 'se\u200btup.e\u200bxe', 'photo\u202egnp.exe']) expect(item(name, undefined, where), name).toEqual(all('risky'));
+  });
+
+  // Windows allows these colons in the name of a file, but not the real one.
+  it.each(['explorer', 'desktop', 'dialog'] as const)('is not a drive because its name looks like one (%s)', (where) => {
+    for (const colon of ['\uff1a', '\ufe55', '\ufe13', '\ua789', '\u2236', '\u200b:']) for (const type of [undefined, 'Shortcut', 'Application']) {
+      expect(item(`Windows (C${colon})`, type, where), `${colon} ${type}`).toEqual(all('risky'));
+    }
+    for (const type of ['Shortcut', 'Application', 'Verknüpfung', '']) expect(item('Windows (C:)', type, where), type).toEqual(all('risky'));
   });
 
   it('is judged whatever kind it has', () => {
@@ -313,7 +321,11 @@ describe('an item in a window with files', () => {
     const cell = find(FOLDER, (e) => e.automationId === 'System.ItemTypeText' && e.value === 'Text Document');
     expect([verdict(FOLDER, cell, 'enter', '2').risk, verdict(FOLDER, cell, 'space', '2').risk]).toEqual(['risky', 'risky']);
     const name = find(FOLDER, (e) => e.automationId === 'System.ItemNameDisplay' && e.value === 'yapyap-note.txt');
-    expect(verdict(FOLDER, name, 'enter', '2').reasons).toContain('program');
+    expect([...verdict(FOLDER, name, 'enter', '2').reasons].sort()).toEqual(['program', 'send']);
+    expect(verdict(FOLDER, name, 'enter', '1 this').reasons).toEqual(['send']);
+    expect(verdict(FOLDER, name, 'space', '2').reasons).toEqual(['program']);
+    // With the focus on the name, Delete is about the file and not about its letters.
+    for (const selection of ['1 this', '2']) expect(verdict(FOLDER, name, 'delete', selection).reasons).toEqual(['shortcut']);
     for (const combo of ['ctrl+enter', 'shift+enter']) expect(verdict(FOLDER, named(FOLDER, 'yapyap-note.txt'), combo, '2').reasons).toContain('program');
     // Not about a button in the same window, or a list somewhere else.
     expect(verdict(FOLDER, named(FOLDER, 'Sort'), 'enter', undefined).risk).toBe('safe');
@@ -324,6 +336,16 @@ describe('an item in a window with files', () => {
   it('keeps the selection and the class of the window from the AI', () => {
     const o = focusOn(made([{ kind: 'ListItem', name: 'Photos' }], WINDOWS.desktop), made([{}]).elements[0], '3');
     expect(JSON.stringify(modelObservation(o))).not.toMatch(/Progman|className|selection/);
+  });
+
+  it('is not opened by a button that only names its shortcut', () => {
+    const beside = (name: string, value: string) => { const o = made([{ name }, { ...OLD_ADDRESS, value }]); return click(o, o.elements[0]); };
+    for (const value of ['Documents', 'documents', 'Doc', 'C:\\Users\\Ana\\Documents']) {
+      for (const name of ['Refresh "Documents" (F5)', 'Up to "Documents" (Alt + Up Arrow)', '"Documents" aktualisieren (F5)', 'Nach oben zu "Documents" (ALT+NACH-OBEN)']) expect(beside(name, value), `${name} ${value}`).toBe('safe');
+      for (const name of ['Go to "Documents"', '"Documents" (2)']) expect(beside(name, 'Documents'), name).toBe('risky');
+    }
+    // Whatever was typed can look like a shortcut too.
+    for (const value of ['cmd (F5)', 'cmd (a + b)']) for (const name of [`Go to "${value}"`, `Go to ${value}`]) expect(beside(name, value), name).toBe('risky');
   });
 
   it('is not opened by a button without a question', () => {
@@ -351,13 +373,24 @@ describe('an item in a window with files', () => {
     }
   });
 
-  // INVENTED: what Task View lists was never recorded.
-  it('is not one in the other windows of the same program', () => {
+  // Reading a window stops when it takes too long, and the item with the focus is always told.
+  it('is one in every window of File Explorer, however little of it was read', () => {
+    for (const className of ['CabinetWClass', 'ExploreWClass', 'SomethingNew']) for (const window of [{ className }, { className, dialog: true as const }]) {
+      for (const name of ['setup', 'invoice', 'invoice.pdf', 'Paint.NET', 'setup.exe']) {
+        const o = made([{ kind: 'ListItem', name }], window);
+        expect(presses(o, o.elements[0]), `${className} ${name}`).toEqual(all('risky'));
+        for (const selection of ['1 this', '3', '']) expect(agentActionVerdict({ action: 'keys', combo: 'enter', ...PLAIN }, focusOn(o, o.elements[0], selection))).toEqual({ risk: 'risky', reasons: ['program'] });
+      }
+    }
+  });
+
+  // INVENTED: what Task View lists was never recorded. The names of its windows stand in a file of Windows 11.
+  it.each(['XamlExplorerHostIslandWindow', 'MultitaskingViewFrame'])('is not one where Windows shows the open windows (%s)', (className) => {
     for (const title of ['Task View', 'Aktive Anwendungen', 'タスク ビュー', 'Task Switching', 'Program Manager', '']) {
-      const o = made([{ kind: 'ListItem', name: 'Report - Word' }, { kind: 'ListItem', name: 'Desktop 2' }, { kind: 'ListItem', name: 'setup.exe' }], { title, className: 'XamlExplorerHostIslandWindow' });
+      const o = made([{ kind: 'ListItem', name: 'Report - Word' }, { kind: 'ListItem', name: 'Desktop 2' }, { kind: 'ListItem', name: 'setup.exe' }], { title, className });
       expect(o.elements.map((e) => click(o, e)), title).toEqual(['safe', 'safe', 'risky']);
       // An address bar without a name is one there too.
-      const bar = made([{ kind: 'Pane', editable: true }], { title, className: 'XamlExplorerHostIslandWindow' });
+      const bar = made([{ kind: 'Pane', editable: true }], { title, className });
       expect(type(bar, bar.elements[0])).toBe('refused');
     }
   });

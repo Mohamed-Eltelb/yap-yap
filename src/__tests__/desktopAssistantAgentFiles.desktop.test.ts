@@ -162,11 +162,17 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     observation = await look();
     // With Windows set to open on one click, the note is open now and its window is in front.
     const enter: AgentAction = { action: 'keys', combo: 'enter', ...PLAIN };
-    expect(observation.elements.find((e) => e.focused)).toMatchObject({ name: 'note.txt', selection: '1 this' });
+    const focused = () => observation.elements.find((e) => e.focused);
+    expect(focused()).toMatchObject({ name: 'note.txt', selection: '1 this', selectionMark: expect.any(String) });
+    const note = focused()!.selectionMark;
+    observation = await look();
+    // The same as long as the same file is selected.
+    expect(focused()!.selectionMark).toBe(note);
     expect(agentActionRisk(enter, observation)).toBe('safe');
     expect(await act({ action: 'keys', combo: 'ctrl+a', ...PLAIN }, observation)).toEqual({ ok: true });
     observation = await look();
-    expect(observation.elements.find((e) => e.focused)?.selection).toBe('3');
+    expect(focused()?.selection).toBe('3');
+    expect(focused()!.selectionMark).not.toBe(note);
     for (const combo of ['enter', 'space']) expect(agentActionVerdict({ ...enter, combo }, observation)).toEqual({ risk: 'risky', reasons: ['program'] });
     expect(existsSync(marker())).toBe(false);
   }, 40_000);
@@ -177,7 +183,12 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     expect(await act(click(one(observation, 'ListItem', inner()).id), observation)).toEqual({ ok: true });
     observation = await look();
     if (!observation.window.title.startsWith(inner())) {
-      expect(observation.elements.find((e) => e.focused)?.name).toBe(inner());
+      const focused = observation.elements.find((e) => e.focused)!;
+      expect(focused).toMatchObject({ name: inner(), selection: '1 this' });
+      // With another selection judged than the one that is there, the key is not sent. If it were, it would only open the folder.
+      const other = { ...observation, elements: observation.elements.map((e) => (e.focused ? { ...e, selectionMark: `5:${'0'.repeat(64)}` } : e)) };
+      expect(await act({ action: 'keys', combo: 'enter', ...PLAIN }, other)).toMatchObject({ ok: false, kind: 'stale', reason: expect.stringContaining('selected') });
+      expect((await look()).window.title.startsWith(inner())).toBe(false);
       expect(await act({ action: 'keys', combo: 'enter', ...PLAIN }, observation)).toEqual({ ok: true });
       observation = await look();
     }
