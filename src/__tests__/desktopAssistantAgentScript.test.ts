@@ -217,6 +217,8 @@ const ENTER = { mode: 'keys', env: { KEYS: '13', VALUE: 'now' } };
 const CODE = "[World]::Path = 'C:\\apps\\Code.exe'";
 const PAGE = "[World]::Focus = New-Fake 'RootWebArea' @{ Kind = 'Document'; Name = 'README.md - my-app'; HasText = $true; HasValue = $true; ReadOnly = $true }";
 const focus = (kind: string, more = '', id = 'w') => `[World]::Focus = New-Fake '${id}' @{ Kind = '${kind}'; Name = 'README.md'${more} }`;
+/** One of the two boxes at the top of File Explorer, with the focus. The script's source is ASCII, so the name is too. */
+const explorerBox = (name: string, around: string) => `[World]::Path = 'C:\\Windows\\explorer.exe'; $search.AutomationId = 'TextBox'; $search.Name = -join [char[]]@(${[...name].map((c) => c.charCodeAt(0)).join(', ')}); $search.Parent = New-Fake '${around}' @{ Kind = 'Group' }`;
 const clicked = ['DOWN', 'UP', 'OK 150,320'];
 
 const cases: Case[] = [
@@ -330,6 +332,23 @@ const cases: Case[] = [
     ['the Run box', "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Parent = New-Fake '12298' @{ Kind = 'ComboBox'; Name = 'Open:' }"], ['Start', "[World]::Path = 'C:\\x\\SearchHost.exe'"]] as const)
     .map(([name, before]): Case => ({ name: `typing into ${name}`, mode: 'type', env: type('C:\\Users'), before, said: 'COMMAND', sent: [] })),
   { name: 'typing after the focus went on to an address bar', mode: 'type', env: type('hi'), before: "$target = $message; $search.AutomationId = '41477'", then: on('!focus:message', 1, '[World]::Focus = $search'), said: 'STALE', sent: ['focus:message'] },
+  // The address bar and the search box have the same id. The group around them tells them apart, in every language.
+  ...['Address Bar', 'Adressleiste', 'アドレス バー'].flatMap((name) => ['PART_AutoSuggestBox', 'SomeBox', ''].flatMap((around): Case[] => {
+    const before = explorerBox(name, around);
+    return [
+      { name: `typing into ${name} in "${around}"`, mode: 'type', env: type('C:\\Users'), before, said: 'COMMAND', sent: [] },
+      ...(name === 'アドレス バー' ? [] : ['13', '32', '65', '16,65', '48', '17,86', '17,16,86', '17,13', '18,13', '17,16,13', '17,18,69', '17,77']).map((codes): Case => ({ name: `${codes} in ${name} in "${around}"`, mode: 'keys', env: { KEYS: codes }, before, said: 'COMMAND', sent: [] })),
+    ];
+  })),
+  ...['27', '9', '16,9', '40', '46', '17,65', '17,67', '115'].map((codes): Case => ({ name: `${codes} in the address bar`, mode: 'keys', env: { KEYS: codes }, before: explorerBox('Address Bar', 'PART_AutoSuggestBox'), said: ['PRESSED', 'OK'], sent: [`combo:${codes}`] })),
+  ...[[' Search Documents', 'FileExplorerSearchBox'], [' Dokumente durchsuchen', 'FileExplorerSearchBox'], [' Search Documents', '']].flatMap(([name, around]): Case[] => [
+    { name: `typing into ${name} in "${around}"`, mode: 'type', env: type('cats'), before: explorerBox(name, around), said: ['TYPED', 'OK'], sent: ['text:cats'] },
+    { name: `Enter in ${name} in "${around}"`, mode: 'keys', env: { KEYS: '13' }, before: explorerBox(name, around), said: ['PRESSED', 'OK'], sent: ['combo:13'] },
+  ]),
+  { name: 'Enter in the search of Start', ...keys, before: "[World]::Path = 'C:\\x\\SearchHost.exe'", said: 'COMMAND', sent: [] },
+  { name: 'Enter on a result in Start, which the user said yes to', ...keys, before: "[World]::Path = 'C:\\x\\SearchHost.exe'; [World]::Focus = New-Fake 'r' @{ Kind = 'ListItem'; Name = 'Notepad' }", said: ['PRESSED', 'OK'], sent: ['combo:13'] },
+  { name: 'Enter in the Run box', ...keys, before: "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Parent = New-Fake '12298' @{ Kind = 'ComboBox'; Name = 'Open:' }", said: 'COMMAND', sent: [] },
+  { name: 'the group around a box is told', mode: 'observe', before: explorerBox('Adressleiste', 'PART_AutoSuggestBox'), said: /"parentId":"PART_AutoSuggestBox"/, sent: [] },
   { name: 'typing into the search box of File Explorer', mode: 'type', env: type('cats'), before: "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Name = ' Search Documents'", said: ['TYPED', 'OK'], sent: ['text:cats'], tail: ['focused', 'cursor', 'held', 'front'] },
 
   // Typing

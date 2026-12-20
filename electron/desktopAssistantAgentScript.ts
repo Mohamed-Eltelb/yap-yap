@@ -4,7 +4,7 @@
 // cannot be read, it prints a word such as STALE and sends nothing.
 //
 // The source is ASCII, because it travels through stdin, and it never contains a value: those arrive in YAPYAP_AGENT_*.
-import { LAUNCHERS } from './desktopAssistantAgentActions';
+import { EXPLORER_FIELD, EXPLORER_SEARCH, LAUNCHERS, WRITES_NOTHING } from './desktopAssistantAgentActions';
 import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
 import { CODE_EDITORS, JETBRAINS_IDES } from './selectionCopy';
 
@@ -466,6 +466,11 @@ function Show-Observation {
         if (Test-Frame $node) { $item.frame = $true }
       }
       if ($node.OwnUi) { $item.ownUi = $true }
+      # The address bar and the search box of File Explorer differ only in what lies around them.
+      if ($node.AutomationId -ceq '${EXPLORER_FIELD}') {
+        $around = Get-Up $node
+        if ($around) { $item.parentId = Get-Short $around.AutomationId ${NAME_CAP} }
+      }
       if (Test-Terminal $node) { $item.terminal = $true }
       $editable = Test-Editable $node
       if ($editable) { $item.editable = $true }
@@ -575,8 +580,16 @@ function Test-RunsTyped($node) {
   if ($launchers -contains $app -or $node.AutomationId -eq '41477') { return $true }
   if (@('explorer', 'taskmgr') -notcontains $app) { return $false }
   $up = Get-Up $node
-  return $node.Name -eq 'Address Bar' -or $node.AutomationId -eq '12298' -or ($up -and $up.AutomationId -eq '12298')
+  if ($node.Name -eq 'Address Bar' -or $node.AutomationId -eq '12298' -or ($up -and $up.AutomationId -eq '12298')) { return $true }
+  if ($app -ne 'explorer' -or $node.AutomationId -ne '${EXPLORER_FIELD}') { return $false }
+  # Only the search box is known to run nothing. By its name only where nothing else tells, and that is English.
+  if ($up -and $up.AutomationId) { return $up.AutomationId -cne '${EXPLORER_SEARCH}' }
+  return $node.Name -notmatch '^\s*search\b'
 }
+# Enter, Space, letters and digits, also with modifiers, except for the few that write and run nothing.
+$writing = @(13, 32) + (48..57) + (65..90)
+$writesNothing = @(${list(WRITES_NOTHING.map((combo) => `17,${combo.slice(-1).toUpperCase().charCodeAt(0)}`))})
+function Test-Writes([int[]]$keys) { return $writing -contains $keys[-1] -and $writesNothing -notcontains ($keys -join ',') }
 
 function Invoke-Click {
   $node = Find-Target
@@ -655,6 +668,8 @@ function Invoke-Keys {
   $node = Get-JudgedFocus $env:YAPYAP_AGENT_FOCUS
   # Tab, Shift+Tab and Esc only leave a password field.
   if ($node -and $node.Password -and @('9', '16,9', '27') -notcontains $env:YAPYAP_AGENT_KEYS) { Stop-With 'SECRET' }
+  # In Start, Enter on a result is for the user to allow, so here it is only about fields.
+  if ($node -and (Test-Writes $keys) -and ($node.Kind -eq 'ComboBox' -or (Test-Editable $node)) -and (Test-RunsTyped $node)) { Stop-With 'COMMAND' }
   if ($env:YAPYAP_AGENT_WAIT) { Wait-Go }
   # Enter sends or opens what is in the field, so that has to be the text that was judged and shown.
   if ($env:YAPYAP_AGENT_VALUE) {

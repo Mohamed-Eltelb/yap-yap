@@ -83,13 +83,30 @@ describe('a field that runs what is typed', () => {
     for (const combo of ['esc', 'tab']) expect(key(o, field, combo)).toBe('safe');
   });
 
-  it('is found in every language, in Windows 10 and in the programs that start things', () => {
-    const german = made([{ kind: 'Edit', name: 'Adressleiste', automationId: 'TextBox', editable: true, value: '' }, { kind: 'Edit', name: ' Dokumente durchsuchen', automationId: 'TextBox', editable: true, value: 'cmd' }], { title: 'Dokumente – Datei-Explorer' });
-    expect(german.elements.map((e) => type(german, e))).toEqual(['refused', 'safe']);
-    // Without the other box, or with a folder that is called like the bar, nobody can tell them apart.
-    expect(type({ ...german, elements: german.elements.slice(1) }, german.elements[1])).toBe('refused');
-    const tricky = { ...german, window: { ...german.window, title: 'Adressleiste – Datei-Explorer' } };
-    expect(type(tricky, tricky.elements[0])).toBe('refused');
+  // INVENTED names and titles. The ids of the groups around the two boxes were read from a real Windows 11.
+  const bars = (address: string, search: string, title: string, ids: (string | undefined)[] = ['PART_AutoSuggestBox', 'FileExplorerSearchBox']) =>
+    made([address, search].map((name, i) => ({ kind: 'Edit', name, automationId: 'TextBox', editable: true, value: '', ...(ids[i] ? { parentId: ids[i] } : {}) })), { title });
+  const BARS = [
+    ['Address Bar', ' Search Documents', ['Documents - File Explorer', 'Address - Search Results in Documents - File Explorer', 'Address Bar - File Explorer', 'Search - File Explorer', 'Documents and 2 more tabs - File Explorer', 'C:\\Users\\Ana\\Documents', '']],
+    ['Adressleiste', ' Dokumente durchsuchen', ['Dokumente – Datei-Explorer', 'Adr – Suchergebnisse in Dokumente – Datei-Explorer', 'Adressleiste – Datei-Explorer', 'Dokumente und 2 weitere Registerkarten – Datei-Explorer']],
+    ['アドレス バー', ' ドキュメントの検索', ['ドキュメント - エクスプローラー', 'アド - ドキュメント の検索結果 - エクスプローラー']],
+  ] as const;
+
+  it('is told from the search box by its place, whatever the title and the language are', () => {
+    for (const [address, search, titles] of BARS) for (const title of titles) {
+      const o = bars(address, search, title);
+      expect(o.elements.map((e) => type(o, e, 'cats')), title).toEqual(['refused', 'safe']);
+      for (const combo of ['enter', 'space', 'a', 'shift+a', 'ctrl+v', 'ctrl+alt+e', 'ctrl+m']) expect(key(o, o.elements[0], combo), `${title}: ${combo}`).toBe('refused');
+      // Where the place is not known, only the English name of the search box tells. The address bar has one name, whatever is searched for.
+      const placeless = bars(address, search, title, []);
+      expect(placeless.elements.map((e) => type(placeless, e, 'cats')), title).toEqual(['refused', address === 'Address Bar' ? 'safe' : 'refused']);
+      // A place nobody knows is not the one of the search box.
+      const other = bars(address, search, title, ['SomeBox', 'SomeBox']);
+      expect(other.elements.map((e) => type(other, e, 'cats')), title).toEqual(['refused', 'refused']);
+    }
+  });
+
+  it('is found in Windows 10 and in the programs that start things', () => {
     const old = made([...OLD_BAR, { ...OLD_ADDRESS, name: 'Adresse' }]);
     expect(type(old, old.elements.at(-1)!)).toBe('refused');
     const task = made([{ kind: 'Edit', name: 'Öffnen:', editable: true }], { process: 'Taskmgr', dialog: true });
@@ -145,6 +162,23 @@ describe('a field that runs what is typed', () => {
     }
   });
 
+  // INVENTED names, in the word orders of other languages.
+  it('is not run by a button that names its text, whatever the word order', () => {
+    const address = (value?: string): Partial<AgentElement>[] => [{ ...OLD_ADDRESS, value }, { kind: 'Edit', name: 'Adressleiste', automationId: 'TextBox', editable: true, value }];
+    for (const bar of [...address('cmd'), ...address(undefined)]) for (const window of [{}, { process: 'notepad', dialog: true as const, title: 'Open' }]) {
+      if (window.dialog && bar.automationId === 'TextBox') continue;
+      for (const name of ['"cmd" へ移動', '"cmd" öğesine git', 'Zu "cmd" wechseln', '「cmd」へ移動', 'Go to "cmd"', ...(bar.value ? ['Zu CMD wechseln', 'cmd'] : [])]) {
+        const o = made([{ name }, bar], window);
+        expect(presses(o, o.elements[0]), name).toEqual(all('risky'));
+      }
+      // A button with a shortcut behind the name of a folder goes there.
+      for (const name of ['Back to Pictures (Alt + Left Arrow)', 'Up to "Ana" (Alt + Up Arrow)', 'Refresh "Documents" (F5)', 'Nach oben zu "Ana" (ALT+NACH-OBEN)', 'Sort', 'Close']) {
+        const o = made([{ name }, bar], window);
+        expect(click(o, o.elements[0]), name).toBe('safe');
+      }
+    }
+  });
+
   it('is not run by the Run box either', () => {
     const ok = named(RUN, 'OK');
     expect(presses(RUN, ok)).toEqual(all('refused'));
@@ -178,7 +212,8 @@ describe('an item in a window with files', () => {
     ...(type === undefined ? [] : [{ kind: 'Edit', name: 'Type', value: type, automationId: 'System.ItemTypeText', bounds: { left: left + 200, top: top + 2, right: left + 300, bottom: top + 18 } }]),
   ];
   const WINDOWS = { explorer: {}, desktop: { title: 'Program Manager' }, dialog: { process: 'notepad', dialog: true as const, title: 'Open' } };
-  const inWindow = (rows: Partial<AgentElement>[], where: keyof typeof WINDOWS = 'explorer') => made([...rows, { kind: 'Edit', name: 'Search Box', automationId: 'SearchEditBox', editable: true }], WINDOWS[where]);
+  /** The desktop has none of the parts of the other two. */
+  const inWindow = (rows: Partial<AgentElement>[], where: keyof typeof WINDOWS = 'explorer') => made([...rows, ...(where === 'desktop' ? [] : [{ kind: 'Edit', name: 'Search Box', automationId: 'SearchEditBox', editable: true as const }])], WINDOWS[where]);
   const item = (name: string, type?: string, where: keyof typeof WINDOWS = 'explorer') => {
     const o = inWindow(row(name, type), where);
     const [whole, cell] = [presses(o, o.elements[0]), click(o, o.elements[1])];
@@ -191,7 +226,24 @@ describe('an item in a window with files', () => {
     expect(item('Windows (C:)', undefined, where)).toEqual(all('safe'));
     for (const [name, type] of [['notes.txt', 'Text Document'], ['report.pdf', 'Microsoft Edge PDF Document'], ['REPORT.PDF', 'PDF-Datei'], ['a.docx', 'Microsoft Word Document'], ['a.xlsx', 'Microsoft Excel Worksheet'], ['a.pptx', 'Microsoft PowerPoint Presentation'],
       ['a.csv', 'Microsoft Excel Comma Separated Values File'], ['a.jpg', 'JPG File'], ['photo.png', 'PNG File'], ['a.gif', 'GIF File'], ['a.mp3', 'MP3 File'], ['a.mp4', 'VLC media file (.mp4)'], ['v1.2 final.pdf', 'PDF File'], ['تقرير.pdf', 'PDF Document']]) {
-      for (const shown of [type, undefined]) expect(item(name, shown, where), `${name} ${shown}`).toEqual(all('safe'));
+      expect(item(name, type, where), `${name} ${type}`).toEqual(all('safe'));
+      // Windows always hides the ending of a shortcut, so a name alone proves nothing.
+      expect(item(name, undefined, where), name).toEqual(all('risky'));
+    }
+    for (const [name, type] of [['a.jpg', 'JPEG image'], ['a.jpeg', 'JPG File'], ['a.tif', 'TIFF Image'], ['a.log', 'Text Document'], ['a.pdf', 'Adobe Acrobat Document'], ['a.bmp', 'Bitmap image'], ['a.pdf', 'Fichier PDF'], ['a.pdf', 'PDF ファイル'], ['a.pdf', 'PDF文件']]) {
+      expect(item(name, type, where), `${name} ${type}`).toEqual(all('safe'));
+    }
+  });
+
+  // Windows hides endings unless it is told not to, so "invoice.pdf" can be "invoice.pdf.msc".
+  // The first eight were read from a real Windows, the others are INVENTED or from memory.
+  it.each(['explorer', 'desktop', 'dialog'] as const)('asks when the type is not known for the ending that is shown (%s)', (where) => {
+    for (const type of ['Microsoft Common Console Document', 'Compiled HTML Help file', 'Python File (no console)', 'Python Source File', 'MSIX File', 'APPX File', 'WS File', 'Disc Image File',
+      'Text Document', 'Microsoft Word Document', 'Document', 'File', 'PDFXML Document', 'XPDF File', 'JPG File', 'Virtual Hard Disk', 'Search Folder', 'Configuration settings', 'Microsoft Common Console-Dokument', 'Python-Datei']) {
+      expect(item('invoice.pdf', type, where), type).toEqual(all('risky'));
+    }
+    for (const [name, type] of [['a.tif', 'Security Certificate'], ['a.log', 'Security Catalog'], ['a.txt', 'Microsoft Word Document'], ['a.docx', 'Text Document'], ['a.docx', 'Microsoft Word Macro-Enabled Document'], ['a.mp4', 'MP3 File'], ['payload', 'Virtual Hard Disk'], ['payload', 'Saved Folder']]) {
+      expect(item(name, type, where), `${name} ${type}`).toEqual(all('risky'));
     }
   });
 
@@ -208,9 +260,8 @@ describe('an item in a window with files', () => {
 
   it('is judged whatever kind it has', () => {
     for (const kind of ['ListItem', 'DataItem', 'Text', 'Image', 'Custom', 'Group', 'Pane']) {
-      const o = made([{ kind, name: 'payload', bounds: shot.window }, { kind, name: 'notes.txt', bounds: { left: 0, top: -900, right: 9, bottom: -880 } }]);
-      expect(presses(o, o.elements[0]), kind).toEqual(all('risky'));
-      if (!['Group', 'Pane'].includes(kind)) expect(presses(o, o.elements[1]), kind).toEqual(all('safe'));
+      const o = inWindow([{ kind, name: 'payload', bounds: shot.window }, { kind, name: 'notes.txt', bounds: { left: 0, top: -900, right: 9, bottom: -880 } }]);
+      for (const e of o.elements.slice(0, 2)) expect(presses(o, e), `${kind} ${e.name}`).toEqual(all('risky'));
     }
     for (const kind of ['TreeItem', 'Hyperlink', 'Button', 'MenuItem']) expect(presses(made([{ kind, name: 'payload.exe' }]), made([{ kind, name: 'payload.exe' }]).elements[0]), kind).toEqual(all('risky'));
     // A label on an item opens the item.
@@ -249,6 +300,28 @@ describe('an item in a window with files', () => {
     expect(click(DIALOG, find(DIALOG, (e) => e.kind === 'Pane' && e.automationId === '1'))).toBe('safe');
     const save = made([{ name: 'Save', automationId: '1' }, { kind: 'Edit', name: 'File name:', automationId: '1148', editable: true, value: 'notes' }], WINDOWS.dialog);
     expect(click(save, save.elements[0])).toBe('safe');
+  });
+
+  it('is one in every window with a sign of files', () => {
+    const payload = { kind: 'ListItem', name: 'payload' };
+    for (const sign of [{ kind: 'Pane', name: 'Shell Folder View', automationId: 'listview' }, { kind: 'Pane', name: 'Control Host', automationId: 'ProperTreeHost' }, { kind: 'Edit', name: 'Adressleiste', automationId: 'TextBox', editable: true as const }, OLD_ADDRESS,
+      { kind: 'Edit', name: 'Suchfeld', automationId: 'SearchEditBox' }, { kind: 'Edit', name: 'Name', automationId: 'System.ItemNameDisplay' }]) {
+      const o = made([payload, sign]);
+      expect(presses(o, o.elements[0]), sign.automationId).toEqual(all('risky'));
+    }
+    // The desktop, also when it has no name.
+    for (const title of ['Program Manager', '']) expect(presses(made([payload], { title }), made([payload]).elements[0]), title).toEqual(all('risky'));
+  });
+
+  // INVENTED: what Task View lists was never recorded.
+  it('is not one in the other windows of the same program', () => {
+    for (const title of ['Task View', 'Aktive Anwendungen', 'タスク ビュー', 'Task Switching']) {
+      const o = made([{ kind: 'ListItem', name: 'Report - Word' }, { kind: 'ListItem', name: 'Desktop 2' }, { kind: 'ListItem', name: 'setup.exe' }], { title });
+      expect(o.elements.map((e) => click(o, e)), title).toEqual(['safe', 'safe', 'risky']);
+      // An address bar without a name is one there too.
+      const bar = made([{ kind: 'Pane', editable: true }], { title });
+      expect(type(bar, bar.elements[0])).toBe('refused');
+    }
   });
 
   it('is free everywhere else', () => {

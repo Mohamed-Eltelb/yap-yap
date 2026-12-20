@@ -28,6 +28,8 @@ export type AgentElement = {
   /** Part of the app itself: no web page lies around it. Missing also when that could not be told. */
   ownUi?: true;
   automationId?: string;
+  /** Automation id of the control right around a field of File Explorer. */
+  parentId?: string;
   /** Name of the nearest dialog around the element. */
   context?: string;
   bounds: AgentRect;
@@ -461,28 +463,37 @@ const SECRET_FRIENDLY_COMBOS = new Set(['tab', 'shift+tab', 'esc']);
 /** The address bar of file dialogs, Control Panel and the File Explorer of Windows 10. It is only there while it has the focus. */
 const OLD_ADDRESS = '41477';
 /** The address bar of File Explorer in Windows 11, and its search box. */
-const EXPLORER_FIELD = 'TextBox';
+export const EXPLORER_FIELD = 'TextBox';
+/** What lies around the search box, in every language. Around the address bar it is "PART_AutoSuggestBox". */
+export const EXPLORER_SEARCH = 'FileExplorerSearchBox';
+/** Of the letters, digits, Space and Enter, with or without modifiers, the only ones that neither write nor run anything in a field. */
+export const WRITES_NOTHING: readonly string[] = ['ctrl+a', 'ctrl+c', 'ctrl+f', 'ctrl+z'];
 /** The box in "Run", in every language. */
 const RUN_BOX = '12298';
 /** A cell in a list of files ("Name", "Type"), which belongs to the row of one file. */
 const FILE_CELL = /^System\./;
-/** What only a window with a list of files has: that list, its search box, its address bar and the file name of a dialog. */
-const FILE_PARTS = new Set(['listview', 'SearchEditBox', OLD_ADDRESS, '1148']);
+/** What only a window with a list of files has: that list, the folders beside it, its search box, its address bar and the file name of a dialog. */
+const FILE_PARTS = new Set(['listview', 'ProperTreeHost', 'SearchEditBox', OLD_ADDRESS, '1148']);
+/** The name of the desktop in Windows. */
+const DESKTOP = 'Program Manager';
 export const AGENT_ENTER_REFUSED = 'This runs whatever is typed in it, so I never type, paste or press Enter there. To open a folder, click it in File Explorer, for example in the list on the left. To open an app, use open_app.';
 
 /** File Explorer, the desktop and Control Panel, and the dialogs that open or save a file. */
-const showsFiles = ({ elements, window }: AgentObservation, process: string) =>
-  window.dialog ? elements.some(({ automationId = '' }) => FILE_PARTS.has(automationId) || FILE_CELL.test(automationId)) : process === 'explorer';
+function showsFiles({ elements, window }: AgentObservation, process: string): boolean {
+  const explorer = process === 'explorer' && !window.dialog;
+  if (!explorer && !window.dialog) return false;
+  // Task View and other windows of explorer.exe have none of these. The desktop has only its name, so a window without one counts too.
+  if (explorer && ['', DESKTOP].includes(window.title.trim())) return true;
+  return elements.some(({ automationId = '' }) => FILE_PARTS.has(automationId) || FILE_CELL.test(automationId) || (explorer && automationId === EXPLORER_FIELD));
+}
 const isRunBox = ({ elements, window }: AgentObservation, process: string) =>
   window.dialog === true && ['explorer', 'taskmgr'].includes(process) && elements.some((e) => e.automationId === RUN_BOX);
 
-/** The search box of File Explorer is named after the folder, in every language; the address bar beside it is not. */
-function searchesFolder(element: AgentElement, { elements, window }: AgentObservation): boolean {
-  if (/\bsearch\b/i.test(judgedText(element.name))) return true;
-  const folder = judgedText(window.title).split(/ [-–—] /)[0];
-  const named = (e: AgentElement) => judgedText(e.name).includes(folder);
-  return folder !== '' && named(element) && judgedText(element.name) !== folder && elements.some((e) => e.automationId === EXPLORER_FIELD && !named(e));
-}
+/**
+ * Whether this field of File Explorer is its search box. What lies around it says so. Where that is not known, the English
+ * name does. The title of the window never counts: after a search it holds whatever was searched for.
+ */
+const searchesFolder = ({ parentId, name }: AgentElement) => (parentId ? parentId === EXPLORER_SEARCH : /^search\b/i.test(judgedText(name)));
 
 /** A field that runs or opens what is typed in it. Nothing is ever typed there, not even the path of a folder. */
 function runsWhatIsTyped(element: AgentElement, observation: AgentObservation, process: string): boolean {
@@ -492,8 +503,9 @@ function runsWhatIsTyped(element: AgentElement, observation: AgentObservation, p
   // "Run new task" in Task Manager.
   if (process === 'taskmgr') return observation.window.dialog === true;
   // The address bar is in a pane without a name until it gets the focus.
-  if (kind === 'pane' && !element.name) return showsFiles(observation, process);
-  return process === 'explorer' && !observation.window.dialog && element.automationId === EXPLORER_FIELD && !searchesFolder(element, observation);
+  const explorer = process === 'explorer' && !observation.window.dialog;
+  if (kind === 'pane' && !element.name) return explorer || showsFiles(observation, process);
+  return explorer && element.automationId === EXPLORER_FIELD && !searchesFolder(element);
 }
 
 const isStart = (process: string) => LAUNCHERS.has(process) && process !== 'shellexperiencehost';
@@ -510,9 +522,17 @@ function searchedFor(action: AgentAction, observation: AgentObservation): string
 const DOWNLOADED_PROGRAM = /\.(?:exe|scr|pif|bat|cmd|ps1|vbs|vbe|jse|wsf|wsh|hta|msi|msp|msix|msixbundle|appx|appxbundle|appinstaller|appref-ms|reg|lnk|msc|cpl|jar|pyw?|settingcontent-ms)(?![\w-]|\.\w)/i;
 /** Files that only show or play something. None of them can hold a script, a macro or a link to a program. */
 const DOCUMENT = /\.(txt|log|md|csv|pdf|docx|xlsx|pptx|jpe?g|png|gif|bmp|webp|heic|tiff?|mp3|m4a|wav|flac|ogg|mp4|m4v|mov|mkv|avi|webm)$/i;
-const DOCUMENT_TYPE = /\b(?:document|worksheet|presentation|file|image|picture|photo|audio|sound|video|movie)\b/i;
+/** What Windows and Office call these files when the type does not name the ending, as in "PDF File". */
+const DOCUMENT_TYPES: Record<string, readonly string[]> = {
+  txt: ['text document'], log: ['text document'], csv: ['microsoft excel comma separated values file'], pdf: ['adobe acrobat document'], bmp: ['bitmap image'],
+  docx: ['microsoft word document'], xlsx: ['microsoft excel worksheet'], pptx: ['microsoft powerpoint presentation'],
+};
+/** Two spellings of one ending. */
+const SAME_ENDING: Record<string, string> = { jpg: 'jpe?g', jpeg: 'jpe?g', tif: 'tiff?', tiff: 'tiff?' };
+/** A type can name an ending and still start something: "Shortcut to PDF Document". */
 const PROGRAM_TYPE = /shortcut|application|program|script|batch|command|install|package|registration|macro|executable/i;
-const FOLDER_TYPE = /\b(?:folder|disk|drive)$/i;
+/** Whole names only: "Virtual Hard Disk" is a file. */
+const FOLDER_TYPE = /^(?:file folder|system folder|compressed \(zipped\) folder|local disk|removable disk|(?:usb|network|cd|dvd|dvd rw) drive)$/i;
 /** "Windows (C:)". No file can have a colon in its name. */
 const DRIVE = /\([a-z]:\)$/i;
 
@@ -523,19 +543,38 @@ function liesOn({ bounds: a }: AgentElement, { bounds: b }: AgentElement): boole
   return x >= b.left && x < b.right && y >= b.top && y < b.bottom;
 }
 
-/** A folder, a drive or an ordinary document. Windows can hide the ending of a program, so a type that is shown has to agree. */
+/** Whether this type is known to belong to this ending. The ending has to stand alone: "Security Certificate" holds "tif". */
+function typeFits(ending: string, type: string): boolean {
+  if (DOCUMENT_TYPES[ending]?.includes(type.toLowerCase())) return true;
+  return new RegExp(`(?<![a-z0-9])${SAME_ENDING[ending] ?? ending}(?![a-z0-9])`, 'i').test(type) && !PROGRAM_TYPE.test(type);
+}
+
+/**
+ * A folder, a drive or an ordinary document. Windows hides the ending of a shortcut always and of other files by default,
+ * so a name proves nothing without a type that fits it.
+ */
 function opensHarmlessly(item: AgentElement, elements: AgentElement[]): boolean {
   const name = judgedText(item.name);
   if (DRIVE.test(name)) return true;
-  const ending = DOWNLOADED_PROGRAM.test(name.replace(DOCUMENT, '')) ? undefined : DOCUMENT.exec(name)?.[1];
-  const types = elements.filter((e) => e.automationId === 'System.ItemTypeText');
-  if (!types.length) return ending !== undefined;
-  const own = types.filter((e) => liesOn(e, item));
+  const ending = DOWNLOADED_PROGRAM.test(name.replace(DOCUMENT, '')) ? undefined : DOCUMENT.exec(name)?.[1].toLowerCase();
+  const own = elements.filter((e) => e.automationId === 'System.ItemTypeText' && liesOn(e, item));
   // Items can overlap, so the type may lie on no other one either.
   const shared = own.length === 1 && elements.some((e) => e !== item && ['ListItem', 'DataItem'].includes(e.kind) && !e.context && liesOn(own[0], e));
   const type = own.length === 1 && !shared ? judgedText(own[0].value) : '';
   if (FOLDER_TYPE.test(type)) return true;
-  return ending !== undefined && !PROGRAM_TYPE.test(type) && (DOCUMENT_TYPE.test(type) || type.toLowerCase().includes(ending.toLowerCase()));
+  return ending !== undefined && typeFits(ending, type);
+}
+
+/**
+ * The button beside an address bar, which runs the text in it and names it: `Go to "cmd"`, in any word order. Buttons that
+ * only go to a folder say their shortcut after its name: `Up to "Ana" (Alt + Up Arrow)`.
+ */
+function runsAddress(name: string, observation: AgentObservation, process: string): boolean {
+  if (/["“”„«»「」『』]/.test(name) && !name.endsWith(')')) return true;
+  return observation.elements.some((e) => {
+    const typed = runsWhatIsTyped(e, observation, process) ? judgedText(e.value).toLowerCase() : '';
+    return typed !== '' && name.toLowerCase().includes(typed);
+  });
 }
 
 /** Whether a press on this could start a program. In a window with files, everything that is not known to be harmless could. */
@@ -550,16 +589,19 @@ function mayStartProgram(element: AgentElement, observation: AgentObservation, p
   }
   // An earlier command, which would go into the field.
   if (isRunBox(observation, process)) return !CONTROL_KINDS.has(kind);
-  if (!showsFiles(observation, process)) return window.dialog === true && DOWNLOADED_PROGRAM.test(name);
+  const files = showsFiles(observation, process);
+  if (!files && (window.dialog || process !== 'explorer')) return window.dialog === true && DOWNLOADED_PROGRAM.test(name);
   const cell = kind === 'edit' && FILE_CELL.test(element.automationId ?? '');
   // The button that ends a dialog calls itself a pane. Files have numbers too: the second one is also "1".
   if ((CONTROL_KINDS.has(kind) && !cell) || (window.dialog && kind === 'pane' && element.automationId === '1')) {
-    // `Go to "cmd /c x"` runs what its name says, and "Open" opens what is selected.
-    if (kind === 'button' && /["“„«].+["”“»]$/.test(name)) return true;
+    if (kind === 'button' && runsAddress(name, observation, process)) return true;
+    // "Open" opens what is selected.
     return (!window.dialog && /^open\b/i.test(name)) || (['treeitem', 'hyperlink', 'button', 'menuitem'].includes(kind) && DOWNLOADED_PROGRAM.test(name));
   }
   // The suggestions under an address bar run what they say.
   if (element.context) return true;
+  // Another window of explorer.exe, such as Task View, where an item is an open window.
+  if (!files) return DOWNLOADED_PROGRAM.test(name);
   // What lies on an item opens that item.
   const under = ['listitem', 'dataitem'].includes(kind) ? [element] : elements.filter((e) => ['ListItem', 'DataItem'].includes(e.kind) && !e.context && liesOn(element, e));
   return under.length > 1 || (cell && !under.length) || !opensHarmlessly(under[0] ?? element, elements);
@@ -583,7 +625,8 @@ function wouldRunTyped(action: AgentAction, observation: AgentObservation, proce
   const normal = action.action === 'keys' ? normalizeCombo(action.combo) : undefined;
   if (!normal || 'error' in normal) return false;
   const enter = normal.key === 'enter';
-  if (!enter && !isPaste(normal.combo) && !(/^(?:space|[a-z0-9])$/.test(normal.key) && normal.mods.every((mod) => mod === 'shift'))) return false;
+  // Also with modifiers: AltGr writes letters, and Ctrl+M is Enter in some fields.
+  if (!/^(?:enter|space|[a-z0-9])$/.test(normal.key) || WRITES_NOTHING.includes(normal.combo)) return false;
   const focused = observation.elements.filter((e) => e.focused);
   if (!focused.length) return isStart(process);
   // In the Run box, Enter presses OK from everywhere but another button.

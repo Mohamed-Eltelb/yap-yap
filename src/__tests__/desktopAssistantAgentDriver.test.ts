@@ -570,6 +570,11 @@ it('sends what was in the field along with Enter, and only with Enter', async ()
   for (const value of ['cmd', 'C:\\Users']) {
     expect(await envFor({ name: 'Address Bar', automationId: 'TextBox', value, mark }, 'enter', explorer)).toMatchObject({ env: undefined, result: { ok: false, kind: 'failed', reason: expect.stringContaining('click it in File Explorer') } });
   }
+  // The group around the field tells the search box from the address bar.
+  for (const [parentId, started] of [['FileExplorerSearchBox', true], ['PART_AutoSuggestBox', false]] as const) {
+    const { result } = await envFor({ name: 'Dokumente durchsuchen', automationId: 'TextBox', parentId, value: 'x', mark }, 'a', explorer);
+    expect((result as { reason?: string }).reason?.includes('runs whatever is typed') ?? false, parentId).toBe(!started);
+  }
   // A mark that is not one is dropped, and so is everything about a protected field.
   expect((await envFor({ value: 'cats', mark: '$(calc)' }, 'enter')).env).toMatchObject({ YAPYAP_AGENT_VALUE: 'none' });
   expect(JSON.stringify(seen([raw(1, { kind: 'Edit', name: 'CVV', editable: true, value: '123', mark, valueCut: true })]))).not.toContain('bbb');

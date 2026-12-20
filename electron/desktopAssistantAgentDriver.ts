@@ -87,6 +87,7 @@ function parseElement(value: unknown): Parsed | undefined {
   const kind = str(raw.kind, 40);
   const name = str(raw.name, 2_000);
   const automationId = str(raw.automationId ?? '', 2_000);
+  const parentId = str(raw.parentId, 2_000);
   const context = str(raw.context ?? '', 2_000);
   const bounds = parseRect(raw.box);
   if (!stamp || !stampFormat.test(stamp) || !kind || !/^[A-Za-z]+$/.test(kind) || name === undefined || automationId === undefined
@@ -115,6 +116,7 @@ function parseElement(value: unknown): Parsed | undefined {
       ...(raw.frame === true ? { frame: true as const } : {}),
       ...(raw.ownUi === true ? { ownUi: true as const } : {}),
       ...(automationId ? { automationId } : {}),
+      ...(parentId ? { parentId } : {}),
       ...(context && !cut ? { context } : {}),
       bounds,
     },
