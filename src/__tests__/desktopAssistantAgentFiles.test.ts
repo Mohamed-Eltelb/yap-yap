@@ -149,8 +149,9 @@ describe('a field that runs what is typed', () => {
     const ok = named(RUN, 'OK');
     expect(presses(RUN, ok)).toEqual(all('refused'));
     // Choosing an earlier command would put it into the field, which is as good as typing it.
-    for (const context of [undefined, 'Popup']) {
-      const earlier = { ...RUN, elements: RUN.elements.map((e) => (e.kind === 'ListItem' ? { ...e, name: 'cmd /c calc & x.txt', ...(context ? { context } : {}) } : e)) };
+    // The title "Run" asks by itself, so this also needs a title in another language.
+    for (const context of [undefined, 'Popup']) for (const title of [RUN.window.title, 'Ausführen']) {
+      const earlier = { ...RUN, window: { ...RUN.window, title }, elements: RUN.elements.map((e) => (e.kind === 'ListItem' ? { ...e, name: 'cmd /c calc & x.txt', ...(context ? { context } : {}) } : e)) };
       expect(click(earlier, find(earlier, (e) => e.kind === 'ListItem'))).toBe('risky');
     }
     // Enter presses OK from everywhere but the other buttons.
