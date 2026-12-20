@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { cancelProviderRequest, runProviderRequest, sendProviderRequest } from '../../electron/providerRequest';
-import { nextDesktopAssistantAgentStep, transformSelectedText } from '../services/providers/engine';
+import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, transformSelectedText } from '../services/providers/engine';
 import { createDefaultProviders } from '../services/providers/catalog';
 
 const hang = (signal?: AbortSignal) => new Promise<string>((_resolve, reject) => { signal?.addEventListener('abort', () => reject(signal.reason)); });
@@ -30,7 +30,7 @@ it('still fails on every other error: the network, a timeout, and another reques
   await expect(slow).rejects.toThrow('Too slow');
 });
 
-it('follows a redirect for other requests, and refuses one for a step of a task', async () => {
+it('follows a redirect for other requests, and refuses one for a step of a task and its check', async () => {
   const reached: string[] = [];
   const server = createServer((request, response) => {
     reached.push(request.url!);
@@ -50,6 +50,10 @@ it('follows a redirect for other requests, and refuses one for a step of a task'
     reached.length = 0;
     const observation = { window: { title: 'T', process: 'p' }, elements: [], windows: [] } as unknown as Parameters<typeof nextDesktopAssistantAgentStep>[3];
     await expect(nextDesktopAssistantAgentStep(provider, 'mute me', [], observation, new AbortController().signal)).rejects.toThrow();
+    expect(reached).toEqual(['/first/chat/completions']);
+    reached.length = 0;
+    const question = { said: ['mute me'], step: { does: 'click the button', app: 'p', window: 'T' }, allowed: [] };
+    await expect(checkDesktopAssistantAsked(provider, question, new AbortController().signal)).rejects.toThrow();
     expect(reached).toEqual(['/first/chat/completions']);
   } finally {
     server.close();
