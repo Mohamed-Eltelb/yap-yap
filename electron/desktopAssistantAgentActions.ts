@@ -531,7 +531,9 @@ function opensHarmlessly(item: AgentElement, elements: AgentElement[]): boolean 
   const types = elements.filter((e) => e.automationId === 'System.ItemTypeText');
   if (!types.length) return ending !== undefined;
   const own = types.filter((e) => liesOn(e, item));
-  const type = own.length === 1 ? judgedText(own[0].value) : '';
+  // Items can overlap, so the type may lie on no other one either.
+  const shared = own.length === 1 && elements.some((e) => e !== item && ['ListItem', 'DataItem'].includes(e.kind) && !e.context && liesOn(own[0], e));
+  const type = own.length === 1 && !shared ? judgedText(own[0].value) : '';
   if (FOLDER_TYPE.test(type)) return true;
   return ending !== undefined && !PROGRAM_TYPE.test(type) && (DOCUMENT_TYPE.test(type) || type.toLowerCase().includes(ending.toLowerCase()));
 }

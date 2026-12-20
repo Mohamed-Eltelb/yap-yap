@@ -229,6 +229,12 @@ describe('an item in a window with files', () => {
     expect(click(missing, named(missing, 'a.pdf'))).toBe('risky');
     const heading = inWindow([...row('a.pdf'), { kind: 'SplitButton', name: 'Type', automationId: 'System.ItemTypeText' }]);
     expect(click(heading, named(heading, 'a.pdf'))).toBe('risky');
+    // One type that lies on two overlapping items belongs to neither for sure.
+    for (const [type, ...names] of [['PDF Document', 'payload.pdf', 'a.pdf'], ['File folder', 'payload', 'Photos']]) {
+      const [own, other] = names.map((name, i) => row(name, undefined, 0, i * 12)[0]);
+      const shared = inWindow([own, other, { ...row('', type)[2], bounds: { left: 200, top: 13, right: 300, bottom: 19 } }]);
+      for (const name of names) expect(click(shared, named(shared, name)), name).toBe('risky');
+    }
     // A cell without a row.
     const lost = inWindow(row('Photos', 'File folder').slice(1));
     expect(click(lost, lost.elements[0])).toBe('risky');
