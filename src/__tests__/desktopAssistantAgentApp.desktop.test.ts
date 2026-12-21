@@ -45,6 +45,9 @@ static class AgentAppCheck {
     var field = add(new TextBox(), "Message Ana", 20); var next = add(new Button { Text = "Next" }, "Next", 80);
     var later = add(new Button { Text = "Later" }, "Later", 130);
     later.Click += (s, e) => log += "later;";
+    // Like Discord's: a switch that is called "Mute" whether it is on or off.
+    var mute = (CheckBox)add(new CheckBox { Text = "Mute", Appearance = Appearance.Button }, "Mute", 180);
+    mute.CheckedChanged += (s, e) => log += mute.Checked ? "muted;" : "unmuted;";
     next.Click += (s, e) => log += "next;";
     form.MouseDown += (s, e) => log += "form;";
     form.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) log += "esc;"; if (e.KeyCode == Keys.Return) log += "enter;"; };
@@ -401,6 +404,21 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     await until('the screen to be clear', async () => !(await blocksText()).trim(), 10_000);
     await shows('Listening');
   }, 90_000);
+
+  it('switches a real switch once, however often the AI wants to press it', async () => {
+    await tell('reset');
+    await bringToFront();
+    await tell('reset');
+    const before = t.asked.length;
+    const press: Step = (o) => ({ action: 'click', element: idOf(o, 'Mute'), risky: false, english: 'Mute', effect: 'Mute the microphone' });
+    t.script.push(press, press, press, press, press);
+    await say('mute me in the test window');
+    await shows('That’s done.');
+    expect(await tell('state')).toMatchObject({ front: true, log: 'muted;' });
+    const states = t.asked.slice(before).map(({ observation }) => observation.elements.find((e) => e.name === 'Mute')?.on);
+    expect(states).toEqual([false, true, true]);
+    await shows('Listening');
+  }, 60_000);
 
   it('stops a task with Esc and keeps the session open', async () => {
     await tell('reset');
