@@ -4,7 +4,7 @@
 // cannot be read, it prints a word such as STALE and sends nothing.
 //
 // The source is ASCII, because it travels through stdin, and it never contains a value: those arrive in YAPYAP_AGENT_*.
-import { EXPLORER_FIELD, EXPLORER_SEARCH, LAUNCHERS, WRITES_NOTHING } from './desktopAssistantAgentActions';
+import { AGENT_NAMED_ITEMS, EXPLORER_FIELD, EXPLORER_SEARCH, LAUNCHERS, WRITES_NOTHING } from './desktopAssistantAgentActions';
 import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
 import { CODE_EDITORS, JETBRAINS_IDES } from './selectionCopy';
 
@@ -360,9 +360,9 @@ function Get-Text($node, [int]$max) {
   } catch {}
   return $null
 }
-# Stands for a text without holding it. Equal marks mean that nothing in it changed.
 # What is selected in the list around a focused item, $null when nobody can tell. Told says how many items, '1 this' when it
-# is only that one. Mark stands for which ones. The list is asked once, not all its items, because there can be thousands.
+# is only that one. Mark stands for which ones, with their names, because the ids are only places in the list and another
+# file can take one. Beyond ${AGENT_NAMED_ITEMS} the names are left out, because there can be thousands.
 function Get-Selection($node) {
   for ($depth = 0; $node -and $depth -lt 4 -and @('ListItem', 'DataItem') -notcontains $node.Kind; $depth++) { $node = Get-Up $node }
   if (!$node) { return $null }
@@ -372,11 +372,20 @@ function Get-Selection($node) {
     if ($null -eq $selected) { return $null }
     $ids = [string[]]@(foreach ($item in $selected) { $item.GetRuntimeId() -join ',' })
     if ($ids -contains '') { return $null }
-    [Array]::Sort($ids, [StringComparer]::Ordinal)
+    $parts = $ids
+    $names = $null
+    if ($ids.Count -le ${AGENT_NAMED_ITEMS}) {
+      $names = [string[]]@(foreach ($item in $selected) { [string]$item.Current.Name })
+      foreach ($name in $names) { if (!$name.Trim()) { return $null } }
+      $parts = [string[]]@(for ($i = 0; $i -lt $ids.Count; $i++) { '{0}:{1}:{2}' -f $ids[$i], $names[$i].Length, $names[$i] })
+      $names = [string[]]@(foreach ($name in $names) { Get-Short $name ${NAME_CAP} })
+    }
     $told = if ($ids.Count -eq 1 -and $ids[0] -ceq $node.Id) { '1 this' } else { [string]$ids.Count }
-    return @{ Told = $told; Mark = Get-Mark ($ids -join ';') }
+    [Array]::Sort($parts, [StringComparer]::Ordinal)
+    return @{ Told = $told; Mark = Get-Mark ($parts -join ';'); Names = $names }
   } catch { return $null }
 }
+# Stands for a text without holding it. Equal marks mean that nothing in it changed.
 function Get-Mark($text) {
   if ($null -eq $text) { return 'none' }
   $hash = $hasher.ComputeHash([Text.Encoding]::Unicode.GetBytes([string]$text))
@@ -484,7 +493,7 @@ function Show-Observation {
         if (Test-Frame $node) { $item.frame = $true }
         if ($title -or $app -eq 'explorer') {
           $selection = Get-Selection $node
-          if ($selection) { $item.selection = $selection.Told; $item.selectionMark = $selection.Mark }
+          if ($selection) { $item.selection = $selection.Told; $item.selectionMark = $selection.Mark; if ($null -ne $selection.Names) { $item.selectedNames = $selection.Names } }
         }
       }
       if ($node.OwnUi) { $item.ownUi = $true }

@@ -6,6 +6,7 @@ import { win32 as path } from 'node:path';
 import type { AgentActResult, AgentDriver } from './desktopAssistantAgent';
 import {
   AGENT_ENTER_REFUSED,
+  AGENT_NAMED_ITEMS,
   agentActionRisk,
   agentEnterField,
   agentSelectedItem,
@@ -80,6 +81,17 @@ function parseRect(value: unknown): AgentRect | undefined {
   return right >= left && bottom >= top ? { left, top, right, bottom } : undefined;
 }
 
+/** What the script says is selected: how many, which ones and their names. All of it or nothing, so that no part is taken for the whole. */
+function parseSelection(raw: Fields): Pick<AgentElement, 'selection' | 'selectionMark' | 'selectedNames'> {
+  const selection = str(raw.selection, 10);
+  const selectionMark = str(raw.selectionMark, 100);
+  if (!selection || !selectionFormat.test(selection) || !selectionMark || !markFormat.test(selectionMark)) return {};
+  const count = parseInt(selection, 10);
+  if (count > AGENT_NAMED_ITEMS) return raw.selectedNames === undefined ? { selection, selectionMark } : {};
+  const names = (Array.isArray(raw.selectedNames) ? raw.selectedNames : []).map((name) => str(name, 2_000)).filter((name) => name?.trim()) as string[];
+  return Array.isArray(raw.selectedNames) && raw.selectedNames.length === count && names.length === count ? { selection, selectionMark, selectedNames: names } : {};
+}
+
 type Parsed = { element: Omit<AgentElement, 'id'>; offscreen: boolean };
 
 function parseElement(value: unknown): Parsed | undefined {
@@ -101,8 +113,6 @@ function parseElement(value: unknown): Parsed | undefined {
   const secret = raw.password === true || raw.cutId === true || (cut && editable) || isSecretAgentField(name, automationId);
   const fieldValue = str(raw.value, 5_000);
   const mark = str(raw.mark, 100);
-  const selection = str(raw.selection, 10);
-  const selectionMark = str(raw.selectionMark, 100);
   return {
     offscreen: raw.offscreen === true || bounds.right === bounds.left || bounds.bottom === bounds.top,
     element: {
@@ -121,7 +131,7 @@ function parseElement(value: unknown): Parsed | undefined {
       ...(raw.ownUi === true ? { ownUi: true as const } : {}),
       ...(automationId ? { automationId } : {}),
       ...(parentId ? { parentId } : {}),
-      ...(selection && selectionFormat.test(selection) && selectionMark && markFormat.test(selectionMark) ? { selection, selectionMark } : {}),
+      ...parseSelection(raw),
       ...(context && !cut ? { context } : {}),
       bounds,
     },

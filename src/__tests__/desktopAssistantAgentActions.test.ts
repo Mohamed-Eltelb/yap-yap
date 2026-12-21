@@ -858,10 +858,40 @@ describe('what Enter and Space act on', () => {
     expect(title('enter', on({ kind: 'Button', name: 'OK', context: 'Delete message' }, win('Discord')))).toBe('Press Enter on OK in Delete message (Discord)');
     expect(title('space', on({ kind: 'Button', name: 'OK' }, win('explorer', 'Delete this file?', true)))).toBe('Press Space on OK in Delete this file? (Explorer)');
     expect(title('enter', on({ name: 'File name', editable: true }, win('notepad', 'Save As', true)))).toBe('Press Enter in File name in Save As (Notepad)');
-    expect(title('delete', on({ kind: 'ListItem', name: 'report.docx' }, win('explorer')))).toBe('Press Delete on report.docx in Explorer');
     expect(title('alt+enter', on({ name: 'Message #general', editable: true, value: 'hi' }, win('discord')))).toBe('Press Alt+Enter in Message #general in Discord');
     expect(title('ctrl+alt+enter', on({ kind: 'Button', name: 'Next' }))).toBe('Press Ctrl+Alt+Enter on Next in Chrome');
     expect(title('alt+f4', on({ kind: 'ListItem', name: 'report.docx' }, win('explorer')))).toBe('Press Alt+F4 in Explorer');
+  });
+
+  it('names what is selected in a list of files, because that is what the key acts on', () => {
+    const item = (selection?: string, selectedNames?: string[], more: Partial<AgentElement> = {}, window = win('explorer')) =>
+      on({ kind: 'ListItem', name: 'focused.txt', ...(selection ? { selection } : {}), ...(selectedNames ? { selectedNames } : {}), ...more }, window);
+    const one = item('1 this', ['Hard.txt']);
+    expect(title('delete', one)).toBe('Delete Hard.txt in Explorer');
+    expect(title('shift+delete', one)).toBe('Permanently delete Hard.txt in Explorer');
+    expect(title('enter', one)).toBe('Press Enter on Hard.txt in Explorer');
+    expect(title('ctrl+x', one)).toBe('Press Ctrl+X on Hard.txt in Explorer');
+    // Another one than the one with the focus.
+    expect(title('delete', item('1', ['Other.txt']))).toBe('Delete Other.txt in Explorer');
+    expect(title('enter', item('1', ['Other.txt']))).toBe('Press Enter on Other.txt in Explorer');
+    // With the focus on a cell of the row.
+    expect(title('delete', item('1 this', ['Hard.txt'], { kind: 'Edit', name: 'Name', automationId: 'System.ItemNameDisplay', editable: true }))).toBe('Delete Hard.txt in Explorer');
+    expect(title('delete', item('3', ['a.txt', 'b.txt', 'c.txt']))).toBe('Delete 3 items: a.txt, b.txt, c.txt in Explorer');
+    expect(title('space', item('2', ['a.txt', 'b.txt']))).toBe('Press Space on 2 items: a.txt, b.txt in Explorer');
+    expect(title('delete', item('5', ['a', 'b', 'c', 'd', 'e']))).toBe('Delete 5 items: a, b, c and 2 more in Explorer');
+    expect(title('delete', item('51'))).toBe('Delete 51 items in Explorer');
+    expect(title('delete', item())).toBe('Delete the selected items in Explorer');
+    expect(title('enter', item())).toBe('Press Enter on the selected items in Explorer');
+    expect(title('delete', item('0', []))).toBe('Press Delete on focused.txt in Explorer');
+    // The end of a long name says what kind of file it is.
+    const long = title('delete', item('1 this', [`${'x'.repeat(200)}.pdf.exe`]));
+    expect(long).toMatch(/^Delete x+…x+\.pdf\.exe in Explorer$/);
+    expect(long.length).toBeLessThan(90);
+    expect(title('delete', item('1 this', ['a\u202etxt.\nexe']))).toBe('Delete atxt. exe in Explorer');
+    // In any other list nobody knows what Delete does.
+    expect(title('delete', item('2', ['Song', 'Other'], {}, win('spotify', 'Songs', true)))).toBe('Press Delete on 2 items: Song, Other in Spotify');
+    // The steps so far go to the AI.
+    expect(describeAgentAction(press('delete'), one)).toBe('Pressing Delete in Explorer');
   });
 
   it('says plainly when nothing can be named', () => {

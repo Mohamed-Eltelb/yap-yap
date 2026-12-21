@@ -335,7 +335,8 @@ describe('an item in a window with files', () => {
 
   it('keeps the selection and the class of the window from the AI', () => {
     const o = focusOn(made([{ kind: 'ListItem', name: 'Photos' }], WINDOWS.desktop), made([{}]).elements[0], '3');
-    expect(JSON.stringify(modelObservation(o))).not.toMatch(/Progman|className|selection/);
+    const told = { ...o, elements: o.elements.map((e) => ({ ...e, selectionMark: 'mark', selectedNames: ['other.txt'] })) };
+    expect(JSON.stringify(modelObservation(told))).not.toMatch(/Progman|className|select|mark|other/);
   });
 
   it('is not opened by a button that only names its shortcut', () => {

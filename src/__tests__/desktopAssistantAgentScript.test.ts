@@ -233,9 +233,12 @@ const focus = (kind: string, more = '', id = 'w') => `[World]::Focus = New-Fake 
 const file = (selected: string, more = '') => `[World]::Path = 'C:\\Windows\\explorer.exe'; $a = New-Fake 'a' @{ Id = 901; Kind = 'ListItem'; Name = 'a.txt' }; $b = New-Fake 'b' @{ Id = 902; Kind = 'ListItem'; Name = 'b.cmd' }; $c = New-Fake 'c' @{ Id = 903; Kind = 'ListItem'; Name = 'c.cmd' }; [World]::Focus = $a; ${selects(selected)}${more}`;
 /** What stands for these items, in any order. */
 const markOf = (which: string) => {
-  const ids = [...which.matchAll(/\$([abc])/g)].map(([, name]) => `42,${901 + 'abc'.indexOf(name)}`).sort().join(';');
+  const names = { a: 'a.txt', b: 'b.cmd', c: 'c.cmd' };
+  const ids = [...which.matchAll(/\$([abc])/g)].map(([, name]) => `42,${901 + 'abc'.indexOf(name)}:5:${names[name as 'a']}`).sort().join(';');
   return `${ids.length}:${createHash('sha256').update(Buffer.from(ids, 'utf16le')).digest('hex')}`;
 };
+/** So many files selected, "f1" and on. */
+const many = (count: number) => `; [World]::Selected = [FakeElement[]]@(1..${count} | ForEach-Object { $f = [FakeElement]::new(); $f.Id = 1000 + $_; $f.Kind = 'ListItem'; $f.Name = "f$_"; $f })`;
 const selects = (which: string) => (which ? `[World]::Selected = [FakeElement[]]@(${which === 'none' ? '' : which})` : '[World]::Selected = $null');
 const explorerBox = (name: string, around: string) => `[World]::Path = 'C:\\Windows\\explorer.exe'; $search.AutomationId = 'TextBox'; $search.Name = -join [char[]]@(${[...name].map((c) => c.charCodeAt(0)).join(', ')}); $search.Parent = New-Fake '${around}' @{ Kind = 'Group' }`;
 const clicked = ['DOWN', 'UP', 'OK 150,320'];
@@ -378,6 +381,12 @@ const cases: Case[] = [
   ]),
   { name: 'a cell of the one selected file', mode: 'observe', before: file('$a', "; [World]::Focus = New-Fake 'System.Size' @{ Name = 'Size'; Parent = $a }"), said: /"selection":"1 this"/, sent: [] },
   { name: 'a selection that cannot be read', mode: 'observe', before: file(''), said: /^(?!.*"selection").*a\.txt/, sent: [] },
+  ...([['$a', ['a.txt']], ['$b', ['b.cmd']], ['$b, $a', ['b.cmd', 'a.txt']], ['none', []]] as const).map(([selected, names]): Case =>
+    ({ name: `names what is selected, ${selected}`, mode: 'observe', before: file(selected), said: new RegExp(`"selectedNames":${JSON.stringify(names).replace(/[[\].]/g, '\\$&')}`), sent: [] })),
+  { name: 'a selected file without a name', mode: 'observe', before: file('$a, $b', "; $b.Name = ' '"), said: /^(?!.*"select).*a\.txt/, sent: [] },
+  { name: 'names 50 selected files', mode: 'observe', before: file('$a', many(50)), said: /"selectedNames":\["f1",.*"f50"\]/, sent: [] },
+  { name: 'names none of 51 selected files', mode: 'observe', before: file('$a', many(51)), said: /^(?=.*"selection":"51")(?=.*"selectionMark":"\d+:)(?!.*"selectedNames")/, sent: [] },
+  ...['13', '46', '16,46', '17,88'].map((keys): Case => ({ name: `${keys} after a selected file was replaced by another in its place`, mode: 'keys', env: { KEYS: keys, SELECTION: markOf('$a, $b') }, before: file('$a, $b'), then: "$b.Name = 'c.cmd'", said: 'SELECTION', sent: [] })),
   { name: 'a selection with an item that has no id', mode: 'observe', before: file('$a, $x', "; $x = [FakeElement]::new(); $x.Id = -1; [World]::Selected = [FakeElement[]]@($a, $x)"), said: /^(?!.*"selection).*a\.txt/, sent: [] },
   { name: 'a list in another app is not asked', mode: 'observe', before: file('$a', "; [World]::Path = 'C:\\apps\\chat.exe'"), said: /^(?!.*"selection").*a\.txt/, sent: [] },
   { name: 'Enter with a selection nobody can read, which the user said yes to', mode: 'keys', env: { KEYS: '13', SELECTION: 'none' }, before: file(''), said: ['PRESSED', 'OK'], sent: ['combo:13'] },

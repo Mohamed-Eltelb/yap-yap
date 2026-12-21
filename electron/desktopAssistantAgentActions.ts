@@ -34,6 +34,8 @@ export type AgentElement = {
   selection?: string;
   /** Opaque: stands for which items are selected, so that a later change can be seen. There whenever `selection` is. */
   selectionMark?: string;
+  /** The names of the selected items, in the order of the list. Missing when nobody knows them, or when more than AGENT_NAMED_ITEMS are selected. */
+  selectedNames?: string[];
   /** Name of the nearest dialog around the element. */
   context?: string;
   bounds: AgentRect;
@@ -88,6 +90,8 @@ const NAME_CHARS = 80;
 const VALUE_CHARS = 200;
 const LABEL_TEXT_CHARS = 60;
 const STATED_CHARS = 200;
+/** With more items selected than this, their names are not read. */
+export const AGENT_NAMED_ITEMS = 50;
 const QUOTED_CHARS = 120;
 
 // --- Small helpers ---------------------------------------------------------------------------------------------
@@ -961,6 +965,20 @@ function comboLabel(combo: string): string {
     .join('+');
 }
 
+/** The name of a file. The end of a long one stays, because it says what kind of file it is. */
+function fileLabel(name: string): string {
+  const shown = label(name, Infinity);
+  return shown.length > LABEL_TEXT_CHARS ? `${cut(shown, LABEL_TEXT_CHARS - 20)}…${shown.slice(-19).replace(/^[\udc00-\udfff]/, '')}` : shown;
+}
+
+/** What is selected around the item with the focus: "a.txt" or "3 items: a.txt, b.txt, c.txt". */
+function selectionLabel({ selection, selectedNames }: AgentElement): string {
+  if (!selectedNames) return Number(selection) > 1 ? `${selection} items` : 'the selected items';
+  if (selectedNames.length === 1) return fileLabel(selectedNames[0]);
+  const more = selectedNames.length - 3;
+  return `${selectedNames.length} items: ${selectedNames.slice(0, 3).map(fileLabel).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
 /** What is typed, in one line, at most 60 characters of it, line breaks and tabs shown as symbols. */
 function textLabel(text: string): string {
   const shown = lineText(redactAgentValue(text).replace(/\r\n|[\r\n\u2028\u2029\u0085\u000b\u000c]/g, '↵').replace(/\t/g, '⇥'));
@@ -977,7 +995,7 @@ export const isPaste = (combo: string) => {
  * One line for the progress strip ('progress': "Clicking Leave call in Discord") or the approval card ('approval':
  * "Click Leave call in Discord"). Nothing typed into a protected field is ever repeated. On the card, a press that
  * is risky because of its surroundings says so: "Click OK in Delete message (Discord)". A key says what it acts on:
- * "Press Space on Pay now in Chrome".
+ * "Press Space on Pay now in Chrome". In a list of files that is what is selected: "Delete Hard.txt in Explorer".
  */
 export function describeAgentAction(action: AgentAction, observation: AgentObservation, form: 'progress' | 'approval' = 'progress'): string {
   const searched = form === 'approval' ? label(searchedFor(action, observation), LABEL_TEXT_CHARS) : '';
@@ -1028,6 +1046,14 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       }
       const pressed = `${v('Pressing', 'Press')} ${comboLabel(action.combo)}`;
       if (form !== 'approval') return pressed + where;
+      const item = agentSelectedItem(action, observation);
+      // With nothing selected, only the focus is left to name.
+      if (item && item.selection !== '0') {
+        const normal = normalizeCombo(action.combo);
+        const combo = 'error' in normal || !opensSelection(item, observation, processKey(observation.window.process)) ? '' : normal.combo;
+        const does = combo === 'delete' ? 'Delete' : combo === 'shift+delete' ? 'Permanently delete' : `${pressed} on`;
+        return `${does} ${selectionLabel(item)}${surroundings(item)}`;
+      }
       if (target && (agentActionPresses(action) || /^(?:(?:ctrl|shift)\+)*(?!f\d)[a-z0-9]+$/.test(action.combo.toLowerCase()))) {
         return `${pressed} ${target.editable ? 'in' : 'on'} ${elementName(target)}${surroundings(target)}`;
       }

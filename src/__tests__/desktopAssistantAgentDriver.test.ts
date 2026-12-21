@@ -576,18 +576,24 @@ it('sends what was in the field along with Enter, and only with Enter', async ()
     expect((result as { reason?: string }).reason?.includes('runs whatever is typed') ?? false, parentId).toBe(!started);
   }
   // So is what is selected in a list of files, for any key that opens it.
-  const item = { kind: 'ListItem', name: 'setup.exe', editable: false, selection: '3', selectionMark: mark };
+  const item = { kind: 'ListItem', name: 'setup.exe', editable: false, selection: '3', selectionMark: mark, selectedNames: ['a.txt', 'b.txt', 'setup.exe'] };
   const desktop = { window: { ...explorer.window, className: 'Progman' } };
   for (const combo of ['enter', 'space', 'ctrl+enter', 'delete', 'shift+delete', 'ctrl+x']) {
     expect((await envFor(item, combo, desktop)).env, combo).toMatchObject({ YAPYAP_AGENT_SELECTION: mark });
-    for (const broken of [{ selection: '1 that' }, { selection: undefined }, { selectionMark: '3' }, { selectionMark: undefined }]) {
+    for (const broken of [{ selection: '1 that' }, { selection: undefined }, { selectionMark: '3' }, { selectionMark: undefined }, { selectedNames: undefined }, { selectedNames: ['a.txt'] }, { selectedNames: ['a', 'b', ' '] }, { selectedNames: ['a', 'b', 3] }, { selectedNames: 'abc' }, { selection: '51' }]) {
       expect((await envFor({ ...item, ...broken }, combo, desktop)).env, combo).toMatchObject({ YAPYAP_AGENT_SELECTION: 'none' });
       expect(seen([raw(1, { ...item, ...broken, focused: true })], desktop).elements[0]).not.toHaveProperty('selection');
     }
   }
+  const listed = (more: object) => seen([raw(1, { ...item, focused: true, ...more })], desktop).elements[0];
+  expect(listed({})).toMatchObject({ selection: '3', selectedNames: ['a.txt', 'b.txt', 'setup.exe'] });
+  expect(listed({ selection: '1 this', selectedNames: ['setup.exe'] })).toMatchObject({ selection: '1 this', selectedNames: ['setup.exe'] });
+  expect(listed({ selection: '0', selectedNames: [] })).toMatchObject({ selection: '0', selectedNames: [] });
+  // Too many to name.
+  expect(listed({ selection: '51', selectedNames: undefined })).toMatchObject({ selection: '51', selectionMark: mark });
   for (const combo of ['ctrl+a', 'ctrl+c', 'down']) expect((await envFor(item, combo, desktop)).env, combo).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
   // The name of a file, with the focus on it.
-  expect((await envFor({ kind: 'Edit', name: 'Name', automationId: 'System.ItemNameDisplay', selection: '3', selectionMark: mark }, 'delete', desktop)).env).toMatchObject({ YAPYAP_AGENT_SELECTION: mark });
+  expect((await envFor({ kind: 'Edit', name: 'Name', automationId: 'System.ItemNameDisplay', selection: '1', selectionMark: mark, selectedNames: ['a.txt'] }, 'delete', desktop)).env).toMatchObject({ YAPYAP_AGENT_SELECTION: mark });
   // Any other list whose selection was read, such as one in a dialog, but nothing that has none.
   expect((await envFor(item, 'delete')).env).toMatchObject({ YAPYAP_AGENT_SELECTION: mark });
   expect((await envFor({ ...item, selection: undefined }, 'delete')).env).not.toHaveProperty('YAPYAP_AGENT_SELECTION');
