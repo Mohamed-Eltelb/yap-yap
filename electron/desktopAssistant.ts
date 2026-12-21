@@ -18,6 +18,7 @@ import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwn
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
 import { setAssistantOutputMute } from './systemAudio';
 import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
+import { createDesktopAssistantBlocks, type ScreenContent } from './desktopAssistantBlocks';
 import { captureScreenArea } from './desktopAssistantScreenCrop';
 import { describeDesktopAssistantCommandResult, desktopAssistantCommand, runDesktopAssistantCommand } from './desktopAssistantShell';
 import { findDesktopAssistantHighlight, listDesktopAssistantControls } from './desktopAssistantHighlight';
@@ -25,10 +26,10 @@ import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
 import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } from './desktopAssistantControlClick';
 import { nativeWindowId } from './windowFocus';
-import { cursorPosition, foregroundWindow } from './win32';
+import { cursorPosition, foregroundWindow, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver } from './desktopAssistantAgentDriver';
-import { createDesktopAssistantAgentTask } from './desktopAssistantAgentTask';
+import { createDesktopAssistantAgentTask, isClearWord, type AgentView } from './desktopAssistantAgentTask';
 import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
 import { captureWindow, patchDifference } from './desktopAssistantWindowCapture';
 
@@ -49,6 +50,8 @@ type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { shell: stri
 
 /** Longest answer text the panel accepts: the owner's answer limit (3,200 characters) with room to spare. */
 const DESKTOP_ASSISTANT_ANSWER_MAX = 3_500;
+/** How long a mark the user asked for stays, unless they remove it. The window may scroll under it. */
+const HIGHLIGHT_MS = 20_000;
 /** Main-process cap on started commands for one spoken question. */
 const DESKTOP_ASSISTANT_COMMAND_STEPS = 4;
 type CommandTurn = {
@@ -108,6 +111,8 @@ export function createDesktopAssistant(deps: {
   let hearing = false;
   /** A dictation is about to start, so the task that ends now takes the session with it. */
   let givingWay = false;
+  /** The task's question that waits for an answer. */
+  let asked: { goal?: string; onScreen?: true } = {};
   /** The last words of a task, which come from the model or the screen: the panel shows them as plain text. */
   let plainText: string | undefined;
   const controlClick = createDesktopAssistantControlClick();
@@ -125,11 +130,14 @@ export function createDesktopAssistant(deps: {
     deps.onActiveChange();
   }, close, askAboutArea);
 
+  /** What the assistant writes on the screen, and the frames it draws. */
+  const blocks = createDesktopAssistantBlocks(deps.isDev);
+
   const agentTask = createDesktopAssistantAgentTask({
     send: sendToOwner,
     turn: () => state && session && overlay?.isVisible() ? { id: state.id, session } : undefined,
-    showStep: (label, destinations) => {
-      if (state) update({ id: state.id, phase: 'thinking', activity: 'acting', targetLabel: label, destinations });
+    showStep: (label, destinations, about) => {
+      if (state) update({ id: state.id, phase: 'thinking', activity: 'acting', targetLabel: label, destinations, ...about });
     },
     showCard: (title, where, card, agentStep) => {
       if (!state) return;
@@ -137,8 +145,8 @@ export function createDesktopAssistant(deps: {
       update({ id: state.id, phase: 'preview', token, title, command: where, agent: card });
     },
     closeCard: () => approval.clear(),
-    listen: question => listenForTask(question),
-    finish: (message, fromScreen) => {
+    listen: (question, view, goal) => askOnScreen(question, view, goal),
+    finish: (message, fromScreen, view) => {
       if (givingWay && state) {
         // Listening again would take the microphone back from the dictation.
         const { id } = state;
@@ -148,19 +156,15 @@ export function createDesktopAssistant(deps: {
       }
       plainText = message;
       nextTurn(message, false, undefined, fromScreen);
+      if (view?.notes.length) void blocks.show(screenContent(view));
     },
-    glow: async (target, stillCurrent) => {
-      const bounds = highlightBounds(target);
-      return bounds ? markup.highlight(bounds, stillCurrent, true) : false;
-    },
-    closeGlow: () => markup.close(),
+    closeView: () => blocks.clear(),
     setPassive: passive => {
       if (!overlay || overlay.isDestroyed()) return;
       setPanelFocusable(!passive);
       // If the user clicked the panel before, the window behind it is the one the task is about.
       if (passive && overlay.isFocused()) overlay.blur();
     },
-    foreground: foregroundWindow,
     createDriver: destinations => deps.agentDriver ?? createWindowsAgentDriver({
       openApp: openAppForTask,
       ownWindow: hwnd => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && nativeWindowId(window.getNativeWindowHandle()) === hwnd),
@@ -228,6 +232,7 @@ export function createDesktopAssistant(deps: {
 
   function stopCapture() {
     agentTask.drop();
+    blocks.clear();
     plainText = undefined;
     attachment = undefined;
     regionAnswerId = undefined;
@@ -263,6 +268,7 @@ export function createDesktopAssistant(deps: {
   function close() {
     resumeAfterMarkup = false;
     markup.close();
+    blocks.close();
     if (!state && !overlay) return;
     clearTimeout(timer);
     timer = undefined;
@@ -342,14 +348,84 @@ export function createDesktopAssistant(deps: {
     });
   }
 
+  /** Physical pixels to screen DIP, for something that is on one display. */
+  function onDisplay(physical: { left: number; top: number; right: number; bottom: number }): Rectangle | undefined {
+    const a = screen.screenToDipPoint({ x: physical.left, y: physical.top });
+    const b = screen.screenToDipPoint({ x: physical.right - 1, y: physical.bottom - 1 });
+    if (screen.getDisplayNearestPoint(a).id !== screen.getDisplayNearestPoint(b).id || b.x < a.x || b.y < a.y) return undefined;
+    return { x: a.x, y: a.y, width: b.x - a.x + 1, height: b.y - a.y + 1 };
+  }
+
+  /** Whether a window is where it was. The panel may have the focus while the user talks. */
+  function watchWindow(hwnd: string): () => 'here' | 'away' | 'gone' {
+    const before = JSON.stringify(windowFrame(hwnd));
+    return () => {
+      if (JSON.stringify(windowFrame(hwnd)) !== before) return 'gone';
+      const front = foregroundWindow();
+      return front === hwnd || (front !== undefined && front === ownWindow()) ? 'here' : 'away';
+    };
+  }
+
+  /** The bar with the orb and the task under it, or all of the panel while it has an answer to show. */
+  function panelArea(whole = false): Rectangle[] {
+    if (!overlay || overlay.isDestroyed()) return [];
+    const { x, y, width, height } = overlay.getBounds();
+    const bar = Math.min(height, 124);
+    return [{ x, y: y + height - bar, width, height: bar }, ...(whole && height > bar ? [{ x, y, width, height: height - bar }] : [])];
+  }
+
+  function screenContent(view: AgentView, onDismiss?: () => void): ScreenContent {
+    return {
+      blocks: view.notes.map(({ near, ...note }, i) => {
+        const at = near && onDisplay(near);
+        return { ...note, ...(at ? { near: at } : {}), ...(i === 0 && onDismiss ? { onDismiss } : {}) };
+      }),
+      marks: view.marks.flatMap(({ box, pick }) => {
+        const at = onDisplay(box);
+        return at ? [{ box: at, ...(pick ? { pick } : {}) }] : [];
+      }),
+      avoid: panelArea(!onDismiss),
+      ...(view.marks.length ? { marked: watchWindow(view.hwnd) } : {}),
+    };
+  }
+
+  /** A task's question: a block next to what it is about. If that can't be shown, the panel says it. */
+  function askOnScreen(question: string, view: AgentView, goal: string) {
+    asked = { goal, onScreen: true };
+    listenForTask(question);
+    const mine = asked;
+    /** The panel's turn changes when the words were not understood, so this goes by the question. */
+    const waiting = () => asked === mine && agentTask.asking() && (state?.phase === 'starting' || state?.phase === 'listening') ? state : undefined;
+    const pickable = view.marks.map(mark => mark.pick ? { ...mark, pick: { ...mark.pick, choose: () => {
+      const now = waiting();
+      if (!now) return;
+      // Chosen with the mouse, so nothing has to be heard any more.
+      started = false;
+      sendToOwner({ kind: 'pause', id: now.id });
+      mark.pick!.choose();
+    } } } : mark);
+    const dismissed = () => {
+      // Without its block the user would not know that something is waited for.
+      const now = waiting();
+      if (now) update({ ...now, goal: 'Waiting for your answer' });
+    };
+    void blocks.show(screenContent({ ...view, marks: pickable }, dismissed)).then(shown => {
+      if (shown || asked !== mine) return;
+      mine.onScreen = undefined;
+      const now = waiting();
+      if (now) update({ ...now, onScreen: undefined });
+    });
+  }
+
   /** Asks the user something for the running task. Unlike a new turn, it leaves the task and its request alone. */
   function listenForTask(question: string, defer = false) {
+    const { goal, onScreen } = asked;
     started = false;
     working = undefined;
     rearming = defer;
     lastResult = plainText = question;
     const id = randomUUID();
-    update({ id, phase: 'starting', message: question });
+    update({ id, phase: 'starting', message: question, goal, ...(onScreen ? { onScreen } : {}) });
     if (!defer) beginVisibleTurn();
     else sessionClock.retryAfterEmpty(() => {
       if (state?.id !== id) return;
@@ -471,6 +547,7 @@ export function createDesktopAssistant(deps: {
   function startDrawing() {
     if (!state || !session || !overlay?.isVisible()) return;
     markup.close();
+    blocks.clear();
     const id = state.id;
     sessionClock.verifyActivity();
     offered = undefined;
@@ -682,13 +759,15 @@ export function createDesktopAssistant(deps: {
       }
       const bounds = physical && sameWindow() && highlightBounds(physical);
       if (bounds) {
-        const shownOk = await markup.highlight(bounds, sameWindow);
+        // The mark stays for a while with an X on it. It hides while another window is in front.
+        const at = onDisplay(physical!);
+        const shownOk = Boolean(at) && await blocks.show({ blocks: [], marks: [{ box: at! }], avoid: panelArea(true), marked: watchWindow(hwnd), forMs: HIGHLIGHT_MS });
         if (!currentThinkingTurn(id)) return;
         const targetStillActive = sameWindow();
         const what = shown === label ? 'the control' : `“${shown}”`;
         const several = physical!.matches > 1 ? ` There are ${physical!.matches} with that name; this is one of them.` : '';
         nextTurn(shownOk && targetStillActive
-          ? `I highlighted ${what} for a few seconds.${several}`
+          ? `I highlighted ${what}.${several}`
           : targetStillActive
             ? 'Could not show the highlight. Try again, or choose Mark screen.'
             : 'Keep the target window active, then try highlighting again.');
@@ -1076,6 +1155,12 @@ export function createDesktopAssistant(deps: {
       // The words answer the task's question, so no shortcut or command is looked for in them.
       if (msg.phase === 'transcribed' && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
         sendToOwner({ kind: 'discard-speech', id });
+        if (blocks.visible() && isClearWord(msg.text, true)) {
+          blocks.clear();
+          asked = { ...asked, goal: 'Waiting for your answer' };
+          listenForTask(lastResult ?? '');
+          return;
+        }
         working = 'agent';
         agentTask.answer(msg.text.trim());
         return;
@@ -1090,7 +1175,7 @@ export function createDesktopAssistant(deps: {
         overlay.webContents.send('desktop-assistant:level', { id, level: msg.level });
       }
     } else if (msg.phase === 'listening' && state.phase === 'starting') {
-      update({ phase: 'listening', id, message: state.message, offer: state.offer });
+      update({ phase: 'listening', id, message: state.message, offer: state.offer, ...(state.goal ? { goal: state.goal } : {}), ...(state.onScreen ? { onScreen: state.onScreen } : {}) });
     } else if (msg.phase === 'thinking' && state.phase === 'listening') {
       if (agentTask.asking()) agentTask.transcribing();
       else update({ phase: 'thinking', id, message: lastResult });
@@ -1107,6 +1192,15 @@ export function createDesktopAssistant(deps: {
       && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
       sessionClock.verifyActivity();
       timeWork();
+      if ((blocks.visible() || lastResult) && isClearWord(msg.text)) {
+        sendToOwner({ kind: 'discard-speech', id });
+        blocks.clear();
+        lastResult = undefined;
+        nextTurn();
+        return;
+      }
+      // What is on the screen was about the request before this one.
+      blocks.clear();
       turnRequest = msg.text.trim();
       turnApproval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
       commandTurn = { id, session, request: turnRequest, attempts: new Set(), steps: [] };
@@ -1212,6 +1306,7 @@ export function createDesktopAssistant(deps: {
   function install() {
     if (process.platform !== 'win32') return;
     markup.install();
+    blocks.install();
     ipcMain.on('desktop-assistant:owner-ready', event => {
       if (!isOwnFrame(event, deps.owner())) return;
       const sender = event.sender;
@@ -1276,7 +1371,7 @@ export function createDesktopAssistant(deps: {
     });
     ipcMain.on('desktop-assistant:hit-regions', (event, value: unknown) => {
       if (!overlay || !isOwnFrame(event, overlay) || !Array.isArray(value)) return;
-      const rects = value.slice(0, 4).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
+      const rects = value.slice(0, 5).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
         && [rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite));
       hitRegions = hudWindowShape(rects, overlay.getContentBounds()).map(({ x, y, width, height }) => ({
         left: x, top: y, right: x + width, bottom: y + height,

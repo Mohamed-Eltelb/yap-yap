@@ -41,11 +41,16 @@ export type AgentHooks = {
   asked(question: AskedQuestion, signal: AbortSignal): Promise<string | undefined>;
   /** Asks the user in words and resolves with theirs. `about` is the step in question, so that its place can be shown. */
   ask(question: string, signal: AbortSignal, about?: { action: AgentAction; observation: AgentObservation }): Promise<string | undefined>;
-  progress(label: string): void;
+  /** `wanted`: the user has to do something. */
+  progress(label: string, wanted?: true): void;
+  /** The whole task in a few words, whenever the model says it. */
+  goal?(goal: string): void;
   now(): number;
 };
 
-export type AgentResult = { outcome: 'done' | 'stopped' | 'failed' | 'cancelled'; message: string; steps: number; already?: AgentAlready };
+export type AgentResult = { outcome: 'done' | 'stopped' | 'failed' | 'cancelled'; message: string; steps: number; already?: AgentAlready;
+  /** Set when the last action has notes to put on the screen. */
+  shown?: { action: AgentAction; observation: AgentObservation } };
 
 export const AGENT_MAX_STEPS = 100;
 export const AGENT_MAX_MS = 20 * 60_000;
@@ -282,7 +287,7 @@ export async function runDesktopAssistantAgent(
   /** Waits until the user has left the mouse alone. False when the task ended meanwhile. Their time doesn't count. */
   const mouseStill = async (): Promise<boolean> => {
     if (budgetUsedUp() || end.signal.aborted) return false;
-    hooks.progress(SAY.leaveMouse);
+    hooks.progress(SAY.leaveMouse, true);
     pauseBudget();
     do {
       driver.resetMouse();
@@ -356,15 +361,17 @@ export async function runDesktopAssistantAgent(
       badReplies = 0;
       observation = undefined; // every step after this one starts from a fresh look
       const action = parsed.action;
+      if (action.goal) hooks.goal?.(action.goal);
 
       if (action.action === 'done') {
         steps++;
-        return result('done', oneLine(action.message, MAX_MESSAGE_CHARS) || SAY.doneFallback);
+        const last = result('done', oneLine(action.message, MAX_MESSAGE_CHARS) || SAY.doneFallback);
+        return action.notes ? { ...last, shown: { action, observation: current } } : last;
       }
 
       if (action.action === 'ask_user') {
         const question = oneLine(action.question, MAX_MESSAGE_CHARS) || SAY.askFallback;
-        const asked = await waitOnUser((s) => hooks.ask(question, s));
+        const asked = await waitOnUser((s) => hooks.ask(question, s, { action, observation: current }));
         if (asked.kind === 'aborted') return endedResult();
         if (asked.kind !== 'ok') return result('failed', SAY.wentWrong);
         driver.resetMouse(); // typing the answer is not the user taking over

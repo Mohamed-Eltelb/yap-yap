@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDesktopAssistant } from '../../electron/desktopAssistant';
+import type { ScreenScene } from '../../electron/desktopAssistantBlocksLayout';
 import type { AgentDriver } from '../../electron/desktopAssistantAgent';
 import type { AssistantOwnerEvent, AssistantPanelState } from '../../electron/desktopAssistantProtocol';
 
@@ -118,6 +119,18 @@ function setup(setting: 'on' | 'off' | 'unknown' = 'on') {
     await flush();
     return glow;
   };
+  const scene = (page: TestWindow) => mocks.calls.get('assistant-blocks:ready')!(frame(page)) as ScreenScene;
+  const showBlocks = async () => {
+    const page = windows.at(-1)!;
+    const shown = scene(page);
+    mocks.events.get('assistant-blocks:presented')!(frame(page), shown.turn);
+    await flush();
+    return { page, scene: shown };
+  };
+  const onPage = async (page: TestWindow, action: 'pick' | 'dismiss', id: string) => {
+    mocks.events.get(`assistant-blocks:${action}`)!(frame(page), id);
+    await flush();
+  };
   const begin = async (text = 'mute me in the call and leave it') => {
     const id = say(text);
     tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO, request: 'not this' });
@@ -130,7 +143,7 @@ function setup(setting: 'on' | 'off' | 'unknown' = 'on') {
     tell({ phase: 'agent-reply', id, task, step, text: JSON.stringify(value) });
     await flush();
   };
-  return { owner, verdict, replaceOwner, driver, controller, panel, tell, state, panelStates, of, events, turnId, say, press, decide, showGlow, begin };
+  return { owner, verdict, replaceOwner, driver, controller, panel, tell, state, panelStates, of, events, turnId, say, press, decide, showGlow, showBlocks, scene, onPage, begin };
 }
 
 describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () => {
@@ -479,17 +492,76 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     await flush();
     await t.decide({ action: 'click', element: 'e2' });
     await t.verdict({ verdict: 'not_asked', words: '' });
-    expect(t.state()).toMatchObject({ phase: 'starting', message: 'Shall I click Leave call in Discord?', task: true });
+    expect(t.state()).toMatchObject({ phase: 'starting', message: 'Shall I click Leave call in Discord?', task: true, onScreen: true, goal: 'mute me' });
     expect(t.panel.setBounds).not.toHaveBeenCalled();
-    const glow = await t.showGlow();
-    expect(glow.ignoresMouse).toBe(true);
+    const { page, scene } = await t.showBlocks();
+    expect(page.ignoresMouse).toBe(true);
+    expect(scene).toMatchObject({ blocks: [{ text: 'Shall I click Leave call in Discord?', near: scene.marks[0].box }] });
     t.say('yes');
     await flush();
     expect(t.of('agent-check').at(-1)!.question.answer).toEqual({ question: 'Shall I click Leave call in Discord?', reply: 'yes' });
-    expect(glow.destroyed).toBe(true);
+    expect(t.scene(page)).toBeNull();
     expect(t.driver.act).not.toHaveBeenCalled();
     await t.verdict({ verdict: 'asked', words: 'yes' });
     expect(t.driver.act).toHaveBeenCalledOnce();
+  });
+
+  describe('on the screen', () => {
+    const choices = async () => {
+      const t = setup();
+      await t.begin();
+      await t.decide({ action: 'ask_user', question: 'Which one?', about: ['e1', 'e2'], notes: [{ text: 'A note.' }] });
+      return { t, ...await t.showBlocks() };
+    };
+
+    it('takes a click on a framed choice as the answer, and stops listening for one', async () => {
+      const { t, page, scene } = await choices();
+      expect(scene.marks.map(mark => mark.pick)).toEqual(['Mute', 'Leave call']);
+      const id = t.turnId();
+      await t.onPage(page, 'pick', scene.marks[1].id);
+      expect(t.of('pause')).toContainEqual({ kind: 'pause', id });
+      expect(t.of('agent-step').at(-1)).toMatchObject({ steps: [{ outcome: 'user: the one called “Leave call”' }] });
+      expect(t.scene(page)).toBeNull();
+      expect(t.state()).toMatchObject({ activity: 'acting' });
+    });
+
+    it('removes only the block or frame whose X was clicked, and goes on waiting', async () => {
+      const { t, page, scene } = await choices();
+      await t.onPage(page, 'dismiss', scene.blocks[1].id);
+      await t.onPage(page, 'dismiss', scene.marks[0].id);
+      expect(t.scene(page)).toMatchObject({ blocks: [{ text: 'Which one?' }], marks: [{ pick: 'Leave call' }] });
+      await t.onPage(page, 'dismiss', scene.blocks[0].id);
+      expect(t.state()).toMatchObject({ phase: 'starting', goal: 'Waiting for your answer' });
+      expect(t.of('agent-end')).toEqual([]);
+    });
+
+    it('clears everything on “clear” without taking it as the answer', async () => {
+      const { t, page } = await choices();
+      t.say('Clear');
+      await flush();
+      expect(t.scene(page)).toBeNull();
+      expect(t.of('agent-step')).toHaveLength(1);
+      expect(t.of('agent-end')).toEqual([]);
+      t.say('the first one');
+      await flush();
+      expect(t.of('agent-step').at(-1)).toMatchObject({ steps: [{ outcome: 'user: the first one' }] });
+    });
+
+    it('says the question in the panel when the page can’t show it', async () => {
+      const t = setup();
+      await t.begin();
+      await t.decide({ action: 'ask_user', question: 'Which one?' });
+      expect(t.state()).toMatchObject({ onScreen: true });
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(t.state()).toMatchObject({ message: 'Which one?' });
+      expect((t.state() as { onScreen?: true }).onScreen).toBeUndefined();
+    });
+
+    it('takes everything off with the session', async () => {
+      const { t, page } = await choices();
+      t.controller.close();
+      expect(page.destroyed).toBe(true);
+    });
   });
 
   it('stops at once when the user says so while it works', async () => {

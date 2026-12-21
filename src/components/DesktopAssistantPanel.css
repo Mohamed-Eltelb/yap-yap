@@ -258,12 +258,6 @@ html.desktop-assistant-mode #splash { display: none; }
   overflow-wrap: anywhere;
   user-select: text;
 }
-.yy-assistant-command-where {
-  margin: -4px 0 0;
-  color: var(--yy-assistant-muted);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
 /* A step's details stay short: the text to type scrolls in its own box, and the buttons stay in view. */
 .yy-assistant-agent-card { display: grid; gap: 8px; }
 .yy-assistant-agent-card p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
@@ -354,6 +348,37 @@ html.desktop-assistant-mode #splash { display: none; }
   mask-image: radial-gradient(circle closest-side, #000 45%, transparent 100%);
   pointer-events: none;
 }
+
+.yy-assistant-task {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(100%, 340px);
+  margin: -4px 0 0;
+  padding: 3px 4px 3px 12px;
+  border-radius: 999px;
+  background: var(--yy-assistant-surface);
+  box-shadow: inset 0 0 0 1px #ffffff14;
+  color: var(--yy-assistant-muted);
+  font-size: 12px;
+  line-height: 18px;
+  animation: yy-assistant-caption-in 160ms ease-out;
+}
+.yy-assistant-task > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.yy-assistant-task > svg { flex: none; }
+.yy-assistant-task > button {
+  flex: none;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: #ffffff1a;
+  color: var(--yy-assistant-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.yy-assistant-task > button:hover { background: #ffffff33; }
+.yy-assistant-task[data-wanted] { color: var(--yy-assistant-ink); }
 
 .yy-assistant-orb {
   position: relative;

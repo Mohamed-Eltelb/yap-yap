@@ -34,8 +34,19 @@ describe('parseAgentAction', () => {
 
   it('parses one JSON action, also inside a code fence', () => {
     expect(parseAgentAction('```json\n{"action":"click","element":"e3"}\n```', o)).toEqual({ action: { action: 'click', element: 'e3' } });
-    expect(parseAgentAction('Sure: {"action":"click","element":"e3","risky":true,"say":"Next page"}', o)).toEqual({
-      action: { action: 'click', element: 'e3', risky: true, say: 'Next page' },
+    expect(parseAgentAction('Sure: {"action":"click","element":"e3","risky":true,"goal":" Read the\\nnext page "}', o)).toEqual({
+      action: { action: 'click', element: 'e3', risky: true, goal: 'Read the next page' },
+    });
+  });
+
+  it('reads what goes on the screen, and leaves out what makes no sense', () => {
+    expect(parseAgentAction(JSON.stringify({ action: 'ask_user', question: 'Which?', title: ' Two\nalike ', about: ['e3', 'e3', 'nope', 4, 'e1'],
+      notes: [{ text: 'Next to it', element: 'e1' }, { text: 'Nowhere', element: 'gone' }, { text: ' ' }, { text: 'Too many' }] }), o)).toEqual({
+      action: { action: 'ask_user', question: 'Which?', title: 'Two alike', about: ['e3', 'e1'], notes: [{ text: 'Next to it', element: 'e1' }, { text: 'Nowhere' }] },
+    });
+    expect(parseAgentAction('{"action":"ask_user","question":"Which?","about":"e3","notes":{},"title":7,"goal":[]}', o)).toEqual({ action: { action: 'ask_user', question: 'Which?' } });
+    expect(parseAgentAction('{"action":"done","message":"Here.","notes":[{"text":"This one","element":"e3"}]}', o)).toEqual({
+      action: { action: 'done', message: 'Here.', notes: [{ text: 'This one', element: 'e3' }] },
     });
   });
 
@@ -60,7 +71,7 @@ describe('parseAgentAction', () => {
 
   it('never throws and checks the type of every field', () => {
     for (const reply of ['[]', 'null', '7', '"x"', '{}', '{"action":5}', '{"action":"click"}', '{"action":"click","element":3}',
-      '{"action":"click","element":"e3","risky":"no"}', '{"action":"click","element":"e3","say":4}',
+      '{"action":"click","element":"e3","risky":"no"}',
       '{"action":"click_at","x":"5","y":5}', '{"action":"click_at","x":null,"y":5}', '{"action":"wait","seconds":"2"}',
       '{"action":"wait","seconds":null}', '{"action":"keys","combo":5}', '{"action":"type","text":5}',
       '{"action":"scroll","direction":"left"}', '{"action":"done"}', '{"action":"ask_user","question":""}', '{', '}{',

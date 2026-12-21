@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDesktopAssistant } from '../../electron/desktopAssistant';
+import type { ScreenScene } from '../../electron/desktopAssistantBlocksLayout';
 import type { AssistantPanelState } from '../../electron/desktopAssistantProtocol';
 
 type Ipc = (event: unknown, ...args: unknown[]) => unknown;
@@ -9,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   events: new Map<string, Ipc>(),
   foreground: vi.fn(),
   bounds: vi.fn(),
+  windowFrame: vi.fn(() => ({ left: 0, top: 0, right: 800, bottom: 600 })),
   list: vi.fn(),
   crop: vi.fn(),
   run: vi.fn(),
@@ -50,7 +52,7 @@ class TestWindow extends EventEmitter {
   getContentBounds() { return screenBounds; }
   getNativeWindowHandle() { return Buffer.from('6500000000000000', 'hex'); }
   async loadFile() {
-    if (failHighlightLoad && this.title === 'Yap Yap Screen Markup') throw new Error('fixture load failed');
+    if (failHighlightLoad && this.title === 'Yap Yap On Screen') throw new Error('fixture load failed');
   }
 }
 
@@ -91,13 +93,16 @@ vi.mock('../../electron/desktopAssistantAppVersions', async importOriginal => ({
   ...await importOriginal<typeof import('../../electron/desktopAssistantAppVersions')>(), readInstalledPrograms: mocks.programs,
 }));
 vi.mock('../../electron/desktopAssistantScreenCrop', () => ({ captureScreenArea: mocks.crop }));
-vi.mock('../../electron/win32', () => ({ foregroundWindow: mocks.foreground }));
+vi.mock('../../electron/win32', () => ({ foregroundWindow: mocks.foreground, windowFrame: mocks.windowFrame }));
 vi.mock('../../electron/windowFocus', () => ({ nativeWindowId: () => '101' }));
 vi.mock('../../electron/desktopAssistantGlass', () => ({ clearDesktopAssistantGlass: vi.fn(), setDesktopAssistantGlass: vi.fn() }));
 
 const frame = (win: TestWindow, senderFrame = win.webContents.mainFrame) => ({ sender: win.webContents, senderFrame });
 const invoke = (name: string, win: TestWindow) => mocks.calls.get(name)!(frame(win));
 const send = (name: string, win: TestWindow, ...args: unknown[]) => mocks.events.get(name)!(frame(win), ...args);
+const drawn = (win: TestWindow) => invoke('assistant-blocks:ready', win) as ScreenScene;
+/** The page reports that the blocks and frames it was last given have been painted. */
+const present = (win: TestWindow) => send('assistant-blocks:presented', win, drawn(win).turn);
 const reply = (panel: TestWindow) => panel.webContents.send.mock.calls.filter(([name]) => name === 'desktop-assistant:panel-state')
   .map(([, state]) => (state as { message?: string }).message).filter(Boolean);
 let dispose: (() => void) | undefined;
@@ -146,36 +151,38 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     const { owner, panel, highlight } = await askForHighlight();
     expect(highlight.isVisible()).toBe(false);
     expect(reply(panel)).toEqual([]);
-    expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');
+    expect(drawn(highlight).marks).toHaveLength(1);
     expect(highlight.isVisible()).toBe(true);
     expect(reply(panel)).toEqual([]);
-    send('assistant-markup:highlight-presented', owner);
-    mocks.events.get('assistant-markup:highlight-presented')!(frame(highlight, {}));
+    const { turn } = drawn(highlight);
+    send('assistant-blocks:presented', owner, turn);
+    mocks.events.get('assistant-blocks:presented')!(frame(highlight, {}), turn);
+    send('assistant-blocks:presented', highlight, turn - 1);
     await vi.advanceTimersByTimeAsync(0);
     expect(reply(panel)).toEqual([]);
 
-    send('assistant-markup:highlight-presented', highlight);
+    present(highlight);
     await vi.advanceTimersByTimeAsync(0);
-    expect(reply(panel)).toEqual(['I highlighted the control for a few seconds.']);
-    await vi.advanceTimersByTimeAsync(5999);
-    expect(highlight.isVisible()).toBe(true);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(highlight.isDestroyed()).toBe(true);
+    expect(reply(panel)).toEqual(['I highlighted the control.']);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(drawn(highlight).marks).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(101);
+    expect(highlight.isVisible()).toBe(false);
   });
 
   it('rejects a paint acknowledgment if a different window became foreground', async () => {
     const { panel, highlight } = await askForHighlight();
-    expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');
+    expect(drawn(highlight).marks).toHaveLength(1);
     mocks.foreground.mockReturnValue('1001');
-    send('assistant-markup:highlight-presented', highlight);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(highlight.isDestroyed()).toBe(true);
+    present(highlight);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(highlight.isVisible()).toBe(false);
     expect(reply(panel)).toEqual(['Keep the target window active, then try highlighting again.']);
   });
 
   it('does not report success if the renderer is visible but never presents the ring', async () => {
     const { panel, highlight } = await askForHighlight();
-    expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');
+    expect(drawn(highlight).marks).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(7999);
     expect(reply(panel)).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
@@ -192,34 +199,38 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
 
   it('honors Stop during startup and ignores a late acknowledgement', async () => {
     const { panel, highlight, id } = await askForHighlight();
-    expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');
+    expect(drawn(highlight).marks).toHaveLength(1);
+    const { turn } = drawn(highlight);
     send('desktop-assistant:control', panel, id, 'stop');
-    send('assistant-markup:highlight-presented', highlight);
+    send('assistant-blocks:presented', highlight, turn);
     await vi.advanceTimersByTimeAsync(0);
     expect(highlight.isDestroyed()).toBe(true);
     expect(panel.isDestroyed()).toBe(true);
     expect(reply(panel)).toEqual([]);
   });
 
-  it('snaps fractional DIP bounds to whole pixels so Electron keeps the ring on the control', async () => {
-    // A 125% display turns the probe's physical pixels into fractions; Electron ignores those.
+  it('puts the frame around the control on a display at 125%', async () => {
     dipScale = 1.25;
     mocks.bounds.mockResolvedValue({ left: 94, top: 60, right: 135, bottom: 100 });
     const { highlight } = await askForHighlight();
-    const { x, y, width, height } = highlight.options as Record<'x' | 'y' | 'width' | 'height', number>;
-    expect([x, y, width, height].every(Number.isInteger)).toBe(true);
-    expect(highlight.getBounds()).toMatchObject({ x, y });
-    expect(x).toBeLessThanOrEqual(94 / 1.25 - 6);
-    expect(height).toBeLessThan(80);
-    expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');
-    const { ring, tip } = invoke('assistant-markup:layout', highlight) as { ring: { x: number; y: number; width: number; height: number }; tip: { x: number; y: number } };
-    // The pointer rests inside the ring, on the control (screen 75–108 DIP wide, 48–80 tall).
-    expect(tip.x + x).toBeGreaterThan(94 / 1.25);
-    expect(tip.x + x).toBeLessThan(135 / 1.25);
-    expect(tip.y + y).toBeGreaterThan(60 / 1.25);
-    expect(tip.y + y).toBeLessThan(100 / 1.25);
-    expect(tip.x).toBeGreaterThan(ring.x);
-    expect(tip.y).toBeLessThan(ring.y + ring.height);
+    // The control is at 75.2–107.2 across and 48–79.2 down, and the frame is 6 outside it, on whole pixels.
+    expect(drawn(highlight).marks[0].box).toEqual({ left: 69, top: 42, right: 115, bottom: 87 });
+  });
+
+  it('hides the frame while another window is in front, and drops it once its window moved', async () => {
+    const { highlight } = await askForHighlight();
+    present(highlight);
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.foreground.mockReturnValue('1001');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(drawn(highlight).marks).toHaveLength(0);
+    mocks.foreground.mockReturnValue('999');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(drawn(highlight).marks).toHaveLength(1);
+    mocks.windowFrame.mockReturnValueOnce({ left: 9, top: 0, right: 809, bottom: 600 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(drawn(highlight)).toBeNull();
+    expect(highlight.isVisible()).toBe(false);
   });
 
   it('highlights the control the model names for a question like “where do I reload?”', async () => {
@@ -727,14 +738,14 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: highlighting a
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.bounds).toHaveBeenLastCalledWith('999', 'Disconnect', expect.any(AbortSignal));
     const highlight = windows[1];
-    expect(invoke('assistant-markup:ready', highlight)).toBe('highlight');
-    send('assistant-markup:highlight-presented', highlight);
+    expect(drawn(highlight).marks).toHaveLength(1);
+    present(highlight);
     await vi.advanceTimersByTimeAsync(0);
-    expect(reply(panel).at(-1)).toBe('I highlighted “Disconnect” for a few seconds. There are 2 with that name; this is one of them.');
+    expect(reply(panel).at(-1)).toBe('I highlighted “Disconnect”. There are 2 with that name; this is one of them.');
     // The outcome joins the follow-up history, so "highlight it again" knows what "it" is.
     expect(owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string }).filter(event => event?.kind === 'remember'))
       .toEqual([{ kind: 'remember', session: expect.any(String), question: 'Highlight the button that ends the Discord call',
-        answer: 'I highlighted “Disconnect” for a few seconds. There are 2 with that name; this is one of them.' }]);
+        answer: 'I highlighted “Disconnect”. There are 2 with that name; this is one of them.' }]);
   });
 
   it('ignores a pick that is not one of the window’s controls', async () => {

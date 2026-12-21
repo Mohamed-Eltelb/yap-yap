@@ -291,22 +291,34 @@ it('renders bold, code and code blocks in a finished answer instead of showing M
 
 describe('tasks', () => {
   const to = { text: 'Groq · model-a', image: 'Gemini · model-b' };
-  it('shows the current step, where it goes, and a Stop button', () => {
+  it('shows the task under the orb, with a Stop button and no card', () => {
     const control = vi.fn();
     render(<DesktopAssistantPanelView control={control}
-      state={{ phase: 'thinking', activity: 'acting', id: 't', targetLabel: 'Clicking **Mute** in Discord', destinations: to }} />);
+      state={{ phase: 'thinking', activity: 'acting', id: 't', targetLabel: 'Clicking **Mute** in Discord', goal: 'Muting you', destinations: to }} />);
     expect(screen.getByRole('main').getAttribute('data-phase')).toBe('acting');
-    const card = screen.getByLabelText('Task');
-    expect(card.textContent).toContain('Clicking **Mute** in Discord');
-    expect(card.textContent).toContain('Using Groq · model-a and Gemini · model-b');
+    expect(screen.getByLabelText('Task').textContent).toBe('Muting you');
+    expect(screen.queryByRole('region')).toBeNull();
     expect(screen.getByRole('status').textContent).toContain('Clicking **Mute** in Discord');
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(control).toHaveBeenCalledExactlyOnceWith('stop-task');
   });
 
+  it('shows what the user has to do instead of the task', () => {
+    render(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'thinking', activity: 'acting', id: 't', targetLabel: 'Please leave the mouse still so I can work', wanted: true, goal: 'Muting you', destinations: to }} />);
+    expect(screen.getByLabelText('Task').textContent).toBe('Please leave the mouse still so I can work');
+  });
+
+  it('leaves a question that is on the screen out of the panel, but still announces it', () => {
+    render(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'listening', id: 't', message: 'Which channel?', plain: true, task: true, onScreen: true, goal: 'Muting you' }} />);
+    expect(screen.queryByLabelText('Assistant response')).toBeNull();
+    expect(screen.getByLabelText('Task').textContent).toBe('Muting you');
+    expect(screen.getAllByText('Which channel?')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+  });
+
   it('says that the microphone is on while it works', () => {
     render(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'thinking', activity: 'acting', id: 't', targetLabel: 'Clicking Mute', destinations: to, hearing: true }} />);
-    expect(screen.getByLabelText('Task').textContent).toContain('Still listening');
+    expect(screen.getByLabelText('Still listening')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('Microphone on.');
   });
 

@@ -29,10 +29,17 @@ export function isDesktopAssistantShortcut(value: unknown): value is DesktopAssi
 export type AssistantPanelState =
   | { phase: 'starting' | 'listening'; id: string; message?: string; plain?: true;
       /** A task is waiting for the user's spoken answer. */
-      task?: true; offer?: { title: string; token: string }; attachment?: AssistantAttachment }
+      task?: true;
+      /** The task in a few words. */
+      goal?: string;
+      /** The question is written on the screen, so the panel doesn't repeat it. */
+      onScreen?: true; offer?: { title: string; token: string }; attachment?: AssistantAttachment }
   | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering' | 'running' | 'acting'; targetLabel?: string; message?: string; plain?: true;
       /** Where the running task's requests go. */
       destinations?: AgentDestinations; attachment?: AssistantAttachment;
+      goal?: string;
+      /** `targetLabel` asks something of the user, so it shows instead of the task. */
+      wanted?: true;
       /** The microphone is on while this works. */
       hearing?: boolean }
   | { phase: 'error' | 'ended'; id: string; message: string }

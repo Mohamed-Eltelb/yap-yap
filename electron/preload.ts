@@ -3,6 +3,7 @@ import type { HudAction, ShortcutPhase } from './hudActions';
 import type { LiveSocketEvent } from './liveSocket';
 import type { ShortcutGroup, TransformShortcut } from './shortcutBindings';
 import { contextBridge, ipcRenderer } from 'electron';
+import type { AssistantBlocksBridge, ScreenScene } from './desktopAssistantBlocksLayout';
 import type { AssistantMarkupBridge, AssistantMicLevel, AssistantOwnerEvent, AssistantPanelState, DesktopAssistantBridge } from './desktopAssistantProtocol';
 
 function subscribeAssistant<T>(channel: string, cb: (state: T) => void): () => void {
@@ -39,6 +40,16 @@ if (process.platform === 'win32' && isAssistantMarkup) {
     cancelSession: () => ipcRenderer.send('assistant-markup:cancel-session'),
   };
   contextBridge.exposeInMainWorld('yapMarkup', bridge);
+} else if (process.platform === 'win32' && process.argv.includes('--yapyap-assistant-blocks')) {
+  const bridge: AssistantBlocksBridge = {
+    ready: () => ipcRenderer.invoke('assistant-blocks:ready'),
+    onScene: cb => subscribeAssistant<ScreenScene | null>('assistant-blocks:scene', cb),
+    presented: turn => ipcRenderer.send('assistant-blocks:presented', turn),
+    hitRegions: rects => ipcRenderer.send('assistant-blocks:hit-regions', rects),
+    dismiss: id => ipcRenderer.send('assistant-blocks:dismiss', id),
+    pick: id => ipcRenderer.send('assistant-blocks:pick', id),
+  };
+  contextBridge.exposeInMainWorld('yapBlocks', bridge);
 } else if (process.platform === 'win32' && isAssistantPanel) {
   // This renderer does not have access to the main window’s provider/store/paste bridge.
   const { panelReady, control, copyResponse, setHitRegions, onPanelState, onLevel } = desktopAssistant;

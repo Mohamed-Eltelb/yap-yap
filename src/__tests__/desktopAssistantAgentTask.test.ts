@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentActResult, AgentDriver } from '../../electron/desktopAssistantAgent';
 import type { AgentObservation } from '../../electron/desktopAssistantAgentActions';
-import { createDesktopAssistantAgentTask, isAgentStopWord, type AgentTaskHost } from '../../electron/desktopAssistantAgentTask';
+import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, type AgentTaskHost, type AgentView } from '../../electron/desktopAssistantAgentTask';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent } from '../../electron/desktopAssistantProtocol';
 
 const TO: AgentDestinations = { text: 'Groq · model-a' };
@@ -25,7 +25,6 @@ function setup() {
   const log: string[] = [];
   let turnId = 'turn-1';
   let session: string | undefined = 'session-1';
-  let front = '999';
   let card: { title: string; where: string; card: AgentCard; answer(accepted: boolean): void } | undefined;
   const driver = {
     observe: vi.fn<AgentDriver['observe']>(async () => observation()),
@@ -37,18 +36,16 @@ function setup() {
   const host = {
     send: vi.fn((event: AssistantOwnerEvent) => { sent.push(event); }),
     turn: () => (session ? { id: turnId, session } : undefined),
-    showStep: vi.fn((_label: string, _to: AgentDestinations) => { log.push('step'); }),
+    showStep: vi.fn((_label: string, _to: AgentDestinations, _about?: { goal: string; wanted?: true }) => { log.push('step'); }),
     showCard: vi.fn((title: string, where: string, value: AgentCard, answer: (accepted: boolean) => void) => {
       log.push('card');
       card = { title, where, card: value, answer };
     }),
     closeCard: vi.fn(() => { card = undefined; }),
-    listen: vi.fn((_question: string) => { turnId = 'turn-question'; }),
-    finish: vi.fn((_message: string) => { turnId = 'turn-after'; }),
-    glow: vi.fn(async (_rect: unknown, _stillCurrent: () => boolean) => { log.push('glow'); return true; }),
-    closeGlow: vi.fn(() => { log.push('glow off'); }),
+    listen: vi.fn((_question: string, _view: AgentView, _goal: string) => { turnId = 'turn-question'; }),
+    finish: vi.fn((_message: string, _fromScreen?: true, _view?: AgentView) => { turnId = 'turn-after'; }),
+    closeView: vi.fn(() => { log.push('view off'); }),
     setPassive: vi.fn((passive: boolean) => { log.push(passive ? 'passive' : 'focusable'); }),
-    foreground: () => front,
     createDriver: vi.fn((_to: AgentDestinations): AgentDriver => driver),
     pauseIdle: vi.fn(),
     resumeIdle: vi.fn(),
@@ -77,7 +74,7 @@ function setup() {
   const begin = async (destinations = TO) => { setting(true, destinations); propose('task-1', destinations); await flush(); };
   return {
     agent, host, driver, sent, log, of, step, setting, propose, offer, decide, check, verdict, hear, begin, flush,
-    card: () => card, setFront: (hwnd: string) => { front = hwnd; }, endSession: () => { session = undefined; },
+    card: () => card, endSession: () => { session = undefined; },
     nothingLookedAt: () => { expect(driver.observe).not.toHaveBeenCalled(); expect(of('agent-step')).toEqual([]); },
   };
 }
@@ -211,13 +208,13 @@ describe('what leaves the main process', () => {
 });
 
 describe('steps and replies', () => {
-  it('acts without a glow, and looks again', async () => {
+  it('acts without drawing anything, and looks again', async () => {
     const t = setup();
     await t.begin();
     await t.decide({ action: 'click', element: 'e1' });
-    expect(t.host.glow).not.toHaveBeenCalled();
+    expect(t.host.listen).not.toHaveBeenCalled();
     expect(t.driver.act).toHaveBeenCalledOnce();
-    expect(t.host.showStep.mock.calls).toContainEqual(['Clicking Mute in Discord', TO]);
+    expect(t.host.showStep.mock.calls).toContainEqual(['Clicking Mute in Discord', TO, { goal: 'mute me' }]);
     expect(t.driver.observe).toHaveBeenCalledTimes(2);
     expect(t.step().steps).toEqual([{ action: 'Clicking Mute in Discord', outcome: 'ok' }]);
     await t.decide({ action: 'done', message: 'You are muted.' });
@@ -285,25 +282,21 @@ describe('a step that matters', () => {
     expect(t.driver.act).not.toHaveBeenCalled();
     await t.verdict({ verdict: 'asked', words: 'leave the call' });
     expect(t.driver.act).toHaveBeenCalledOnce();
-    for (const nothing of [t.host.showCard, t.host.listen, t.host.glow]) expect(nothing).not.toHaveBeenCalled();
+    for (const nothing of [t.host.showCard, t.host.listen]) expect(nothing).not.toHaveBeenCalled();
   });
 
-  it('is asked about in words, with a glow on it, when the user did not', async () => {
+  it('is asked about in words, next to a frame around it, when the user did not', async () => {
     const t = setup();
     await t.begin();
     await t.decide({ action: 'click', element: 'e2' });
     await t.verdict(NO);
-    expect(t.host.listen).toHaveBeenCalledExactlyOnceWith('Shall I click Leave call in Discord?');
+    const at = { ...box, top: 200, bottom: 230 };
+    expect(t.host.listen).toHaveBeenCalledExactlyOnceWith('Shall I click Leave call in Discord?',
+      { hwnd: '999', notes: [{ text: 'Shall I click Leave call in Discord?', near: at }], marks: [{ box: at }] }, 'mute me');
     expect(t.host.showCard).not.toHaveBeenCalled();
-    expect(t.host.glow).toHaveBeenCalledExactlyOnceWith({ ...box, top: 200, bottom: 230 }, expect.any(Function));
-    const stillCurrent = t.host.glow.mock.calls[0][1];
-    expect(stillCurrent()).toBe(true);
-    t.setFront('1');
-    expect(stillCurrent()).toBe(false);
-    t.setFront('999');
     t.agent.answer('yes please');
     await t.flush();
-    expect(t.host.closeGlow).toHaveBeenCalled();
+    expect(t.host.closeView).toHaveBeenCalled();
     expect(t.driver.act).not.toHaveBeenCalled();
     await t.verdict({ verdict: 'asked', words: 'yes please' });
     expect(t.driver.act).toHaveBeenCalledOnce();
@@ -315,7 +308,7 @@ describe('a step that matters', () => {
     await t.begin(WITH_IMAGE);
     await t.decide({ action: 'click_at', x: 50, y: 25, risky: true });
     await t.verdict(NO);
-    expect(t.host.glow).toHaveBeenCalledExactlyOnceWith({ left: 1086, top: 536, right: 1114, bottom: 564 }, expect.any(Function));
+    expect(t.host.listen.mock.calls[0][1].marks).toEqual([{ box: { left: 1086, top: 536, right: 1114, bottom: 564 } }]);
   });
 });
 
@@ -364,12 +357,70 @@ describe('listening while it works', () => {
   it.each(['stop the video', 'open the bus stop page', 'wait for the page to load', 'yes', ''])('does not take “%s” for one', text => expect(isAgentStopWord(text)).toBe(false));
 });
 
+describe('what goes on the screen', () => {
+  const second = { ...box, top: 200, bottom: 230 };
+  const ask = async (more: object, observe = observation()) => {
+    const t = setup();
+    t.driver.observe.mockResolvedValue(observe);
+    await t.begin();
+    await t.decide({ action: 'ask_user', question: 'Which one?', ...more });
+    return { t, view: t.host.listen.mock.calls[0][1] };
+  };
+
+  it('frames every choice, and a click on one answers with its name', async () => {
+    const { t, view } = await ask({ title: 'Two are alike', about: ['e1', 'e2'] });
+    expect(view.notes).toEqual([{ title: 'Two are alike', text: 'Which one?', near: { ...box, bottom: 230 } }]);
+    expect(view.marks).toEqual([
+      { box, pick: { name: 'Mute', choose: expect.any(Function) } }, { box: second, pick: { name: 'Leave call', choose: expect.any(Function) } },
+    ]);
+    view.marks[1].pick!.choose();
+    await t.flush();
+    expect(t.agent.asking()).toBe(false);
+    expect(JSON.stringify(t.step().steps)).toContain('the one called “Leave call”');
+    // A second click, after the question is over, does nothing.
+    const { step } = t.step();
+    view.marks[0].pick!.choose();
+    await t.flush();
+    expect(t.step().step).toBe(step);
+  });
+
+  it('offers no click when the names can’t tell the choices apart, or one is a protected field', async () => {
+    const same = observation();
+    same.elements[1].name = 'Mute';
+    expect((await ask({ about: ['e1', 'e2'] }, same)).view.marks).toEqual([{ box }, { box: second }]);
+    expect((await ask({ about: ['e1', 'e3'] })).view.marks).toEqual([{ box }, { box }]);
+  });
+
+  it('puts notes next to what they are about, also with the last words', async () => {
+    const { view } = await ask({ notes: [{ text: 'Ends the call.', element: 'e2' }, { text: 'No place.' }] });
+    expect(view.notes.slice(1)).toEqual([{ text: 'Ends the call.', near: second }, { text: 'No place.' }]);
+    const t = setup();
+    await t.begin();
+    await t.decide({ action: 'done', message: 'Here they are.', notes: [{ text: 'Ends the call.', element: 'e2' }] });
+    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('Here they are.', true, { hwnd: '999', notes: [{ text: 'Ends the call.', near: second }], marks: [{ box: second }] });
+  });
+
+  it('shows the model’s short name for the task from then on', async () => {
+    const t = setup();
+    await t.begin();
+    await t.decide({ action: 'click', element: 'e1', goal: 'Muting you' });
+    expect(t.host.showStep.mock.calls.at(-1)?.[2]).toEqual({ goal: 'Muting you' });
+  });
+
+  it.each(['Clear.', 'clear the screen', 'remove your notes', 'امسح الشاشة'])('takes “%s” as an order to clear, also during a question', text => expect(isClearWord(text, true)).toBe(true));
+  it.each(['clear all', 'clear it', 'hide everything'])('takes “%s” as one only when nothing is asked', text => {
+    expect(isClearWord(text)).toBe(true);
+    expect(isClearWord(text, true)).toBe(false);
+  });
+  it.each(['clear my browser history', 'is it clear', 'clear the shopping list', ''])('does not take “%s” for one', text => expect(isClearWord(text)).toBe(false));
+});
+
 describe('questions', () => {
   const asked = async () => {
     const t = setup();
     await t.begin();
     await t.decide({ action: 'ask_user', question: 'Which channel?' });
-    expect(t.host.listen).toHaveBeenCalledExactlyOnceWith('Which channel?');
+    expect(t.host.listen).toHaveBeenCalledExactlyOnceWith('Which channel?', { hwnd: '999', notes: [{ text: 'Which channel?' }], marks: [] }, 'mute me');
     expect(t.agent.asking()).toBe(true);
     return t;
   };
@@ -440,7 +491,7 @@ describe('stopping', () => {
         expect(t.host.finish).not.toHaveBeenCalled();
         expect(t.agent.active()).toBe(true);
         expect(t.agent.stop()).toBe(true);
-        expect(t.host.closeGlow).toHaveBeenCalled();
+        expect(t.host.closeView).toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1_000);
       }
       const ending = 'The last step may already have happened.';

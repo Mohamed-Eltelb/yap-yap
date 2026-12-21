@@ -53,9 +53,13 @@ export type AgentObservation = {
   screenshot?: AgentScreenshot;
 };
 
+/** A remark of its own on the screen, next to an element when it names one. */
+export type AgentNote = { text: string; element?: string };
+
 type Common = {
   risky?: boolean;
-  say?: string;
+  /** The whole task in a few words, shown while it works. */
+  goal?: string;
   /**
    * By the model's word, in English: the name of what is pressed, and what the press does there. They can only add a
    * check, and are never taken for the name of the control.
@@ -72,8 +76,9 @@ export type AgentAction = (
   | { action: 'keys'; combo: string }
   | { action: 'scroll'; element?: string; direction: 'up' | 'down' }
   | { action: 'wait'; seconds: number }
-  | { action: 'done'; message: string }
-  | { action: 'ask_user'; question: string }
+  | { action: 'done'; message: string; notes?: AgentNote[] }
+  /** `title`: why it asks. `about`: elements to mark, which the user can choose from when there are several. */
+  | { action: 'ask_user'; question: string; title?: string; about?: string[]; notes?: AgentNote[] }
 ) & Common;
 
 /** No `win`: it reaches Run and Start search, which would bypass the command-approval setting. */
@@ -90,6 +95,10 @@ const NAME_CHARS = 80;
 const VALUE_CHARS = 200;
 const LABEL_TEXT_CHARS = 60;
 const STATED_CHARS = 200;
+const GOAL_CHARS = 60;
+const NOTE_CHARS = 300;
+const MAX_NOTES = 3;
+const MAX_ABOUT = 4;
 /** With more items selected than this, their names are not read. */
 export const AGENT_NAMED_ITEMS = 50;
 
@@ -320,8 +329,7 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
 
   const risky = field('risky');
   if (risky !== undefined && typeof risky !== 'boolean') return { error: '"risky" must be true or false' };
-  const say = field('say');
-  if (say !== undefined && typeof say !== 'string') return { error: '"say" must be text' };
+  const goal = field('goal');
   // One that cannot be judged is left out, and a press without one gets a card.
   const stated = (key: string) => {
     const said = field(key);
@@ -330,7 +338,7 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
   const english = stated('english');
   const effect = stated('effect');
   const common: Common = {
-    ...(risky !== undefined ? { risky } : {}), ...(say?.trim() ? { say: cut(say.trim(), 200) } : {}), ...(english ? { english } : {}),
+    ...(risky !== undefined ? { risky } : {}), ...(lineText(goal) ? { goal: cut(lineText(goal), GOAL_CHARS) } : {}), ...(english ? { english } : {}),
     ...(effect ? { effect } : {}),
   };
 
@@ -347,6 +355,19 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
     const trimmed = value.trim();
     if (!trimmed) return { error: `${label} "${key}" is empty` };
     return { value: cut(trimmed, max) };
+  };
+
+  // What is only drawn on the screen is left out when it makes no sense: the question or the answer still counts.
+  const listed = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+  const shownElement = (id: unknown) => (typeof id === 'string' && elements.filter((e) => e.id === id).length === 1 ? id : undefined);
+  const notes = (): { notes?: AgentNote[] } => {
+    const found = listed(field('notes')).slice(0, MAX_NOTES).flatMap((note): AgentNote[] => {
+      const { text: words, element } = (note && typeof note === 'object' ? note : {}) as Fields;
+      const line = cut(lineText(words), NOTE_CHARS);
+      const at = shownElement(element);
+      return line ? [{ text: line, ...(at ? { element: at } : {}) }] : [];
+    });
+    return found.length ? { notes: found } : {};
   };
 
   switch (name) {
@@ -422,11 +443,14 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
     }
     case 'done': {
       const message = text('message', 'done', 500);
-      return 'error' in message ? message : { action: { action: 'done', message: message.value, ...common } };
+      return 'error' in message ? message : { action: { action: 'done', message: message.value, ...notes(), ...common } };
     }
     default: {
       const question = text('question', 'ask_user', 500);
-      return 'error' in question ? question : { action: { action: 'ask_user', question: question.value, ...common } };
+      if ('error' in question) return question;
+      const title = cut(lineText(field('title')), NAME_CHARS);
+      const about = [...new Set(listed(field('about')).flatMap((id) => shownElement(id) ?? []))].slice(0, MAX_ABOUT);
+      return { action: { action: 'ask_user', question: question.value, ...(title ? { title } : {}), ...(about.length ? { about } : {}), ...notes(), ...common } };
     }
   }
 }
@@ -936,6 +960,9 @@ function buildModelObservation(observation: AgentObservation) {
 }
 
 // --- Words for the user -------------------------------------------------------------------------------------------------
+
+/** The element's name as the user sees it, or nothing when it has none or is a protected field. */
+export const visibleElementName = (element: AgentElement): string => (element.secret ? '' : label(element.name, NAME_CHARS));
 
 /** Text for a label: card numbers hidden, one clean line, cut. */
 const label = (text: unknown, max: number) => cut(lineText(redactAgentValue(typeof text === 'string' ? text : '')), max);

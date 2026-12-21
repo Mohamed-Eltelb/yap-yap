@@ -164,7 +164,7 @@ describe('askedStep', () => {
   });
 
   it('does not repeat what the model says about a step that code knows', () => {
-    const claims = { risky: true, english: 'CLAIM-A', effect: 'CLAIM-B', say: 'CLAIM-C' };
+    const claims = { risky: true, english: 'CLAIM-A', effect: 'CLAIM-B', goal: 'CLAIM-C' };
     const o = obs([message(), el({ id: 'e2', name: 'Send' })]);
     for (const action of [click('e2'), keys('enter'), { action: 'type', element: 'e1', text: 'x' }, { action: 'open_app', name: 'Paint' }] as AgentAction[]) {
       const step = askedStep({ ...action, ...claims } as AgentAction, o);

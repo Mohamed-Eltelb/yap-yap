@@ -336,7 +336,7 @@ describe('runDesktopAssistantAgent', () => {
       const mouse = moving();
       const t = setup([SAFE, SAFE, done('ok')], { driver: { userMovedMouse: mouse.userMovedMouse } });
       const run = await start(t);
-      expect(t.hooks.progress).toHaveBeenLastCalledWith('Please leave the mouse still so I can work');
+      expect(t.hooks.progress).toHaveBeenLastCalledWith('Please leave the mouse still so I can work', true);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(t.driver.act).not.toHaveBeenCalled();
       mouse.still();

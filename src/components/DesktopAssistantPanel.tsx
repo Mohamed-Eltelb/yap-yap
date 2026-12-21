@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, Copy, PenLine, X } from 'lucide-react';
+import { Check, CircleAlert, Copy, Mic, PenLine, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
 import { AgentDisclosure, AgentSummary } from './AgentDisclosure';
@@ -86,7 +86,10 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       : activityLabels[visualState];
   const hearing = state.phase === 'thinking' && state.hearing;
   const microphone = state.phase === 'listening' || hearing ? 'Microphone on.' : 'Microphone off.';
-  const answer = 'message' in state ? state.message : undefined;
+  /** A task's question that is written on the screen, next to what it is about. */
+  const onScreen = 'onScreen' in state && state.onScreen;
+  const said = 'message' in state ? state.message : undefined;
+  const answer = onScreen ? undefined : said;
   const offer = 'offer' in state ? state.offer : undefined;
   const attachment = 'attachment' in state ? state.attachment : undefined;
   const plain = 'plain' in state && state.plain;
@@ -105,12 +108,16 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const markup = useRef<HTMLButtonElement>(null);
   const attached = useRef<HTMLElement>(null);
   const card = useRef<HTMLElement>(null);
+  const pill = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   const followAnswer = useRef(true);
   const scrollTurn = useRef<{ id: string; streaming: boolean; answer: string } | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<{ answer: string; copied: boolean }>();
   const feedback = copyFeedback?.answer === answer ? copyFeedback : undefined;
-  const hasCard = Boolean(answer || acting || state.phase === 'preview');
+  const hasCard = Boolean(answer || state.phase === 'preview');
+  /** What it is working on, under the orb. Something the user has to do takes its place. */
+  const goal = 'goal' in state ? state.goal : undefined;
+  const under = !task ? undefined : state.phase === 'thinking' && (state.wanted || !goal) ? state.targetLabel : goal;
 
   useEffect(() => {
     if (!copyFeedback) return;
@@ -120,7 +127,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
 
   useLayoutEffect(() => {
     if (!setHitRegions || !orb.current) return;
-    const regions = [orb.current, card.current, markup.current, attached.current].filter(region => region !== null);
+    const regions = [orb.current, card.current, markup.current, attached.current, pill.current].filter(region => region !== null);
     const report = () => setHitRegions(regions.map(region => {
       const { left, top, right, bottom } = region.getBoundingClientRect();
       return { left, top, right, bottom };
@@ -133,7 +140,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       observer.disconnect();
       window.removeEventListener('resize', report);
     };
-  }, [hasCard, state.phase, setHitRegions, markable, Boolean(attachment)]);
+  }, [hasCard, state.phase, setHitRegions, markable, Boolean(attachment), Boolean(under)]);
 
   useLayoutEffect(() => {
     const area = detail.current;
@@ -174,18 +181,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       aria-label="Yap Yap Desktop Assistant"
     >
       {hasCard && (
-        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={acting ? 'Task' : agent ? 'Use your mouse and keyboard' : state.phase === 'preview' ? 'Command review' : 'Response'}>
-          {acting && (
-            <div className="yy-assistant-approval">
-              <p className="yy-assistant-command-title" dir="auto">{title}</p>
-              {state.destinations && (
-                <p className="yy-assistant-command-where">
-                  Using {state.destinations.text}{state.destinations.image && !state.destinations.sees ? ` and ${state.destinations.image}` : ''}
-                  {hearing && '. Still listening: say “stop” or add something.'}
-                </p>
-              )}
-            </div>
-          )}
+        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={agent ? 'Use your mouse and keyboard' : state.phase === 'preview' ? 'Command review' : 'Response'}>
           {state.phase === 'preview' && (
             <div className="yy-assistant-approval" data-offer={agent ? 'true' : undefined} role="group" aria-label={agent ? 'Use your mouse and keyboard' : 'Command approval'}>
             <p className="yy-assistant-command-title" dir={agent ? 'auto' : undefined}>{state.title}</p>
@@ -267,7 +263,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
               </button>
             </div>
           )}
-          {task && (
+          {task && !under && (
             <div className="yy-assistant-offer">
               <button type="button" className="yy-assistant-command-button yy-assistant-approve" onClick={() => control('stop-task')}>Stop</button>
             </div>
@@ -316,9 +312,17 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           <span className="yy-assistant-dismiss" aria-hidden="true"><X size={21} /></span>
         </button>
       </div>
+      {under && (
+        <div className="yy-assistant-task" ref={pill} data-wanted={(state.phase === 'thinking' && state.wanted) || undefined}>
+          {/* The orb looks the same with the microphone on or off while it works. */}
+          {hearing && <Mic size={12} aria-label="Still listening" />}
+          <span dir="auto" aria-label="Task">{under}</span>
+          <button type="button" onClick={() => control('stop-task')}>Stop</button>
+        </div>
+      )}
       <p className="yy-assistant-sr-only" role="status" aria-live="polite" aria-atomic="true">{title} {microphone}</p>
       <div className="yy-assistant-sr-only" aria-live="polite" aria-atomic="true">
-        {state.phase !== 'thinking' ? answer : undefined}
+        {state.phase !== 'thinking' ? said : undefined}
       </div>
     </main>
   );
