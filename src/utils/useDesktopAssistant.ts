@@ -22,6 +22,8 @@ export const ASSISTANT_MAX_RECORDING_MS = 90_000;
 
 /** For this many exchanges a task's last words are told in full, and a command has to ask. */
 const RECENT = 3;
+/** For the end of a sentence that was spoken across two requests, and its transcript. */
+const ASSISTANT_REST_MS = 12_000;
 
 const COULD_NOT_START_TASK = 'I couldn’t start working on the screen for this request. Try asking again.';
 
@@ -128,10 +130,10 @@ export function useDesktopAssistant(options: AssistantOptions) {
       clearTimeout(current.idle);
       clearTimeout(current.max);
     };
-    const cancel = () => {
+    const cancel = (keepEars = false) => {
       const current = turn;
       turn = undefined;
-      void ears.stop();
+      if (!keepEars) void ears.stop();
       if (!current) return;
       current.abort.abort();
       clearTimers(current);
@@ -178,8 +180,17 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
     }
 
-    async function start(id: string, picked: AssistantOptions, leftOver?: string) {
-      cancel();
+    async function start(id: string, picked: AssistantOptions, leftOver?: string, rest?: Promise<string>) {
+      cancel(Boolean(rest));
+      if (rest) {
+        // They are in the middle of the next request, so it is heard to its end instead of being cut off.
+        const waiting: Turn = turn = { id, abort: new AbortController(), phase: 'starting', voicedFrames: 0 };
+        bridge?.ownerUpdate({ id, phase: 'listening' });
+        const more = await Promise.race([rest, new Promise<string>(resolve => { waiting.max = setTimeout(() => resolve(''), ASSISTANT_REST_MS); })]);
+        if (turn !== waiting) return;
+        cancel();
+        leftOver = [leftOver, more].filter(Boolean).join(' ').slice(0, 1000) || undefined;
+      }
       if (leftOver) {
         // "Open Discord", a breath, "and leave the call": the second half is the next request.
         turn = { id, abort: new AbortController(), phase: 'awaiting', transcript: leftOver, voicedFrames: 0 };
@@ -406,7 +417,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         showFallback('Could not get an answer. Check the AI provider or try again.');
       } finally {
         // Only a task goes on listening.
-        if (turn === current && !working) { current.redo = undefined; void ears.stop(); }
+        if (turn === current && !working) { current.redo = undefined; ears.finish(); }
       }
     }
 
@@ -437,10 +448,11 @@ export function useDesktopAssistant(options: AssistantOptions) {
     const stop = bridge.onOwnerEvent(event => {
       agent.onEvent(event);
       if (event.kind === 'agent-step') ears.start();
-      else if (event.kind === 'agent-end') void ears.stop();
+      else if (event.kind === 'agent-end') ears.finish();
       if (event.kind === 'start') {
         regionProvider = undefined;
         const leftOver = session === event.session && !event.image ? turn?.more?.slice(0, 1000) : undefined;
+        const rest = session === event.session && !event.image ? ears.rest() : undefined;
         if (session !== event.session) { history = loadAssistantMemory(latest.current.memoryRetention); declined = false; }
         session = event.session;
         if (event.image) {
@@ -453,7 +465,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
             bridge.ownerUpdate({ id: event.id, phase: 'image-target', destination: target.destination });
           } else bridge.ownerUpdate({ id: event.id, phase: 'image-target', reason: choice.reason });
         }
-        void start(event.id, latest.current, leftOver);
+        void start(event.id, latest.current, leftOver, rest);
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
         declined = false;

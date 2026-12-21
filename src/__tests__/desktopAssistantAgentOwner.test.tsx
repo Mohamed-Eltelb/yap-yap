@@ -462,6 +462,52 @@ describe('listening while it works', () => {
     expect(of('transcribed').at(-1)).toMatchObject({ id: 'b', text: 'and leave the call' });
   });
 
+  /** Starts a request, and begins the next one while it is being worked on. */
+  async function speakAcross() {
+    render(<Owner agent />);
+    mocks.record.mockImplementation(async () => recorder());
+    mocks.transcribe.mockResolvedValueOnce('Open Discord');
+    await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+    const first = mocks.record.mock.calls.at(-1)![2].onSpeechFrame;
+    first(true); first(true); first(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    const { onSpeechFrame } = mocks.record.mock.calls.at(-1)![2];
+    onSpeechFrame(true); onSpeechFrame(true); onSpeechFrame(true);
+    return onSpeechFrame as (voice: boolean) => void;
+  }
+
+  it('hears a sentence to its end when the request before it is done in the middle of it', async () => {
+    const goOn = await speakAcross();
+    await act(async () => emit({ kind: 'start', id: 'b', session: 's' }));
+    expect(of('listening').at(-1)).toMatchObject({ id: 'b' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    goOn(true);
+    mocks.transcribe.mockResolvedValueOnce('mute my microphone');
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(of('transcribed').at(-1)).toMatchObject({ id: 'b', text: 'mute my microphone' });
+  });
+
+  it('listens as usual when that was no speech after all', async () => {
+    await speakAcross();
+    mocks.transcribe.mockResolvedValueOnce('');
+    await act(async () => emit({ kind: 'start', id: 'b', session: 's' }));
+    const before = mocks.record.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(mocks.record.mock.calls.length).toBe(before + 1);
+    expect(of('transcribed')).toHaveLength(1);
+    await hear('What time is it?');
+    expect(of('transcribed').at(-1)).toMatchObject({ id: 'b', text: 'What time is it?' });
+  });
+
+  it('drops it when the session is closed', async () => {
+    await speakAcross();
+    await act(async () => emit({ kind: 'start', id: 'b', session: 's' }));
+    await act(async () => emit({ kind: 'cancel', id: 'b', session: 's' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(of('transcribed')).toHaveLength(1);
+    expect(of('hearing').at(-1)).toEqual({ phase: 'hearing', on: false });
+  });
+
   it('goes on with the task, and listens again, after a question was answered with a click', async () => {
     render(<Owner agent />);
     mocks.record.mockImplementation(async () => recorder());

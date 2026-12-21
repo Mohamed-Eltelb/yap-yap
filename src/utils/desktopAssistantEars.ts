@@ -24,23 +24,38 @@ let quiet: (() => Promise<void>) | undefined;
 export const quietAssistantEars = () => quiet?.();
 
 export function createDesktopAssistantEars(options: () => EarsOptions, heard: (text: string) => void, changed: (on: boolean) => void) {
-  let running: AbortController | undefined;
+  type Round = {
+    /** Ends everything at once. */
+    all: AbortController;
+    /** Ends only the recording: what was said is still transcribed. */
+    mic: AbortController;
+    /** No utterance after the one that is being spoken. */
+    last?: true;
+    voiced: number;
+    lastVoice: number;
+    /** Utterances that are not text yet. */
+    waiting: number;
+    /** Takes the words instead of `heard`. */
+    rest?: string[];
+  };
+  let running: Round | undefined;
   /** Resolves once the last round has let go of the microphone. */
   let over = Promise.resolve();
 
   /** One utterance, or undefined when there was only silence. The next one is recorded while this one is transcribed. */
-  async function record(signal: AbortSignal): Promise<Blob | undefined> {
+  async function record(round: Round): Promise<Blob | undefined> {
+    const signal = AbortSignal.any([round.all.signal, round.mic.signal]);
     const { microphoneId, strongNoiseReduction } = options();
     let recorder: RecorderSession | undefined;
-    let voiced = 0;
-    let last = 0;
+    round.voiced = 0;
+    round.lastVoice = 0;
     let began = 0;
     let finish: () => void = () => {};
     const finished = new Promise<void>(resolve => { finish = resolve; });
     signal.addEventListener('abort', finish, { once: true });
     const check = setInterval(() => {
       const now = performance.now();
-      if (voiced >= MIN_VOICED_FRAMES && (now - last > PAUSE_MS || now - began > MAX_UTTERANCE_MS)) finish();
+      if ((round.voiced >= MIN_VOICED_FRAMES || round.last) && (now - round.lastVoice > PAUSE_MS || now - began > MAX_UTTERANCE_MS)) finish();
     }, 50);
     try {
       recorder = await startAudioRecording(microphoneId === 'default' ? undefined : microphoneId, () => {}, {
@@ -48,66 +63,97 @@ export function createDesktopAssistantEars(options: () => EarsOptions, heard: (t
         onSpeechFrame: isVoice => {
           if (!isVoice) return;
           const now = performance.now();
-          if (voiced < MIN_VOICED_FRAMES && now - last > 250) voiced = 0;
-          if (voiced++ === 0) began = now;
-          last = now;
+          if (round.voiced < MIN_VOICED_FRAMES && now - round.lastVoice > 250) round.voiced = 0;
+          if (round.voiced++ === 0) began = now;
+          round.lastVoice = now;
         },
       });
       await finished;
       if (signal.aborted) return undefined;
       const { blob, heardSpeech } = await recorder.stop();
       recorder = undefined;
-      return blob.size && heardSpeech !== false ? blob : undefined;
+      return blob.size && heardSpeech !== false && round.voiced >= MIN_VOICED_FRAMES ? blob : undefined;
     } finally {
+      round.voiced = 0;
       clearInterval(check);
       signal.removeEventListener('abort', finish);
       recorder?.cancel();
     }
   }
 
-  async function listen(signal: AbortSignal) {
+  async function listen(round: Round) {
+    const { signal } = round.all;
     let failures = 0;
     /** Transcripts arrive in the order they were spoken. */
     let order = Promise.resolve();
-    while (!signal.aborted) {
+    for (let first = true; !signal.aborted && !round.mic.signal.aborted && (first || !round.last); first = false) {
       try {
-        const blob = await record(signal);
+        const blob = await record(round);
         failures = 0;
         const { provider, spokenLanguages, languageVariants, dictionaryWords } = options();
         if (!blob || !provider) continue;
         const text = transcribeRecording(undefined, blob, provider, { spokenLanguages, languageVariants, dictionaryWords }, signal)
           .then(result => result.text.trim(), () => '');
-        order = order.then(() => text).then(words => { if (words && !signal.aborted) heard(words); });
+        round.waiting++;
+        order = order.then(() => text).then(words => {
+          round.waiting--;
+          if (!words || signal.aborted) return;
+          if (round.rest) round.rest.push(words); else heard(words);
+        });
       } catch {
         // The microphone is busy or gone. The task goes on without it.
-        if (signal.aborted || ++failures > MAX_TRIES) return;
+        if (signal.aborted || round.mic.signal.aborted || round.last || ++failures > MAX_TRIES) break;
         await new Promise<void>(resolve => {
           const timer = setTimeout(resolve, RETRY_MS);
           signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
         });
       }
     }
+    if (!signal.aborted) await order;
+  }
+
+  function closed() {
+    running = undefined;
+    quiet = undefined;
+    changed(false);
   }
 
   /** Resolves once the microphone is free. */
   function stop(): Promise<void> {
     if (running) {
-      running.abort();
-      running = undefined;
-      quiet = undefined;
-      changed(false);
+      running.all.abort();
+      closed();
     }
     return over;
   }
 
+  /** Lets the user finish the sentence they are in the middle of, and stops at once when they are not. */
+  function finish(): void {
+    const round = running;
+    if (!round) return;
+    const speaking = round.voiced > 0 && performance.now() - round.lastVoice < PAUSE_MS;
+    if (!speaking && !round.waiting) { void stop(); return; }
+    if (speaking) round.last = true;
+    else round.mic.abort();
+  }
+
   return {
+    finish,
+    /** Finishes, and gives the words that are still on their way to the caller. Undefined when there are none. */
+    rest(): Promise<string> | undefined {
+      finish();
+      const round = running;
+      if (!round) return undefined;
+      const words = round.rest = [] as string[];
+      return over.then(() => (round.all.signal.aborted ? '' : words.join(' ')));
+    },
     /** Does nothing when it already listens. */
     start() {
       if (running) return;
-      const own = running = new AbortController();
+      const own: Round = running = { all: new AbortController(), mic: new AbortController(), voiced: 0, lastVoice: 0, waiting: 0 };
       quiet = stop;
       changed(true);
-      over = over.then(() => listen(own.signal)).then(() => { if (running === own) void stop(); });
+      over = over.then(() => listen(own)).then(() => { if (running === own) closed(); });
     },
     stop,
   };
