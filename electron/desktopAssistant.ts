@@ -50,6 +50,8 @@ type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { shell: stri
 
 /** Longest answer text the panel accepts: the owner's answer limit (3,200 characters) with room to spare. */
 const DESKTOP_ASSISTANT_ANSWER_MAX = 3_500;
+/** Under the orb when the question itself is no longer on the screen. */
+const WAITING = 'Waiting for your answer';
 /** How long a mark the user asked for stays, unless they remove it. The window may scroll under it. */
 const HIGHLIGHT_MS = 20_000;
 /** Main-process cap on started commands for one spoken question. */
@@ -401,13 +403,15 @@ export function createDesktopAssistant(deps: {
       if (!now) return;
       // Chosen with the mouse, so nothing has to be heard any more.
       started = false;
+      working = 'agent';
       sendToOwner({ kind: 'pause', id: now.id });
       mark.pick!.choose();
     } } } : mark);
     const dismissed = () => {
       // Without its block the user would not know that something is waited for.
+      if (asked === mine) mine.goal = WAITING;
       const now = waiting();
-      if (now) update({ ...now, goal: 'Waiting for your answer' });
+      if (now) update({ ...now, goal: WAITING });
     };
     void blocks.show(screenContent({ ...view, marks: pickable }, dismissed)).then(shown => {
       if (shown || asked !== mine) return;
@@ -1157,7 +1161,7 @@ export function createDesktopAssistant(deps: {
         sendToOwner({ kind: 'discard-speech', id });
         if (blocks.visible() && isClearWord(msg.text, true)) {
           blocks.clear();
-          asked = { ...asked, goal: 'Waiting for your answer' };
+          asked = { ...asked, goal: WAITING };
           listenForTask(lastResult ?? '');
           return;
         }
@@ -1192,7 +1196,8 @@ export function createDesktopAssistant(deps: {
       && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
       sessionClock.verifyActivity();
       timeWork();
-      if ((blocks.visible() || lastResult) && isClearWord(msg.text)) {
+      // "Clear it" after an answer about the Recycle Bin is a request, so without blocks only the plain order counts.
+      if (blocks.visible() ? isClearWord(msg.text) : lastResult && isClearWord(msg.text, true)) {
         sendToOwner({ kind: 'discard-speech', id });
         blocks.clear();
         lastResult = undefined;

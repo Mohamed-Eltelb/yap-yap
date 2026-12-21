@@ -10,7 +10,7 @@ import {
   type AgentObservation,
   type AgentRiskReason,
 } from './desktopAssistantAgentActions';
-import { agentQuestion, askedReply, askedStep, type AskedQuestion } from './desktopAssistantAgentAsked';
+import { agentQuestion, askedName, askedReply, askedStep, type AskedQuestion } from './desktopAssistantAgentAsked';
 
 /** What had already happened when a step did not finish. */
 export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'opened' | 'unknown';
@@ -33,6 +33,9 @@ export type AgentDriver = {
 /** `continued`: said right after the request, so it is the rest of it. Anything later can also be a video or a caller. */
 export type AgentHeard = { text: string; continued: boolean };
 
+/** The user clicked one of the things on the screen instead of answering in words. Its name is screen text. */
+export type AgentChoice = { chose: string };
+
 export type AgentHooks = {
   /** Everything picked up while the task works, oldest first. A new array each time something is added. */
   heard?(): readonly AgentHeard[];
@@ -40,7 +43,7 @@ export type AgentHooks = {
   /** Whether the user's own words asked for a step, as the AI's raw reply. */
   asked(question: AskedQuestion, signal: AbortSignal): Promise<string | undefined>;
   /** Asks the user in words and resolves with theirs. `about` is the step in question, so that its place can be shown. */
-  ask(question: string, signal: AbortSignal, about?: { action: AgentAction; observation: AgentObservation }): Promise<string | undefined>;
+  ask(question: string, signal: AbortSignal, about?: { action: AgentAction; observation: AgentObservation }): Promise<string | AgentChoice | undefined>;
   /** `wanted`: the user has to do something. */
   progress(label: string, wanted?: true): void;
   /** The whole task in a few words, whenever the model says it. */
@@ -297,14 +300,16 @@ export async function runDesktopAssistantAgent(
     return true;
   };
 
+  /** What the user clicked when asked which one. It says what they mean, and permits nothing by itself. */
+  const chose: string[] = [];
   const isAsked = async (action: AgentAction, seen: AgentObservation, answer?: AskedQuestion['answer']): Promise<boolean> => {
     const heard = hooks.heard?.() ?? [];
     const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
     const other = heard.filter((h) => !h.continued).map((h) => h.text);
-    const step = askedStep(action, seen, own);
+    const step = askedStep(action, seen, own, chose);
     // Nobody but the user can tell. After they were asked about it, their answer counts for the step as it was asked.
     if (!step && !answer) return false;
-    const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: allowed.slice(), ...(answer ? { answer } : {}) };
+    const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: allowed.slice(), ...(chose.length ? { chose: chose.map(askedName) } : {}), ...(answer ? { answer } : {}) };
     const reply = await race((s) => hooks.asked(question, s), AGENT_CHECK_MS);
     return reply.kind === 'ok' && askedReply(reply.value, answer ? [...own, answer.reply] : own);
   };
@@ -375,6 +380,12 @@ export async function runDesktopAssistantAgent(
         if (asked.kind === 'aborted') return endedResult();
         if (asked.kind !== 'ok') return result('failed', SAY.wentWrong);
         driver.resetMouse(); // typing the answer is not the user taking over
+        if (typeof asked.value === 'object') {
+          steps++;
+          chose.push(asked.value.chose);
+          remember(`asked: ${question}`, `the user clicked the one named ${JSON.stringify(askedName(asked.value.chose))}`);
+          continue;
+        }
         const answer = oneLine(asked.value, MAX_OUTCOME_CHARS - 'user: '.length);
         if (!answer) return result('cancelled', SAY.cancelledNoAnswer);
         steps++;
@@ -416,7 +427,7 @@ export async function runDesktopAssistantAgent(
           if (answered.kind === 'aborted') return endedResult();
           if (answered.kind !== 'ok') return result('failed', SAY.wentWrong);
           driver.resetMouse();
-          const answer = oneLine(answered.value, MAX_OUTCOME_CHARS);
+          const answer = oneLine(typeof answered.value === 'string' ? answered.value : '', MAX_OUTCOME_CHARS);
           if (!answer) return result('cancelled', SAY.cancelledNoAnswer);
           yes = await isAsked(action, current, { question, reply: answer });
           if (end.signal.aborted) return endedResult();

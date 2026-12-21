@@ -34,6 +34,8 @@ export type AskedQuestion = {
   heard?: string[];
   /** The user was asked about this very step, and this is what they said. */
   answer?: { question: string; reply: string };
+  /** Names of things on the screen that the user clicked when asked which one they meant. Screen text, so never quoted as their words. */
+  chose?: string[];
 };
 
 // --- The step ----------------------------------------------------------------------------------------------------------
@@ -127,7 +129,7 @@ function fieldsOf(observation: AgentObservation, not?: AgentElement): Pick<Asked
  * The step for the check, in code's words. Where code can't tell what is pressed, it says so in general words and adds the
  * model's. Undefined when the check would be blind to what matters, so the user has to be asked.
  */
-export function askedStep(action: AgentAction, observation: AgentObservation, said: readonly string[]): AskedStep | undefined {
+export function askedStep(action: AgentAction, observation: AgentObservation, said: readonly string[], chose: readonly string[] = []): AskedStep | undefined {
   const { window, elements } = observation;
   if ([window.title, ...elements.filter((e) => (action.action === 'click' ? e.id === action.element : action.action === 'keys' && e.focused)).flatMap((e) => [e.name, e.context ?? ''])]
     .some((text) => isDisguised(judgedText(text), true))) return undefined;
@@ -148,7 +150,7 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
     else if (on && /(?:^|\+)delete$/i.test(action.combo) && on.selection !== '1 this') return undefined;
     else if (on) names = [on.name];
   }
-  if (names.length > MAX_ITEMS || names.some((name) => !name.trim() || isDisguised(judgedText(name), true) || longerThanSaid(name, said))) return undefined;
+  if (names.length > MAX_ITEMS || names.some((name) => !name.trim() || isDisguised(judgedText(name), true) || (!chose.includes(name) && longerThanSaid(name, said)))) return undefined;
   return knownStep(action, observation) ?? {
     does: shown(describeAgentAction(action, observation, 'approval'), TEXT_CHARS),
     app: shown(appOf(observation.window), APP_CHARS),
@@ -158,6 +160,9 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
     ...('effect' in action && action.effect ? { says: shown(action.effect, NAME_CHARS) } : {}),
   };
 }
+
+/** A name from the screen, as the check gets it. */
+export const askedName = (name: string): string => shown(name, NAME_CHARS);
 
 /** The question for a step nobody clearly asked for: "Shall I click Pay now in Chrome?" */
 export function agentQuestion(action: AgentAction, observation: AgentObservation): string {

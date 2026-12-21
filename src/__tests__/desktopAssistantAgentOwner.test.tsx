@@ -462,6 +462,23 @@ describe('listening while it works', () => {
     expect(of('transcribed').at(-1)).toMatchObject({ id: 'b', text: 'and leave the call' });
   });
 
+  it('goes on with the task, and listens again, after a question was answered with a click', async () => {
+    render(<Owner agent />);
+    mocks.record.mockImplementation(async () => recorder());
+    await ask('[[YAP_TASK]]');
+    const { task } = of('propose-task')[0];
+    await act(async () => emit({ kind: 'start', id: 'q', session: 's' }));
+    const question = await mocks.record.mock.results.at(-1)!.value;
+    await act(async () => emit({ kind: 'pause', id: 'q' }));
+    expect(question.cancel).toHaveBeenCalled();
+    mocks.next.mockResolvedValueOnce('{"action":"wait","seconds":1}');
+    await step(task, 'after-click');
+    expect(of('agent-reply').at(-1)).toMatchObject({ task, step: 'after-click', text: '{"action":"wait","seconds":1}' });
+    expect(of('hearing').at(-1)).toEqual({ phase: 'hearing', on: true });
+    await hear('and be quick');
+    expect(of('task-heard').at(-1)).toMatchObject({ task, text: 'and be quick' });
+  });
+
   it('never listens on without the setting', async () => {
     render(<Owner agent={false} />);
     await ask('Hello.');

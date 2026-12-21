@@ -1,8 +1,8 @@
 // The life of one agent task: the offer, the confirmation that the setting is on, the cards and questions, and the one
 // place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
 import { randomUUID } from 'node:crypto';
-import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentDriver, type AgentHeard, type AgentHooks } from './desktopAssistantAgent';
-import { modelObservation, visibleElementName, type AgentAction, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
+import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentChoice, type AgentDriver, type AgentHeard, type AgentHooks } from './desktopAssistantAgent';
+import { modelObservation, visibleElementName, type AgentAction, type AgentElement, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
 export const AGENT_CARD_MS = 45_000;
@@ -113,8 +113,10 @@ function spotOf(action: AgentAction, observation: AgentObservation): AgentRect |
   return found.length === 1 ? found[0].bounds : undefined;
 }
 
+const sameBox = (a: AgentRect, b: AgentRect) => a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
+
 /** A question or the last words of a task as they go on the screen. */
-export function agentView(action: AgentAction, observation: AgentObservation, question?: string, choose?: (answer: string) => void): AgentView {
+export function agentView(action: AgentAction, observation: AgentObservation, question?: string, choose?: (element: AgentElement) => void): AgentView {
   const find = (id?: string) => observation.elements.find(e => id !== undefined && e.id === id);
   const about = action.action === 'ask_user' ? (action.about ?? []).flatMap(id => find(id) ?? []) : [];
   const names = about.map(visibleElementName);
@@ -135,7 +137,7 @@ export function agentView(action: AgentAction, observation: AgentObservation, qu
     notes: [...(question ? [{ ...(action.action === 'ask_user' && action.title ? { title: action.title } : {}), text: question, ...(near ? { near } : {}) }] : []), ...notes],
     marks: action.action === 'done'
       ? (action.notes ?? []).flatMap(({ element }) => find(element)?.bounds ?? []).map(box => ({ box }))
-      : boxes.map((box, i) => ({ box, ...(choice ? { pick: { name: names[i], choose: () => choose(`the one called “${names[i]}”`) } } : {}) })),
+      : boxes.map((box, i) => ({ box, ...(choice ? { pick: { name: names[i], choose: () => choose(about[i]) } } : {}) })),
   };
 }
 
@@ -185,6 +187,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     };
     show('Looking at the window');
 
+    let driver: AgentDriver | undefined;
     const hooks: AgentHooks = {
       now: () => performance.now(),
       progress: show,
@@ -227,14 +230,14 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         ask();
       }),
       ask: (question, signal, about) => new Promise(resolve => {
-        const done = (text?: string) => {
+        const done = (answer?: string | AgentChoice) => {
           if (task.question !== open) return;
           task.question = undefined;
           if (current === task) host.closeView();
           clearTimeout(timer);
           // The panel still shows the question, and the next look at the window takes a moment.
-          if (text !== undefined) show('Looking at the window');
-          resolve(text);
+          if (answer !== undefined) show('Looking at the window');
+          resolve(answer);
         };
         const open = { done, speaking: false, late: false };
         // The minute is for silence, so an answer that has begun may still finish.
@@ -245,7 +248,28 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         }, AGENT_QUESTION_MS);
         task.question = open;
         signal.addEventListener('abort', () => done(), { once: true });
-        host.listen(question, about ? agentView(about.action, about.observation, question, done) : { hwnd: '', notes: [{ text: question }], marks: [] }, task.goal);
+        const put = (observation: AgentObservation, action: AgentAction) =>
+          host.listen(question, agentView(action, observation, question, element => void choose(element, observation, action)), task.goal);
+        /** The list may have scrolled under the frame, so the click counts only if the same thing is still in it. */
+        const choose = async (element: AgentElement, observation: AgentObservation, action: AgentAction) => {
+          if (task.question !== open) return;
+          show('Looking at the window');
+          const now = await driver?.observe(signal).catch(() => undefined);
+          if (task.question !== open || signal.aborted) return;
+          const here = now?.window.hwnd === observation.window.hwnd ? now : undefined;
+          const again = (e: AgentElement) => {
+            const same = here?.elements.filter(other => other.name === e.name && other.kind === e.kind) ?? [];
+            return same.length === 1 ? same[0] : undefined;
+          };
+          const found = again(element);
+          if (found && sameBox(found.bounds, element.bounds)) { done({ chose: element.name }); return; }
+          // Asked once more, with the frames where the things are now. What can't be seen any more gets none.
+          if (action.action !== 'ask_user') return;
+          const about = (action.about ?? []).flatMap(id => observation.elements.filter(e => e.id === id)).flatMap(e => again(e)?.id ?? []);
+          put(here ?? { ...observation, elements: [] }, { ...action, about, notes: undefined });
+        };
+        if (about) put(about.observation, about.action);
+        else host.listen(question, { hwnd: '', notes: [{ text: question }], marks: [] }, task.goal);
       }),
     };
 
@@ -253,16 +277,16 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     let fromScreen: true | undefined;
     let view: AgentView | undefined;
     try {
-      const driver = host.createDriver(task.destinations);
+      const used = driver = host.createDriver(task.destinations);
       const watched: AgentDriver = {
-        observe: signal => driver.observe(signal),
-        userMovedMouse: () => driver.userMovedMouse(),
-        resetMouse: () => driver.resetMouse(),
+        observe: signal => used.observe(signal),
+        userMovedMouse: () => used.userMovedMouse(),
+        resetMouse: () => used.resetMouse(),
         act: async (action, observation, signal) => {
           if (signal.aborted || current !== task) return { ok: false, kind: 'failed', reason: 'Stopped.' };
           task.acting = true;
           try {
-            const result = await driver.act(action, observation, signal);
+            const result = await used.act(action, observation, signal);
             task.already = result.ok ? undefined : result.already ?? task.already;
             return result;
           } finally {

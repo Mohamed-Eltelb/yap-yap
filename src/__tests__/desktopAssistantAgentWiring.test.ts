@@ -520,7 +520,7 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       const id = t.turnId();
       await t.onPage(page, 'pick', scene.marks[1].id);
       expect(t.of('pause')).toContainEqual({ kind: 'pause', id });
-      expect(t.of('agent-step').at(-1)).toMatchObject({ steps: [{ outcome: 'user: the one called “Leave call”' }] });
+      expect(t.of('agent-step').at(-1)).toMatchObject({ steps: [{ outcome: 'the user clicked the one named "Leave call"' }] });
       expect(t.scene(page)).toBeNull();
       expect(t.state()).toMatchObject({ activity: 'acting' });
     });
@@ -531,6 +531,10 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       await t.onPage(page, 'dismiss', scene.marks[0].id);
       expect(t.scene(page)).toMatchObject({ blocks: [{ text: 'Which one?' }], marks: [{ pick: 'Leave call' }] });
       await t.onPage(page, 'dismiss', scene.blocks[0].id);
+      expect(t.state()).toMatchObject({ phase: 'starting', goal: 'Waiting for your answer' });
+      // Still so when nothing was understood and it listens again.
+      for (const phase of ['listening', 'thinking', 'empty-turn']) t.tell({ phase, id: t.turnId() });
+      await vi.advanceTimersByTimeAsync(4_000);
       expect(t.state()).toMatchObject({ phase: 'starting', goal: 'Waiting for your answer' });
       expect(t.of('agent-end')).toEqual([]);
     });
@@ -545,6 +549,16 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       t.say('the first one');
       await flush();
       expect(t.of('agent-step').at(-1)).toMatchObject({ steps: [{ outcome: 'user: the first one' }] });
+    });
+
+    it('takes “clear it” as a request unless there is something on the screen to clear', async () => {
+      const t = setup();
+      await t.begin();
+      await t.decide({ action: 'done', message: 'The Recycle Bin has 3 files.' });
+      const asks = t.of('ask').length;
+      t.say('clear it');
+      await flush();
+      expect(t.of('ask')).toHaveLength(asks + 1);
     });
 
     it('says the question in the panel when the page can’t show it', async () => {
