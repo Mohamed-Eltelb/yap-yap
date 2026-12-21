@@ -1,5 +1,6 @@
 import type { DesktopAssistantDiagnostic, DesktopAssistantSettings } from './desktopAssistantActions';
 import type { AgentStep } from './desktopAssistantAgent';
+import type { AskedQuestion } from './desktopAssistantAgentAsked';
 import type { ModelObservation } from './desktopAssistantAgentActions';
 import type { HudHitRect } from './hudBounds';
 import type { HighlightLayout } from './desktopAssistantHighlightGeometry';
@@ -10,21 +11,12 @@ export const ASSISTANT_REGION_MAX_DATA_URL = 4_000_000;
 export type AssistantAttachment = { thumb: string; destination?: string };
 
 /** Where a task's requests go, as the user reads it. Frozen when the task starts. */
-export type AgentDestinations = { text: string; image?: string };
+export type AgentDestinations = { text: string; image?: string;
+  /** The model that decides reads pictures itself, so it gets one with every step. Otherwise only when a window tells little. */
+  sees?: true };
 
-/** A card from agent mode. Everything in it is shown as plain text: much of it comes from the screen or the model. */
-export type AgentCard = {
-  kind: 'offer' | 'step';
-  /** What the model says this step does. */
-  says?: string;
-  /** The whole text that will be typed, with line breaks and hidden characters made visible. */
-  text?: string;
-  /** What is in the field that Enter acts on, written out the same way. */
-  field?: string;
-  notes: string[];
-  /** On the offer: where the task would send things. The panel writes out what is sent. */
-  destinations?: AgentDestinations;
-};
+/** The offer to turn tasks on. The panel writes out what is sent. Steps never show a card. */
+export type AgentCard = { kind: 'offer'; destinations: AgentDestinations };
 
 export const DESKTOP_ASSISTANT_SHORTCUTS = ['off', 'Control+Shift+F10', 'Control+Shift+F11'] as const;
 export type DesktopAssistantShortcut = (typeof DESKTOP_ASSISTANT_SHORTCUTS)[number];
@@ -40,10 +32,12 @@ export type AssistantPanelState =
       task?: true; offer?: { title: string; token: string }; attachment?: AssistantAttachment }
   | { phase: 'thinking'; id: string; activity?: 'searching' | 'opening' | 'answering' | 'running' | 'acting'; targetLabel?: string; message?: string; plain?: true;
       /** Where the running task's requests go. */
-      destinations?: AgentDestinations; attachment?: AssistantAttachment }
+      destinations?: AgentDestinations; attachment?: AssistantAttachment;
+      /** The microphone is on while this works. */
+      hearing?: boolean }
   | { phase: 'error' | 'ended'; id: string; message: string }
   | { phase: 'marking'; id: string }
-  | { phase: 'preview'; id: string; token: string; title: string; command: string; opening?: boolean; click?: boolean; run?: true;
+  | { phase: 'preview'; id: string; token: string; title: string; command: string; run?: true;
       /** The command is not on the read-only allowlist, so it may change the PC. */
       changes?: true; agent?: AgentCard };
 
@@ -66,7 +60,11 @@ export type AssistantOwnerEvent =
   /** The user pressed "Turn on". The owner answers with an agent-setting that carries the nonce, once the setting is saved. */
   | { kind: 'enable-agent'; id: string; session: string; task: string; nonce: string }
   /** Ask the task's frozen provider for the next action. `step` comes back with the reply. */
-  | { kind: 'agent-step'; id: string; session: string; task: string; step: string; request: string; steps: AgentStep[]; observation: ModelObservation; pngDataUrl?: string }
+  | { kind: 'agent-step'; id: string; session: string; task: string; step: string; request: string; steps: AgentStep[]; observation: ModelObservation; pngDataUrl?: string;
+      /** Picked up by the microphone while the task works. */
+      heard?: string[] }
+  /** Ask the same provider whether the user's words asked for a step. The answer is an agent-reply too. */
+  | { kind: 'agent-check'; id: string; session: string; task: string; step: string; question: AskedQuestion }
   /** The task is over, however it ended: stop its request and forget its frozen provider. */
   | { kind: 'agent-end'; task: string;
       /** The user said "Not now" to the offer, so it is not made again in this session. */
@@ -94,6 +92,12 @@ export type AssistantOwnerUpdate =
   | { phase: 'agent-setting'; on: boolean; destinations?: AgentDestinations; confirms?: string }
   /** The model says the request is an on-screen task. `task` is a fresh id; the task itself is always the user's own words. */
   | { phase: 'propose-task' | 'task-offer'; id: string; task: string; destinations: AgentDestinations }
+  /** The microphone is on, or off again, while the assistant works. */
+  | { phase: 'hearing'; on: boolean }
+  /** The rest of a request that went on after a short pause. */
+  | { phase: 'transcribed-more'; id: string; text: string }
+  /** Words picked up while the task works. */
+  | { phase: 'task-heard'; id: string; task: string; text: string }
   | { phase: 'agent-reply'; id: string; task: string; step: string; text?: string }
   | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' | 'full' };
 

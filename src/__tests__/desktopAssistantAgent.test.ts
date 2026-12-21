@@ -6,10 +6,12 @@ import {
   runDesktopAssistantAgent,
   type AgentActResult,
   type AgentDriver,
+  type AgentHeard,
   type AgentHooks,
   type AgentResult,
   type AgentStep,
 } from '../../electron/desktopAssistantAgent';
+import type { AskedQuestion } from '../../electron/desktopAssistantAgentAsked';
 import { describeAgentAction, type AgentAction, type AgentElement, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
 
 const box = { left: 0, top: 0, right: 10, bottom: 10 };
@@ -29,6 +31,9 @@ const passwordPage: AgentObservation = {
 const SAFE = '{"action":"click","element":"e1","risky":false,"english":"Play","effect":"Play the song"}';
 const SAFE_ACTION: AgentAction = { action: 'click', element: 'e1' };
 const RISKY = '{"action":"click_at","x":5,"y":6}';
+/** The user's request in these tests is "do it", so this quotes them. */
+const ASKED = '{"verdict":"asked","words":"do it"}';
+const NOT_ASKED = '{"verdict":"not_asked","words":""}';
 const done = (message: string) => JSON.stringify({ action: 'done', message });
 
 type Decide = string | undefined | ((signal: AbortSignal, steps: AgentStep[]) => Promise<string | undefined>);
@@ -37,6 +42,8 @@ type Setup = { driver?: Partial<AgentDriver>; hooks?: Partial<AgentHooks>; obser
 
 // Every listener the loop puts on the caller's signal must be taken off again.
 const liveListeners = new Set<unknown>();
+
+const SILENCE: readonly AgentHeard[] = [];
 
 function setup(script: Decide[], o: Setup = {}) {
   const control = new AbortController();
@@ -65,12 +72,13 @@ function setup(script: Decide[], o: Setup = {}) {
       const reply = script[next++];
       return typeof reply === 'function' ? reply(signal, steps) : reply;
     }),
-    approve: vi.fn(async (..._args: [AgentAction, string, AgentObservation, AbortSignal]): Promise<'yes' | 'no' | 'expired'> => 'yes'),
-    ask: vi.fn(async (_q: string, _s: AbortSignal): Promise<string | undefined> => undefined),
+    asked: vi.fn(async (_question: AskedQuestion, _s: AbortSignal): Promise<string | undefined> => ASKED),
+    ask: vi.fn(async (..._args: Parameters<AgentHooks['ask']>): Promise<string | undefined> => undefined),
+    heard: vi.fn((): readonly AgentHeard[] => SILENCE),
     progress: vi.fn((_label: string) => undefined),
     now: () => Date.now(),
     ...o.hooks,
-  } as MockOf<AgentHooks>;
+  } as MockOf<Required<AgentHooks>>;
   const run = () => runDesktopAssistantAgent('do it', driver, hooks, signal);
   return { control, driver, hooks, run };
 }
@@ -128,47 +136,78 @@ describe('runDesktopAssistantAgent', () => {
   });
 
   describe('risk', () => {
-    it.each(['no', 'expired'] as const)('cancels the task when the card answer is %s, and never acts', async (answer) => {
-      const t = setup([RISKY, done('ok')], { hooks: { approve: vi.fn(async () => answer) } });
-      const result = await t.run();
-      expect(result.outcome).toBe('cancelled');
-      expect(result.message).toMatch(/Nothing else was done\.$/);
-      expect(t.driver.act).not.toHaveBeenCalled();
+    const asks = (answers: (string | undefined)[], checks: string[] = []) => ({
+      asked: vi.fn(async () => checks.shift() ?? NOT_ASKED), ask: vi.fn(async () => answers.shift()),
     });
 
-    it('treats anything but a clear yes as a no', async () => {
-      const t = setup([RISKY], { hooks: { approve: vi.fn(async () => 'maybe' as unknown as 'yes') } });
-      expect((await t.run()).outcome).toBe('cancelled');
-      expect(t.driver.act).not.toHaveBeenCalled();
-    });
-
-    it('acts after a yes, on the same action and observation that were approved', async () => {
+    it('does what the user asked for without a question, on the action and window that were checked', async () => {
       const t = setup([RISKY, done('ok')]);
       await expect(t.run()).resolves.toMatchObject({ outcome: 'done', steps: 2 });
-      expect(t.hooks.approve).toHaveBeenCalledTimes(1);
-      expect(t.driver.act).toHaveBeenCalledTimes(1);
-      const [approved, approvalLabel, approvedObservation] = t.hooks.approve.mock.calls[0];
-      const [acted, actedObservation] = t.driver.act.mock.calls[0];
-      expect(acted).toBe(approved);
-      expect(actedObservation).toBe(approvedObservation);
-      expect(actedObservation).toBe(page);
-      // The card and the progress line use their own wording.
-      expect(approvalLabel).toBe(describeAgentAction(approved, page, 'approval'));
-      expect(t.hooks.progress).toHaveBeenCalledWith(describeAgentAction(approved, page, 'progress'));
-      expect(approvalLabel).not.toBe(describeAgentAction(approved, page, 'progress'));
+      expect(t.hooks.asked).toHaveBeenCalledOnce();
+      expect(t.hooks.asked.mock.calls[0][0]).toMatchObject({ said: ['do it'], allowed: [] });
+      expect(t.hooks.ask).not.toHaveBeenCalled();
+      expect(t.driver.act).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'click_at' }), page, expect.anything());
     });
 
-    it('asks when the model flags a safe step as risky, but never skips a card the code asks for', async () => {
-      const t = setup(['{"action":"click","element":"e1","risky":true,"english":"Play","effect":"Play the song"}', RISKY, done('ok')]);
+    it('tells the next check what was already done because of the same words', async () => {
+      const t = setup([RISKY, RISKY, done('ok')]);
       await t.run();
-      expect(t.hooks.approve).toHaveBeenCalledTimes(2);
+      expect(t.hooks.asked.mock.calls[1][0].allowed).toEqual([describeAgentAction({ action: 'click_at', x: 5, y: 6 }, page, 'approval')]);
+    });
+
+    it.each(['not json', undefined, '{"verdict":"asked","words":"something nobody said"}'])('asks when the check says %j', async (reply) => {
+      const t = setup([RISKY], { hooks: { asked: vi.fn(async () => reply) } });
+      expect((await t.run()).outcome).toBe('cancelled');
+      expect(t.hooks.ask).toHaveBeenCalledOnce();
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('asks in words what the user did not ask for, and acts after a yes', async () => {
+      const hooks = asks(['yeah go on'], [NOT_ASKED, '{"verdict":"asked","words":"yeah go on"}']);
+      const t = setup(['{"action":"click_at","x":5,"y":6,"risky":true,"english":"Pay","effect":"Pay for the order"}', done('ok')], { hooks });
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+      expect(t.hooks.ask).toHaveBeenCalledExactlyOnceWith('Shall I pay for the order?', expect.anything(), { action: expect.objectContaining({ x: 5 }), observation: page });
+      expect(t.hooks.asked.mock.calls[1][0].answer).toEqual({ question: 'Shall I pay for the order?', reply: 'yeah go on' });
+      expect(t.driver.act).toHaveBeenCalledOnce();
+    });
+
+    it('does not act on any other answer, and lets the model go on with it', async () => {
+      const t = setup([RISKY, done('ok')], { hooks: asks(['no, the other one']) });
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+      expect(t.driver.act).not.toHaveBeenCalled();
+      expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: expect.stringMatching(/^asked: Shall I /), outcome: 'not done. user: no, the other one' }]);
+    });
+
+    it('cancels when nobody answers', async () => {
+      const t = setup([RISKY], { hooks: asks([undefined]) });
+      expect(await t.run()).toMatchObject({ outcome: 'cancelled', message: "I didn't get an answer, so I cancelled. Nothing else was done." });
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, string]>([
+      ['opening an app', '{"action":"open_app","name":"Paint"}'],
+      ['a control nobody can name', '{"action":"click_at","x":5,"y":6,"risky":false,"english":"Channel","effect":"Open the channel"}'],
+      ['pasting', '{"action":"keys","combo":"ctrl+v"}'],
+      ['a shortcut', '{"action":"keys","combo":"ctrl+shift+k"}'],
+    ])('neither checks nor asks for %s', async (_name, reply) => {
+      const t = setup([reply, done('ok')], { observation: { ...page, elements: [el({ id: 'e1', name: 'Notes', editable: true, focused: true, value: 'x' })] } });
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+      expect(t.hooks.asked).not.toHaveBeenCalled();
+      expect(t.hooks.ask).not.toHaveBeenCalled();
+      expect(t.driver.act).toHaveBeenCalledOnce();
+    });
+
+    it('checks when the model flags a safe step as risky', async () => {
+      const t = setup(['{"action":"click","element":"e1","risky":true,"english":"Play","effect":"Play the song"}', done('ok')]);
+      await t.run();
+      expect(t.hooks.asked).toHaveBeenCalledOnce();
     });
 
     it('refuses Enter where typed text is run, tells the model, and lets it try another way', async () => {
       const explorer: AgentObservation = { ...page, window: { hwnd: '1', title: 'Files', process: 'explorer' }, elements: [el({ id: 'e1', name: 'Address Bar', automationId: 'TextBox', editable: true, focused: true, value: 'cmd' })] };
       const t = setup(['{"action":"keys","combo":"enter"}', done('ok')], { observation: explorer });
       expect((await t.run()).outcome).toBe('done');
-      expect(t.hooks.approve).not.toHaveBeenCalled();
+      expect(t.hooks.ask).not.toHaveBeenCalled();
       expect(t.driver.act).not.toHaveBeenCalled();
       expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: 'Pressing Enter in Explorer', outcome: expect.stringMatching(/^failed: .*click it in File Explorer/) }]);
       const stubborn = setup(Array(5).fill('{"action":"keys","combo":"enter"}'), { observation: explorer });
@@ -181,16 +220,74 @@ describe('runDesktopAssistantAgent', () => {
       expect(result.outcome).toBe('failed');
       expect(result.message).toMatch(/password/i);
       expect(result.message).toMatch(/terminal/i);
-      expect(t.hooks.approve).not.toHaveBeenCalled();
+      expect(t.hooks.ask).not.toHaveBeenCalled();
       expect(t.driver.act).not.toHaveBeenCalled();
     });
 
-    it('stops at the card when a stop arrives, and sends nothing', async () => {
-      const t = setup([RISKY], { hooks: { approve: vi.fn(() => new Promise<'yes'>(() => undefined)) } });
+    it('stops at the check when a stop arrives, and sends nothing', async () => {
+      const t = setup([RISKY], { hooks: { asked: vi.fn(() => new Promise<string>(() => undefined)) } });
       const run = await start(t);
       t.control.abort();
       await expect(run.promise).resolves.toMatchObject({ outcome: 'stopped' });
       expect(t.driver.act).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('what is heard while it works', () => {
+    it('counts the rest of the request as permission, and anything later only as something to weigh', async () => {
+      const heard = [{ text: 'and send it', continued: true }, { text: 'buy it now', continued: false }];
+      const t = setup([RISKY, done('ok')], { hooks: { heard: vi.fn(() => heard) } });
+      await t.run();
+      expect(t.hooks.asked.mock.calls[0][0]).toMatchObject({ said: ['do it', 'and send it'], heard: ['buy it now'] });
+    });
+
+    it('checks once more when something was said during the check', async () => {
+      let heard: AgentHeard[] = [];
+      const asked = vi.fn(async () => {
+        if (heard.length) return NOT_ASKED;
+        heard = [{ text: 'no wait, not that one', continued: false }];
+        return ASKED;
+      });
+      const t = setup([RISKY], { hooks: { asked, heard: vi.fn(() => heard) } });
+      expect((await t.run()).outcome).toBe('cancelled');
+      expect(asked).toHaveBeenCalledTimes(2);
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('steps planned ahead', () => {
+    const field: AgentObservation = { ...page, elements: [el({ id: 'e1', name: 'Notes', editable: true, focused: true, value: 'x' })] };
+    const plan = (next: object[]) => JSON.stringify({ action: 'type', element: 'e1', text: 'a', next });
+
+    it('carries them out without asking the AI again, each after a new look', async () => {
+      const t = setup([plan([{ action: 'keys', combo: 'tab' }, { action: 'type', text: 'b' }]), done('ok')], { observation: field });
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'done', steps: 4 });
+      expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+      expect(t.driver.observe).toHaveBeenCalledTimes(4);
+      expect(t.driver.act).toHaveBeenCalledTimes(3);
+    });
+
+    it.each<[string, object]>([
+      ['a click', { action: 'click', element: 'e1' }], ['a named element', { action: 'type', element: 'e1', text: 'b' }], ['more plans', { action: 'keys', combo: 'tab', next: [] }],
+    ])('drops a plan with %s in it', async (_name, step) => {
+      const t = setup([plan([step]), done('ok')], { observation: field });
+      await t.run();
+      expect(t.driver.act).toHaveBeenCalledOnce();
+    });
+
+    it('drops them when a step failed, another window is in front, or the user said something', async () => {
+      const next = [{ action: 'keys', combo: 'tab' }];
+      const failed = setup([plan(next), done('ok')], { observation: field, driver: { act: vi.fn(async () => ({ ok: false, kind: 'failed', reason: 'x' }) as const) } });
+      await failed.run();
+      expect(failed.driver.act).toHaveBeenCalledOnce();
+      const other = { ...field, window: { ...field.window, hwnd: '2' } };
+      const changed = setup([plan(next), done('ok')], { driver: { observe: vi.fn<AgentDriver['observe']>().mockResolvedValueOnce(field).mockResolvedValue(other) } });
+      await changed.run();
+      expect(changed.driver.act).toHaveBeenCalledOnce();
+      let heard: AgentHeard[] = [];
+      const spoken = setup([plan(next), done('ok')], { observation: field, driver: { act: vi.fn(async () => { heard = [{ text: 'use the other one', continued: false }]; return { ok: true } as const; }) }, hooks: { heard: vi.fn(() => heard) } });
+      await spoken.run();
+      expect(spoken.driver.act).toHaveBeenCalledOnce();
     });
   });
 
@@ -229,22 +326,43 @@ describe('runDesktopAssistantAgent', () => {
   });
 
   describe('the user takes over', () => {
-    it('stops when the mouse moved before a safe step', async () => {
+    /** The mouse is moved until `still` is called. */
+    const moving = () => {
+      let moved = true;
+      return { still: () => { moved = false; }, userMovedMouse: vi.fn(() => moved) };
+    };
+
+    it('asks for the mouse, waits until it is left alone, looks again and goes on', async () => {
+      const mouse = moving();
+      const t = setup([SAFE, SAFE, done('ok')], { driver: { userMovedMouse: mouse.userMovedMouse } });
+      const run = await start(t);
+      expect(t.hooks.progress).toHaveBeenLastCalledWith('Please leave the mouse still so I can work');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(t.driver.act).not.toHaveBeenCalled();
+      mouse.still();
+      await vi.advanceTimersByTimeAsync(700);
+      await expect(run.promise).resolves.toMatchObject({ outcome: 'done', steps: 2 });
+      expect(t.driver.observe).toHaveBeenCalledTimes(3);
+      expect(t.driver.act).toHaveBeenCalledOnce();
+    });
+
+    it('does not count the time the user has the mouse, and can be stopped meanwhile', async () => {
       const t = setup([SAFE], { driver: { userMovedMouse: vi.fn(() => true) } });
-      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: STOPPED, steps: 0 });
+      const run = await start(t);
+      await vi.advanceTimersByTimeAsync(AGENT_MAX_MS + 60_000);
+      expect(run.settled()).toBe(false);
+      t.control.abort();
+      await expect(run.promise).resolves.toMatchObject({ outcome: 'stopped', message: STOPPED });
       expect(t.driver.act).not.toHaveBeenCalled();
     });
 
-    it('stops when the mouse moved after an approved step too', async () => {
-      const t = setup([RISKY], { driver: { userMovedMouse: vi.fn(() => true) } });
-      await expect(t.run()).resolves.toMatchObject({ outcome: 'stopped', message: STOPPED });
-      expect(t.hooks.approve).toHaveBeenCalledTimes(1);
-      expect(t.driver.act).not.toHaveBeenCalled();
-    });
-
-    it('stops when act reports that the mouse moved', async () => {
-      const t = setup([SAFE, done('ok')], { driver: { act: vi.fn(async () => ({ ok: false, kind: 'moved', reason: 'The mouse moved' }) as const) } });
-      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: STOPPED, steps: 1 });
+    it('goes on after a step that the mouse cut short, and tells the model how far it got', async () => {
+      const act = vi.fn<AgentDriver['act']>().mockResolvedValueOnce({ ok: false, kind: 'moved', reason: 'The mouse moved.', already: 'typed' }).mockResolvedValue({ ok: true });
+      const t = setup([SAFE, done('ok')], { driver: { act } });
+      const run = await start(t);
+      await vi.advanceTimersByTimeAsync(700);
+      await expect(run.promise).resolves.toMatchObject({ outcome: 'done' });
+      expect(t.hooks.decide.mock.calls[1][1][0].outcome).toBe('interrupted, the user moved the mouse: The mouse moved. Part of the text was already typed.');
     });
 
     const result = (kind: 'window' | 'stale', already?: 'typed') => ({ ok: false, kind, reason: 'Something is different', ...(already ? { already } : {}) }) as const;
@@ -258,10 +376,10 @@ describe('runDesktopAssistantAgent', () => {
       expect(t.driver.observe).toHaveBeenCalledTimes(4);
     });
 
-    it('gives a control that keeps changing the same limit, so it cannot ask 15 times', async () => {
+    it('gives a control that keeps changing the same limit, so it cannot go on for ever', async () => {
       const t = setup(Array(15).fill(RISKY), { driver: { act: vi.fn(async () => result('stale')) } });
       await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The screen kept changing, so I stopped.', steps: 4 });
-      expect(t.hooks.approve).toHaveBeenCalledTimes(4);
+      expect(t.hooks.asked).toHaveBeenCalledTimes(4);
       // Taking turns does not get around it, and a step that worked starts the count again.
       const kinds: AgentActResult[] = [result('stale'), result('window'), result('stale'), { ok: true }, result('window'), result('stale'), result('window'), result('stale')];
       const mixed = setup(Array(15).fill(SAFE), { driver: { act: vi.fn(async () => kinds.shift()!) } });
@@ -290,28 +408,7 @@ describe('runDesktopAssistantAgent', () => {
       expect(observe).toHaveBeenCalledTimes(4);
       expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('open_app, switch_to, ask_user, done');
       expect(t.driver.act).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'open_app' }), own, expect.anything());
-      expect(t.hooks.approve).not.toHaveBeenCalled();
-    });
-
-    it('does not mistake the approval click for a takeover', async () => {
-      const log: string[] = [];
-      let moved = false;
-      const t = setup([RISKY, done('ok')], {
-        driver: {
-          resetMouse: vi.fn(() => void ((moved = false), log.push('reset'))),
-          userMovedMouse: vi.fn(() => (log.push('moved?'), moved)),
-          act: vi.fn(async () => (log.push('act'), { ok: true }) as AgentActResult),
-        },
-        hooks: {
-          approve: vi.fn(async () => {
-            log.push('approve');
-            moved = true; // the user's own click on the card
-            return 'yes' as const;
-          }),
-        },
-      });
-      await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
-      expect(log).toEqual(['reset', 'approve', 'reset', 'moved?', 'act']);
+      expect(t.hooks.ask).not.toHaveBeenCalled();
     });
 
     it('does not mistake typing an answer for a takeover', async () => {
@@ -334,13 +431,6 @@ describe('runDesktopAssistantAgent', () => {
       expect(log).toEqual(['reset', 'ask', 'reset', 'moved?']);
     });
 
-    it('stops when the mouse moves while the progress line is shown', async () => {
-      let moved = false;
-      const t = setup([SAFE], { driver: { userMovedMouse: vi.fn(() => moved) }, hooks: { progress: vi.fn(() => void (moved = true)) } });
-      await expect(t.run()).resolves.toMatchObject({ outcome: 'stopped', message: STOPPED });
-      expect(t.driver.act).not.toHaveBeenCalled();
-    });
-
     it('checks the stop signal and the mouse right before acting, after the last thing that could change them', async () => {
       // The progress line is the last hook before act: a stop arriving there must still win.
       let control: AbortController | undefined;
@@ -352,10 +442,10 @@ describe('runDesktopAssistantAgent', () => {
   });
 
   describe('the clock', () => {
-    // now() jumps past the 3 minutes while the model is deciding, before the timer has had a chance to fire.
+    // now() jumps past the time limit while the model is deciding, before the timer has had a chance to fire.
     const jumping = (script: (jump: () => void) => Decide[], o: Setup = {}) => {
       let offset = 0;
-      const jump = () => void (offset = 200_000);
+      const jump = () => void (offset = AGENT_MAX_MS + 1);
       return setup(script(jump), { ...o, hooks: { now: () => Date.now() + offset, ...o.hooks } });
     };
     const late = (jump: () => void, reply: string): Decide => async () => (jump(), reply);
@@ -367,10 +457,10 @@ describe('runDesktopAssistantAgent', () => {
       expect(t.driver.act).not.toHaveBeenCalled();
     });
 
-    it('does not open a card once the time is used up, so nothing is acted on after a yes either', async () => {
+    it('does not ask about a risky step once the time is used up', async () => {
       const t = jumping((jump) => [late(jump, RISKY)]);
       expect((await t.run()).outcome).toBe('failed');
-      expect(t.hooks.approve).not.toHaveBeenCalled();
+      expect(t.hooks.ask).not.toHaveBeenCalled();
       expect(t.driver.act).not.toHaveBeenCalled();
     });
 
@@ -388,9 +478,8 @@ describe('runDesktopAssistantAgent', () => {
 
     it('lets a deadline win over a mouse move at the same moment', async () => {
       const t = jumping((jump) => [late(jump, SAFE)], { driver: { userMovedMouse: vi.fn(() => true) } });
-      const result = await t.run();
-      expect(result.outcome).toBe('failed');
-      expect(t.driver.act).not.toHaveBeenCalled();
+      expect((await t.run()).outcome).toBe('failed');
+      expect(t.driver.userMovedMouse).not.toHaveBeenCalled();
     });
 
     it('lets a stop win over a mouse move, without even asking the mouse', async () => {
@@ -409,7 +498,7 @@ describe('runDesktopAssistantAgent', () => {
           now: () => Date.now() + offset,
           progress: vi.fn(() => {
             control?.abort();
-            offset = 200_000;
+            offset = AGENT_MAX_MS + 1;
           }),
         },
       });
@@ -419,7 +508,7 @@ describe('runDesktopAssistantAgent', () => {
   });
 
   describe('what the driver reports', () => {
-    it('re-observes after a stale target, counts the step, and asks again instead of reusing the approval', async () => {
+    it('re-observes after a stale target, counts the step, and checks again instead of reusing the permission', async () => {
       const act = vi
         .fn<AgentDriver['act']>()
         .mockResolvedValueOnce({ ok: false, kind: 'stale', reason: 'The button changed' })
@@ -428,7 +517,7 @@ describe('runDesktopAssistantAgent', () => {
       const result = await t.run();
       expect(result).toMatchObject({ outcome: 'done', steps: 3 });
       expect(t.driver.observe).toHaveBeenCalledTimes(3);
-      expect(t.hooks.approve).toHaveBeenCalledTimes(2);
+      expect(t.hooks.asked).toHaveBeenCalledTimes(2);
       expect(act).toHaveBeenCalledTimes(2);
       expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('The button changed');
     });
@@ -481,8 +570,6 @@ describe('runDesktopAssistantAgent', () => {
       expect(result.message).toBe("That didn't work after a few tries, so I stopped. Part of the text was already typed.");
       expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('already typed');
 
-      const moved = setup([SAFE, done('ok')], { driver: { act: vi.fn(async () => ({ ok: false, kind: 'moved', reason, already }) as const) } });
-      await expect(moved.run()).resolves.toMatchObject({ message: 'Stopped. Part of the text was already typed.' });
       // It is still true when a later step ends the task, until a step worked.
       const half = vi.fn<AgentDriver['act']>().mockResolvedValueOnce({ ok: false, kind: 'stale', reason, already });
       await expect(setup([SAFE, undefined], { driver: { act: half } }).run()).resolves.toMatchObject({ message: expect.stringMatching(/Part of the text was already typed\.$/) });
@@ -621,35 +708,37 @@ describe('runDesktopAssistantAgent', () => {
   });
 
   describe('limits', () => {
-    it('stops after 15 acts even when the model never says done', async () => {
-      const t = setup(Array<Decide>(16).fill(SAFE));
-      const result = await t.run();
-      expect(AGENT_MAX_STEPS).toBe(15);
-      expect(result).toMatchObject({ outcome: 'failed', steps: 15 });
-      expect(t.driver.act).toHaveBeenCalledTimes(15);
+    it('stops after 100 acts even when the model never says done', async () => {
+      const t = setup(Array.from({ length: 101 }, (_, i): Decide => (i % 2 ? SAFE : '{"action":"scroll","direction":"down"}')));
+      expect(AGENT_MAX_STEPS).toBe(100);
+      expect(await t.run()).toMatchObject({ outcome: 'failed', steps: 100 });
+      expect(t.driver.act).toHaveBeenCalledTimes(100);
     });
 
-    it('does not count time spent waiting on a card', async () => {
-      const approve = vi.fn(() => new Promise<'yes'>((resolve) => setTimeout(() => resolve('yes'), 200_000)));
-      const t = setup([RISKY, done('ok')], { hooks: { approve } });
-      const run = await start(t);
-      await vi.advanceTimersByTimeAsync(200_000);
-      await expect(run.promise).resolves.toMatchObject({ outcome: 'done' });
+    it('stops when the same step is done over and over', async () => {
+      const t = setup(Array<Decide>(50).fill(SAFE));
+      expect(await t.run()).toMatchObject({ outcome: 'failed', steps: 12 });
+    });
+
+    it('tells the model the last 30 steps', async () => {
+      const t = setup([...Array.from({ length: 40 }, (_, i): Decide => (i % 2 ? SAFE : '{"action":"scroll","direction":"down"}')), done('ok')]);
+      await t.run();
+      expect(t.hooks.decide.mock.calls.at(-1)![1]).toHaveLength(30);
     });
 
     it('does not count time spent waiting on a question', async () => {
-      const ask = vi.fn(() => new Promise<string>((resolve) => setTimeout(() => resolve('first'), 200_000)));
+      const ask = vi.fn(() => new Promise<string>((resolve) => setTimeout(() => resolve('first'), AGENT_MAX_MS + 1_000)));
       const t = setup(['{"action":"ask_user","question":"Which?"}', done('ok')], { hooks: { ask } });
       const run = await start(t);
-      await vi.advanceTimersByTimeAsync(200_000);
+      await vi.advanceTimersByTimeAsync(AGENT_MAX_MS + 1_000);
       await expect(run.promise).resolves.toMatchObject({ outcome: 'done' });
     });
 
-    it('ends after 3 minutes of work and aborts the step still running', async () => {
+    it('ends after 20 minutes of work and aborts the step still running', async () => {
       let actSignal: AbortSignal | undefined;
       const act = vi.fn((_a: AgentAction, _o: AgentObservation, signal: AbortSignal) => {
         actSignal = signal;
-        return new Promise<AgentActResult>((resolve) => setTimeout(() => resolve({ ok: true }), 50_000));
+        return new Promise<AgentActResult>((resolve) => setTimeout(() => resolve({ ok: true }), 350_000));
       });
       const t = setup(Array<Decide>(10).fill(SAFE), { driver: { act } });
       const run = await start(t);
@@ -667,11 +756,11 @@ describe('runDesktopAssistantAgent', () => {
     });
 
     it('adds up work before and after a wait on the user', async () => {
-      const act = vi.fn(() => new Promise<AgentActResult>((resolve) => setTimeout(() => resolve({ ok: true }), 100_000)));
-      const approve = vi.fn(() => new Promise<'yes'>((resolve) => setTimeout(() => resolve('yes'), 200_000)));
-      const t = setup([SAFE, RISKY, done('ok')], { driver: { act }, hooks: { approve } });
+      const act = vi.fn(() => new Promise<AgentActResult>((resolve) => setTimeout(() => resolve({ ok: true }), 700_000)));
+      const ask = vi.fn(() => new Promise<string>((resolve) => setTimeout(() => resolve('first'), 200_000)));
+      const t = setup([SAFE, '{"action":"ask_user","question":"Which?"}', SAFE, done('ok')], { driver: { act }, hooks: { ask } });
       const run = await start(t);
-      await vi.advanceTimersByTimeAsync(300_000 + 79_999); // 100 s of work, 200 s on the card, 80 s of work
+      await vi.advanceTimersByTimeAsync(700_000 + 200_000 + 499_999);
       expect(run.settled()).toBe(false);
       await vi.advanceTimersByTimeAsync(1_001);
       await expect(run.promise).resolves.toMatchObject({ outcome: 'failed' });
@@ -721,14 +810,13 @@ describe('runDesktopAssistantAgent', () => {
       expect(decideSignal?.aborted).toBe(true);
     });
 
-    it('stops at once during approve, and a yes arriving later does nothing', async () => {
-      let answer: ((value: 'yes') => void) | undefined;
-      const approve = vi.fn(() => new Promise<'yes'>((resolve) => (answer = resolve)));
-      const t = setup([RISKY], { hooks: { approve } });
+    it('stops at once during the check, and a yes arriving later does nothing', async () => {
+      let answer: ((value: string) => void) | undefined;
+      const t = setup([RISKY], { hooks: { asked: vi.fn(() => new Promise<string>((resolve) => (answer = resolve))) } });
       const run = await start(t);
       t.control.abort();
       await expect(run.promise).resolves.toEqual({ outcome: 'stopped', message: STOPPED, steps: 0 });
-      answer?.('yes');
+      answer?.(ASKED);
       await vi.advanceTimersByTimeAsync(0);
       expect(t.driver.act).not.toHaveBeenCalled();
     });
@@ -800,7 +888,7 @@ describe('runDesktopAssistantAgent', () => {
       ['resetMouse throws', [done('ok')], { driver: { resetMouse: vi.fn(() => { throw secret(); }) } }],
       ['userMovedMouse throws', [SAFE], { driver: { userMovedMouse: vi.fn(() => { throw secret(); }) } }],
       ['decide throws synchronously', [], { hooks: { decide: vi.fn(() => { throw secret(); }) } }],
-      ['approve rejects', [RISKY], { hooks: { approve: vi.fn(() => Promise.reject(secret())) } }],
+      ['the question about a step rejects', [RISKY], { hooks: { asked: vi.fn(async () => NOT_ASKED), ask: vi.fn(() => Promise.reject(secret())) } }],
       ['ask rejects', ['{"action":"ask_user","question":"Which?"}'], { hooks: { ask: vi.fn(() => Promise.reject(secret())) } }],
       ['progress throws', [SAFE], { hooks: { progress: vi.fn(() => { throw secret(); }) } }],
     ];
@@ -825,7 +913,7 @@ describe('runDesktopAssistantAgent', () => {
         expect(vi.getTimerCount()).toBe(0);
         expect(liveListeners.size).toBe(0);
       }
-      const stopped = setup([RISKY], { hooks: { approve: vi.fn(() => new Promise<'yes'>(() => undefined)) } });
+      const stopped = setup([RISKY], { hooks: { asked: vi.fn(() => new Promise<string>(() => undefined)) } });
       const run = await start(stopped);
       stopped.control.abort();
       await run.promise;

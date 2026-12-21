@@ -1,8 +1,8 @@
 // The life of one agent task: the offer, the confirmation that the setting is on, the cards and questions, and the one
 // place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
 import { randomUUID } from 'node:crypto';
-import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentDriver, type AgentHooks } from './desktopAssistantAgent';
-import { agentActionPresses, agentEnterField, agentSelectedItem, agentStatedReason, isAgentWholeArea, isPaste, modelObservation, redactAgentValue, type AgentAction, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
+import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentDriver, type AgentHeard, type AgentHooks } from './desktopAssistantAgent';
+import { modelObservation, type AgentAction, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
 export const AGENT_CARD_MS = 45_000;
@@ -10,8 +10,9 @@ export const AGENT_QUESTION_MS = 60_000;
 /** For an answer that began within the minute: the rest of the speech and its transcript. */
 export const AGENT_ANSWER_GRACE_MS = 20_000;
 export const AGENT_CONFIRM_MS = 5_000;
-/** The glow is for the user. A step does not wait longer than this for it. */
-const GLOW_WAIT_MS = 1_000;
+/** Words that follow the request this closely are the rest of it: the user only took a breath. */
+export const AGENT_CONTINUED_MS = 6_000;
+const MAX_HEARD = 20;
 /** Physical pixels on each side of the spot of a click without a control. */
 const SPOT = 14;
 
@@ -56,8 +57,6 @@ type Task = {
   /** The user's own words. */
   request: string;
   destinations: AgentDestinations;
-  /** Decided by main from the user's words and the window. Nothing the owner or the model sends can change it. */
-  askBeforePressing: boolean;
   stage: 'offer' | 'confirming' | 'running';
   nonce?: string;
   timer?: ReturnType<typeof setTimeout>;
@@ -68,31 +67,26 @@ type Task = {
   already?: AgentAlready;
   /** The task was stopped during a step. These are its last words, once the step has said what it had done. */
   lastWords?: string;
-  step?: { id: string; done(text?: string): void };
+  step?: { id: string; done(text?: string): void; again?(): void };
+  /** What the microphone picked up while the task worked. */
+  heard: AgentHeard[];
+  /** Until when more words count as the rest of the request. */
+  continuedUntil: number;
   question?: { done(text?: string): void; speaking: boolean; late: boolean };
 };
 
 function destinationsFrom(value: unknown): AgentDestinations | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const { text, image } = value as Partial<AgentDestinations>;
+  const { text, image, sees } = value as Partial<AgentDestinations>;
   const name = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 120;
   if (!name(text) || (image !== undefined && !name(image))) return undefined;
-  return { text, ...(image !== undefined ? { image } : {}) };
+  return { text, ...(image !== undefined ? { image, ...(sees === true ? { sees } : {}) } : {}) };
 }
 const same = (a: AgentDestinations | undefined, b: AgentDestinations | undefined) =>
-  Boolean(a && b && a.text === b.text && a.image === b.image);
+  Boolean(a && b && a.text === b.text && a.image === b.image && a.sees === b.sees);
 
-const LINE_BREAKS = /\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]/g;
-/** What is really in a text: line breaks and tabs as symbols, and characters that hide or reorder text by their number. */
-export function visibleAgentText(text: string): string {
-  return text.replace(LINE_BREAKS, '↵\n').replace(/\t/g, '⇥\t')
-    // The joiners (200C, 200D) are part of normal Persian, Arabic and emoji.
-    // Some blanks and fillers are no control characters, and look like nothing all the same. FE0F is part of emoji.
-    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, char => (/[\n\t\u200c\u200d\ufe0f]/.test(char) ? char : `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`));
-}
-
-/** The place a step acts on, for the glow. `forCard` also finds where a key goes; without a card, keys are too quick for a glow. */
-function spotOf(action: AgentAction, observation: AgentObservation, forCard = false): AgentRect | undefined {
+/** The place a step is about, to show it with the question. */
+function spotOf(action: AgentAction, observation: AgentObservation): AgentRect | undefined {
   if (action.action === 'click_at') {
     const shot = observation.screenshot;
     if (!shot) return undefined;
@@ -101,7 +95,7 @@ function spotOf(action: AgentAction, observation: AgentObservation, forCard = fa
     const y = Math.round(top + (action.y * (bottom - top)) / shot.height);
     return { left: Math.max(left, x - SPOT), top: Math.max(top, y - SPOT), right: Math.min(right, x + SPOT), bottom: Math.min(bottom, y + SPOT) };
   }
-  if (forCard && action.action === 'keys') {
+  if (action.action === 'keys') {
     const focused = observation.elements.filter(e => e.focused);
     return focused.length === 1 ? focused[0].bounds : undefined;
   }
@@ -110,39 +104,9 @@ function spotOf(action: AgentAction, observation: AgentObservation, forCard = fa
   return found.length === 1 ? found[0].bounds : undefined;
 }
 
-/** One named control with the focus, and not just an area that holds the one that gets the key. */
-function focusedControl(observation: AgentObservation): boolean {
-  const focused = observation.elements.filter(e => e.focused);
-  return focused.length === 1 && Boolean(focused[0].name.trim()) && (focused[0].editable === true || !isAgentWholeArea(focused[0]));
-}
-
-function cardFor(action: AgentAction, observation: AgentObservation, destinations: AgentDestinations): AgentCard {
-  const notes: string[] = [];
-  const target = action.action === 'click' ? observation.elements.find(e => e.id === action.element) : undefined;
-  if ((action.action === 'keys' && isPaste(action.combo)) || (target && /\bpaste\b/i.test(target.name))) {
-    notes.push(`What you paste will be sent to ${destinations.text}${destinations.image ? ` and ${destinations.image}` : ''}.`);
-  }
-  if (action.action === 'type' && action.text.search(LINE_BREAKS) >= 0) notes.push('The line break may send the message.');
-  const field = agentEnterField(action, observation);
-  if (field?.value === '') notes.push('The field is empty.');
-  else if (field && field.value === undefined) notes.push('I can’t read what is in the field.');
-  else if (field?.valueCut) notes.push('The field holds more text than is shown here.');
-  if (action.action === 'keys' && agentActionPresses(action) && !field && !focusedControl(observation)) notes.push('I can’t tell which control this presses.');
-  // The title names only the item with the focus.
-  const selected = Number(agentSelectedItem(action, observation)?.selection);
-  if (selected > 1) notes.push(`This ${agentActionPresses(action) ? 'can open' : 'acts on'} all ${selected} selected items.`);
-  const reason = agentStatedReason(action, observation);
-  if (reason && 'note' in reason) notes.push(reason.note);
-  return {
-    kind: 'step',
-    notes,
-    ...(field?.value ? { field: visibleAgentText(redactAgentValue(field.value)) } : {}),
-    ...(reason && 'says' in reason ? { says: visibleAgentText(reason.says) } : {}),
-    ...(action.action === 'type' ? { text: visibleAgentText(action.text) } : {}),
-    ...(action.action === 'click_at'
-      ? { says: action.say?.trim() ? visibleAgentText(action.say.trim()) : 'The AI didn’t say what is there. Look at the marked spot.' } : {}),
-  };
-}
+/** The whole utterance is an order to stop, so it needs no AI. Longer sentences and other languages go to the model. */
+const STOP = /^(?:(?:please|ok|okay|hey|no|yap yap)\s+)*(?:stop|wait|cancel|abort|enough|hold on|never ?mind|stopp|halt|warte|arr[eê]te|attends|para|espera|dur|bekle|توقف|وقف|اوقف|أوقف|استن[ىي]|كفاية|خلاص|بس)(?:\s+(?:it|that|now|please|working|the task|stop|wait))*$/iu;
+export const isAgentStopWord = (text: string) => STOP.test(text.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim());
 
 export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   /** Undefined until the owner has said anything. Only the owner's word that the setting is on lets a task start. */
@@ -177,13 +141,12 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     clearTimeout(task.timer);
     const show = (label: string) => { if (current === task && task.lastWords === undefined) host.showStep(label, task.destinations); };
     show('Looking at the window');
-    /** The card's glow stays on through the step it was for. */
-    let lit = false;
 
     const hooks: AgentHooks = {
       now: () => performance.now(),
       progress: show,
-      decide: (request, steps, observation, signal) => new Promise(resolve => {
+      heard: () => task.heard,
+      asked: (question, signal) => new Promise(resolve => {
         const turn = host.turn();
         if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);
         const id = randomUUID();
@@ -193,41 +156,39 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         };
         task.step = { id, done };
         signal.addEventListener('abort', () => done(), { once: true });
+        host.send({ kind: 'agent-check', id: turn.id, session: task.session, task: task.task, step: id, question });
+      }),
+      decide: (request, steps, observation, signal) => new Promise(resolve => {
+        const turn = host.turn();
+        if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);
+        const id = randomUUID();
+        const done = (text?: string) => {
+          if (task.step?.id === id) task.step = undefined;
+          resolve(text);
+        };
+        signal.addEventListener('abort', () => done(), { once: true });
         show('Working out the next step');
         // A picture only goes where the user was told pictures go.
         const { screenshot, ...withoutPicture } = observation;
         const picture = task.destinations.image ? screenshot : undefined;
-        host.send({
+        const ask = () => host.send({
           kind: 'agent-step', id: turn.id, session: task.session, task: task.task, step: id, request,
           steps: steps.map(({ action, outcome }) => ({ action, outcome })),
           observation: modelObservation(picture ? observation : withoutPicture),
           ...(picture ? { pngDataUrl: picture.pngDataUrl } : {}),
+          ...(task.heard.length ? { heard: task.heard.map(({ text }) => text) } : {}),
         });
+        // New words make the answer that is on its way out of date. Once only, or a video in the room would hold up every step.
+        task.step = { id, done, again: () => { if (task.step?.id === id) task.step.again = undefined; ask(); } };
+        ask();
       }),
-      approve: async (action, label, observation, signal) => {
-        const spot = spotOf(action, observation, true);
-        const pointed = spot ? glow(task, spot, observation.window.hwnd, signal) : Promise.resolve(false);
-        // The card for a bare spot means nothing without the glow that shows where it is.
-        if (action.action === 'click_at' && !(await pointed)) throw new Error('The spot could not be shown');
-        if (signal.aborted || current !== task) return 'no';
-        lit = Boolean(spot);
-        return new Promise(resolve => {
-          const done = (answer: 'yes' | 'no' | 'expired') => {
-            clearTimeout(timer);
-            signal.removeEventListener('abort', aborted);
-            if (current === task) host.closeCard();
-            resolve(answer);
-          };
-          const aborted = () => done('no');
-          const timer = setTimeout(() => done('expired'), AGENT_CARD_MS);
-          signal.addEventListener('abort', aborted, { once: true });
-          host.showCard(label, observation.window.title, cardFor(action, observation, task.destinations), accepted => done(accepted ? 'yes' : 'no'));
-        });
-      },
-      ask: (question, signal) => new Promise(resolve => {
+      ask: (question, signal, about) => new Promise(resolve => {
+        const spot = about && spotOf(about.action, about.observation);
+        if (spot) void glow(task, spot, about.observation.window.hwnd, signal);
         const done = (text?: string) => {
           if (task.question !== open) return;
           task.question = undefined;
+          if (spot && current === task) host.closeGlow();
           clearTimeout(timer);
           // The panel still shows the question, and the next look at the window takes a moment.
           if (text !== undefined) show('Looking at the window');
@@ -250,35 +211,23 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     let fromScreen: true | undefined;
     try {
       const driver = host.createDriver(task.destinations);
-      const withGlow: AgentDriver = {
+      const watched: AgentDriver = {
         observe: signal => driver.observe(signal),
         userMovedMouse: () => driver.userMovedMouse(),
         resetMouse: () => driver.resetMouse(),
         act: async (action, observation, signal) => {
-          const spot = lit ? undefined : spotOf(action, observation);
-          lit = false;
+          if (signal.aborted || current !== task) return { ok: false, kind: 'failed', reason: 'Stopped.' };
           task.acting = true;
           try {
-            if (spot) {
-              let timer: ReturnType<typeof setTimeout> | undefined;
-              await Promise.race([
-                glow(task, spot, observation.window.hwnd, signal),
-                new Promise(resolve => { timer = setTimeout(resolve, GLOW_WAIT_MS); }),
-                new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); }),
-              ]);
-              clearTimeout(timer);
-            }
-            if (signal.aborted || current !== task) return { ok: false, kind: 'failed', reason: 'Stopped.' };
             const result = await driver.act(action, observation, signal);
             task.already = result.ok ? undefined : result.already ?? task.already;
             return result;
           } finally {
             task.acting = undefined;
-            if (current === task) host.closeGlow();
           }
         },
       };
-      const result = await runDesktopAssistantAgent(task.request, withGlow, hooks, task.abort.signal, task.askBeforePressing);
+      const result = await runDesktopAssistantAgent(task.request, watched, hooks, task.abort.signal);
       message = task.lastWords === undefined ? result.message : withAlready(task.lastWords, result.already);
       if (result.outcome === 'done' && task.lastWords === undefined) fromScreen = true;
     } catch {
@@ -289,7 +238,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
 
   function offer(task: Task) {
     task.timer = setTimeout(() => end(task, SAY.offerExpired), AGENT_CARD_MS);
-    host.showCard('Let Yap Yap use your mouse and keyboard?', '', { kind: 'offer', notes: [], destinations: task.destinations }, accepted => {
+    host.showCard('Let Yap Yap use your mouse and keyboard?', '', { kind: 'offer', destinations: task.destinations }, accepted => {
       if (current !== task || task.stage !== 'offer') return;
       const turn = host.turn();
       if (!accepted || !turn) { end(task, SAY.offerDeclined, { declined: true }); return; }
@@ -351,7 +300,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         && host.turn()?.session === task.session && host.turn()?.id === task.id) void run(task);
       else end(task, SAY.notConfirmed);
     },
-    propose(msg: Extract<AssistantOwnerUpdate, { phase: 'propose-task' | 'task-offer' }>, request: string, askBeforePressing = false) {
+    propose(msg: Extract<AssistantOwnerUpdate, { phase: 'propose-task' | 'task-offer' }>, request: string) {
       const turn = host.turn();
       const destinations = destinationsFrom(msg.destinations);
       if (current || !turn || typeof msg.task !== 'string' || !msg.task || msg.task.length > 100) return;
@@ -361,7 +310,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         host.finish(SAY.notStarted);
         return;
       }
-      const task: Task = { task: msg.task, id: turn.id, session: turn.session, request, destinations, askBeforePressing, stage: 'offer', abort: new AbortController() };
+      const task: Task = { task: msg.task, id: turn.id, session: turn.session, request, destinations, stage: 'offer', abort: new AbortController(), heard: [], continuedUntil: performance.now() + AGENT_CONTINUED_MS };
       current = task;
       host.pauseIdle();
       // Pressing a card must not itself move the focus away from the window the task is about.
@@ -372,6 +321,18 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     reply(msg: Extract<AssistantOwnerUpdate, { phase: 'agent-reply' }>) {
       if (!current || msg.task !== current.task || !current.step || msg.step !== current.step.id) return;
       current.step.done(typeof msg.text === 'string' ? msg.text : undefined);
+    },
+    /** Words that were picked up while the task works. They never interrupt it, unless they say so. */
+    heard(msg: Extract<AssistantOwnerUpdate, { phase: 'task-heard' }>) {
+      const task = current;
+      const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+      if (!task || msg.task !== task.task || task.question || !text || text.length > 1000 || task.stage !== 'running') return;
+      if (isAgentStopWord(text)) { stop(); return; }
+      const now = performance.now();
+      const continued = now <= task.continuedUntil;
+      if (continued) task.continuedUntil = now + AGENT_CONTINUED_MS;
+      task.heard = [...task.heard, { text, continued }].slice(-MAX_HEARD);
+      task.step?.again?.();
     },
     /** The user began to answer the question. */
     speech() { if (current?.question) current.question.speaking = true; },

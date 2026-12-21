@@ -43,6 +43,7 @@ import { Toggle } from './Toggle';
 import { DesktopAssistantSetting } from './DesktopAssistantSetting';
 import { isDesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
 import { AgentDisclosure } from './AgentDisclosure';
+import { clearAssistantMemory } from '../utils/desktopAssistantMemory';
 import { desktopAssistantAgentAvailable, desktopAssistantAgentDestinations, desktopAssistantModels } from '../utils/desktopAssistantAgentOwner';
 import { StartingStylesDialog } from './StartingStylesDialog';
 
@@ -173,6 +174,7 @@ export function SettingsModal({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const agentModels = desktopAssistantModels(providers, settings);
+  const [memoryCleared, setMemoryCleared] = useState(false);
   const agentDestinations = desktopAssistantAgentDestinations(agentModels.answerProvider, agentModels.imageModel);
   const [capturingTarget, setCapturingTarget] = useState<ShortcutSlot | null>(null);
   const [shortcutError, setShortcutError] = useState<{ target: ShortcutSlot; combo: string[]; reason: 'used' | 'reserved' } | null>(null);
@@ -785,6 +787,21 @@ export function SettingsModal({
                             );
                           })}
                         </div>
+                      </div>
+                    )}
+
+                    {window.yapyap?.desktopAssistant && (
+                      <div className="flex items-center justify-between gap-4 py-2.5">
+                        <div>
+                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">Assistant memory</div>
+                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                            It remembers your last conversations on this computer for as long as History is kept, and sends them along with your questions.
+                          </p>
+                        </div>
+                        <button type="button" className="yy-pref-button"
+                          onClick={() => { clearAssistantMemory(); setMemoryCleared(true); setTimeout(() => setMemoryCleared(false), 2_000); }}>
+                          {memoryCleared ? 'Forgotten' : 'Forget'}
+                        </button>
                       </div>
                     )}
 

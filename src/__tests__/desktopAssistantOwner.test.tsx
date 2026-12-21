@@ -33,6 +33,7 @@ function fakeRecorder() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   vi.clearAllMocks();
   Object.defineProperty(window, 'yapyap', { configurable: true, value: {

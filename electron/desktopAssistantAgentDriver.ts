@@ -32,6 +32,8 @@ export type WindowsAgentDriverDeps = {
   /** How much the picture changed around a screenshot point, 0-255; undefined when it cannot be compared. */
   patchDifference(before: AgentScreenshot, after: AgentScreenshot, x: number, y: number): number | undefined;
   supportsImages(): boolean;
+  /** A picture comes with every look, not only when a window has few controls to read. */
+  alwaysSees?(): boolean;
   pauseEscape(paused: boolean): void;
   /** Physical pixels. */
   cursor(): Point | undefined;
@@ -516,7 +518,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       if (!reading || signal.aborted || reading.observation.window.hwnd !== hwnd) return undefined;
       const { observation, mayCapture } = reading;
       observation.windows = observation.windows.filter((w) => !deps.ownWindow(w.hwnd));
-      if (mayCapture && deps.supportsImages() && observation.elements.filter(usable).length < FEW_ELEMENTS) {
+      if (mayCapture && deps.supportsImages() && (deps.alwaysSees?.() || observation.elements.filter(usable).length < FEW_ELEMENTS)) {
         const screenshot = await deps.captureWindow(hwnd).catch(() => undefined);
         if (signal.aborted) return undefined;
         if (screenshot && foreground() === hwnd) observation.screenshot = screenshot;

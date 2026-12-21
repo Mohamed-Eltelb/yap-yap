@@ -1,7 +1,7 @@
-// Whether the user's own words asked for a risky step: what the check is told about the step, and which replies count
-// as a yes. Everything but a clear yes leaves the card in place.
+// Whether the user's own words asked for a step that matters: what the check is told about it, which replies count as a
+// yes, and what the user is asked when there is no clear yes.
 import {
-  agentActionVerdict, agentEnterField, agentSelectedItem, isAgentWholeArea, isPaste, isSecretAgentField, redactAgentValue,
+  agentActionVerdict, agentEnterField, describeAgentAction, agentSelectedItem, isAgentWholeArea, isPaste, isSecretAgentField, redactAgentValue,
   type AgentAction, type AgentElement, type AgentObservation,
 } from './desktopAssistantAgentActions';
 import { CONTROLS, isDisguised, judgedText } from './desktopAssistantAgentWords';
@@ -15,9 +15,13 @@ export type AskedStep = {
   control?: string;
   kind?: string;
   dialog?: string;
-  /** The text in the field that has the focus: what Enter, or a button such as Send, acts on. */
-  field?: string;
+  /** Every item the key acts on, when it is not just the one in `control`. */
+  items?: string[];
+  /** What stands in the window's text fields: a press can send it. One that can't be read says so. */
+  fields?: { name: string; text: string; focused?: true }[];
   types?: string;
+  /** What the assistant itself says the step brings about. Only there when code cannot name what is pressed. */
+  says?: string;
 };
 
 export type AskedQuestion = {
@@ -26,6 +30,10 @@ export type AskedQuestion = {
   step: AskedStep;
   /** Steps this task already ran on the strength of the same words. */
   allowed: string[];
+  /** Picked up later while the task works. It can rule a step out, but never asks for one: it may be a video or a caller. */
+  heard?: string[];
+  /** The user was asked about this very step, and this is what they said. */
+  answer?: { question: string; reply: string };
 };
 
 // --- The step ----------------------------------------------------------------------------------------------------------
@@ -34,6 +42,10 @@ const APP_CHARS = 80;
 /** The longest file name is 255 characters, and its end can be what tells two files apart. */
 const NAME_CHARS = 260;
 const TEXT_CHARS = 1000;
+const MAX_FIELDS = 4;
+const MAX_UNSAID_WORDS = 3;
+const MAX_ITEMS = 20;
+const UNREADABLE = '(cannot be read)';
 
 /** Marks that can turn a name around on the screen. Joiners stay: emoji, Arabic and Persian need them. */
 const HIDDEN_FORMATTING = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
@@ -88,8 +100,79 @@ function pressDoes(action: AgentAction, target: AgentElement, observation: Agent
   return `press ${comboLabel(action.combo)} ${target.editable ? 'in' : 'on'} ${on}`;
 }
 
-/** The step for the check. Undefined means "always show the card": nobody can tell what the step does, or to what. */
-export function askedStep(action: AgentAction, observation: AgentObservation): AskedStep | undefined {
+const appOf = (window: AgentObservation['window']) => window.process.trim().split(/[\\/]/).pop()!.replace(/\.exe$/i, '');
+
+const wordsOf = (text: string) => spoken(text).split(' ').filter(Boolean);
+
+/** "Hard 2.txt" for "delete the Hard file": it holds what the user said and more, so it can be another file. */
+function longerThanSaid(name: string, said: readonly string[]): boolean {
+  const heard = new Set(said.flatMap(wordsOf));
+  const words = wordsOf(name.replace(/\.[\p{L}\p{N}]{1,5}$/u, ''));
+  const more = words.filter((word) => !heard.has(word)).length;
+  // A name full of words nobody said may be one that was written to talk the check into a yes.
+  return more > MAX_UNSAID_WORDS || (more > 0 && more < words.length);
+}
+
+/** Everything that is typed somewhere in the window, the field with the focus first. */
+function fieldsOf(observation: AgentObservation, not?: AgentElement): Pick<AskedStep, 'fields'> {
+  const filled = observation.elements.filter((e) => e !== not && e.editable && !e.terminal && !isSecret(e) && e.value !== '');
+  filled.sort((a, b) => Number(b.focused ?? false) - Number(a.focused ?? false));
+  const fields = filled.slice(0, MAX_FIELDS).map((e) => ({
+    name: shown(e.name, APP_CHARS), text: e.value === undefined ? UNREADABLE : shown(e.value, TEXT_CHARS, e.valueCut), ...(e.focused ? { focused: true as const } : {}),
+  }));
+  return fields.length ? { fields } : {};
+}
+
+/**
+ * The step for the check, in code's words. Where code can't tell what is pressed, it says so in general words and adds the
+ * model's. Undefined when the check would be blind to what matters, so the user has to be asked.
+ */
+export function askedStep(action: AgentAction, observation: AgentObservation, said: readonly string[]): AskedStep | undefined {
+  const { window, elements } = observation;
+  if ([window.title, ...elements.filter((e) => (action.action === 'click' ? e.id === action.element : action.action === 'keys' && e.focused)).flatMap((e) => [e.name, e.context ?? ''])]
+    .some((text) => isDisguised(judgedText(text), true))) return undefined;
+  const focused = elements.filter((e) => e.focused);
+  if (action.action === 'keys' && !isPaste(action.combo)) {
+    const field = agentEnterField(action, observation);
+    // Enter would send a text that nobody has read to its end.
+    if (field && (isSecret(field) || field.value === undefined || field.valueCut || field.value.length > TEXT_CHARS)) return undefined;
+  }
+  // A button next to a text that nobody has read to its end may send it.
+  if (action.action === 'click' && focused.some((e) => e.editable && !e.terminal && e.id !== action.element && (e.value === undefined || e.valueCut || e.value.length > TEXT_CHARS))) return undefined;
+  let names: string[] = [];
+  if (action.action === 'click') names = elements.filter((e) => e.id === action.element && nounOf(e) === 'item').map((e) => e.name);
+  else if (action.action === 'keys') {
+    const on = focused.find((e) => !e.editable && (nounOf(e) === 'item' || e.selection !== undefined));
+    // The key acts on what is selected, which can be more, or something else, than the one item with the focus.
+    if (on?.selectedNames?.length) names = on.selectedNames;
+    else if (on && /(?:^|\+)delete$/i.test(action.combo) && on.selection !== '1 this') return undefined;
+    else if (on) names = [on.name];
+  }
+  if (names.length > MAX_ITEMS || names.some((name) => !name.trim() || isDisguised(judgedText(name), true) || longerThanSaid(name, said))) return undefined;
+  return knownStep(action, observation) ?? {
+    does: shown(describeAgentAction(action, observation, 'approval'), TEXT_CHARS),
+    app: shown(appOf(observation.window), APP_CHARS),
+    window: shown(observation.window.title, NAME_CHARS),
+    ...(names.length > 1 ? { items: names.map((name) => shown(name, NAME_CHARS)) } : {}),
+    ...fieldsOf(observation),
+    ...('effect' in action && action.effect ? { says: shown(action.effect, NAME_CHARS) } : {}),
+  };
+}
+
+/** The question for a step nobody clearly asked for: "Shall I click Pay now in Chrome?" */
+export function agentQuestion(action: AgentAction, observation: AgentObservation): string {
+  const effect = 'effect' in action && action.effect ? shown(action.effect, 120) : '';
+  const nameless = action.action === 'click_at' || (action.action === 'click' && !observation.elements.find((e) => e.id === action.element)?.name.trim());
+  const step = nameless && effect ? effect : describeAgentAction(action, observation, 'approval');
+  const field = agentEnterField(action, observation);
+  const text = field && !isSecret(field) && field.value ? shown(field.value, 120, field.valueCut) : '';
+  const item = action.action === 'keys' && /(?:^|\+)delete$/i.test(action.combo) ? observation.elements.find((e) => e.focused && !e.editable && (nounOf(e) === 'item' || e.selection !== undefined)) : undefined;
+  const unknown = item && !item.selectedNames?.length && item.selection !== '1 this' ? 'I can’t tell which items are selected. ' : '';
+  return `${unknown}Shall I ${step.charAt(0).toLowerCase()}${step.slice(1)}?${text ? ` It says: “${text}”` : ''}`;
+}
+
+/** The step in full, or undefined when code can't tell what it does, or to what. */
+function knownStep(action: AgentAction, observation: AgentObservation): AskedStep | undefined {
   const { risk, reasons } = agentActionVerdict(action, observation);
   if (risk === 'blocked' || risk === 'refused' || reasons.includes('unknown')) return undefined;
 
@@ -114,23 +197,15 @@ export function askedStep(action: AgentAction, observation: AgentObservation): A
     : pressDoes(action, target, observation);
   if (!does) return undefined;
 
-  // What would be sent. A button such as Send acts on the field that has the focus, so its text goes along with a click too.
-  const only = focused.length === 1 ? focused[0] : undefined;
-  const field = action.action === 'click' ? (only !== target && only?.editable ? only : undefined) : agentEnterField(action, observation);
-  const readable = field && !isSecret(field) && !field.terminal && field.value !== undefined;
-  // Enter would send a text that nobody has read.
-  if (action.action === 'keys' && field && !readable) return undefined;
-
-  const app = window.process.trim().split(/[\\/]/).pop()!.replace(/\.exe$/i, '');
   const dialog = target.context || (window.dialog ? window.title : '');
   return {
     does,
-    app: shown(app, APP_CHARS),
+    app: shown(appOf(window), APP_CHARS),
     window: shown(window.title, NAME_CHARS),
     control: shown(target.name, NAME_CHARS),
     kind: shown(target.kind, APP_CHARS),
     ...(dialog ? { dialog: shown(dialog, NAME_CHARS) } : {}),
-    ...(readable ? { field: shown(field.value, TEXT_CHARS, field.valueCut) } : {}),
+    ...fieldsOf(observation, action.action === 'keys' || action.action === 'type' ? undefined : target),
     ...(action.action === 'type' ? { types: shown(action.text, TEXT_CHARS) } : {}),
   };
 }
@@ -140,7 +215,17 @@ export function askedStep(action: AgentAction, observation: AgentObservation): A
 /** For comparing a quote: letters and digits only, without case, accents or marks, so that İ, ı and i are one letter. */
 const spoken = (text: string) => judgedText(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-/** Whether the reply is a clear yes that quotes the user. Anything else shows the card. */
+/** Chinese, Japanese and Thai write no spaces, so there a word can end anywhere. */
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+function holdsWords(text: string, words: string): boolean {
+  const parted = (before = ' ', after = ' ') => before === ' ' || after === ' ' || (NO_SPACES.test(before) && NO_SPACES.test(after));
+  for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + 1)) {
+    if (parted(text[at - 1], words[0]) && parted(words.at(-1), text[at + words.length])) return true;
+  }
+  return false;
+}
+
+/** Whether the reply is a clear yes that quotes the user. Anything else is a question. */
 export function askedReply(reply: unknown, said: string[]): boolean {
   if (typeof reply !== 'string') return false;
   const text = reply.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
@@ -149,6 +234,7 @@ export function askedReply(reply: unknown, said: string[]): boolean {
   let raw: { verdict?: unknown; words?: unknown };
   try { raw = JSON.parse(text); } catch { return false; }
   if (raw.verdict !== 'asked' || typeof raw.words !== 'string') return false;
+  // Whole words only: "sil" is "delete" in Turkish and "silme" is "do not delete".
   const words = spoken(raw.words);
-  return [...words].length > 1 && said.some((entry) => spoken(entry).includes(words));
+  return [...words].length > 1 && said.some((entry) => holdsWords(spoken(entry), words));
 }

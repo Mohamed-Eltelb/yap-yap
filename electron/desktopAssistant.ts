@@ -12,7 +12,7 @@ import { createDesktopAssistantSessionClock, type AssistantSessionEnd } from './
 import { describeDesktopAssistantDiagnostic, runDesktopAssistantDiagnostic, type DesktopAssistantDiagnostic } from './desktopAssistantDiagnostic';
 import { desktopAssistantHighlightLabel, desktopAssistantSettingsPage, isDesktopAssistantDiagnostic, isDesktopAssistantSettings, type DesktopAssistantSettings } from './desktopAssistantActions';
 import { createDesktopAssistantAppCatalog, parseDesktopAssistantAppName, type DesktopAssistantAppResult } from './desktopAssistantAppCatalog';
-import { desktopAssistantRequest, isRiskyDesktopAssistantControl, mayHoldSecondAction } from './desktopAssistantRequest';
+import { desktopAssistantRequest, mayHoldSecondAction } from './desktopAssistantRequest';
 import { clearDesktopAssistantGlass, setDesktopAssistantGlass } from './desktopAssistantGlass';
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
@@ -43,8 +43,8 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
   Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame);
 
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
-type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { app: ResolvedApp } | { shell: string } | { ownedButton: DesktopAssistantOwnedButton } | { control: DesktopAssistantClickTarget }
-  /** A card from agent mode. The task waits for this call. */
+type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { shell: string }
+  /** The offer to turn tasks on. The task waits for this call. */
   | { agentStep(accepted: boolean): void };
 
 /** Longest answer text the panel accepts: the owner's answer limit (3,200 characters) with room to spare. */
@@ -89,8 +89,6 @@ export function createDesktopAssistant(deps: {
   let turnApproval: DesktopAssistantCommandApproval = 'ask';
   /** What the user asked this turn, so a control can be picked by description. */
   let turnRequest: string | undefined;
-  /** This turn's click was refused as risky, or could not be checked, so a task that comes from it asks before every press. */
-  let turnAsksBeforePressing = false;
   let controlPick: { id: string; names: Set<string>; done(name?: string): void } | undefined;
   let rearming = false;
   let lastResult: string | undefined;
@@ -106,7 +104,8 @@ export function createDesktopAssistant(deps: {
   let resumeAfterMarkup = false;
   // A marked screen area waiting for the next spoken question.
   let attachment: { png: string; thumb: string; destination?: string } | undefined;
-  let clickPreview = false;
+  /** The microphone stays open while the assistant works. The panel says so. */
+  let hearing = false;
   /** A dictation is about to start, so the task that ends now takes the session with it. */
   let givingWay = false;
   /** The last words of a task, which come from the model or the screen: the panel shows them as plain text. */
@@ -167,6 +166,7 @@ export function createDesktopAssistant(deps: {
       ownWindow: hwnd => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && nativeWindowId(window.getNativeWindowHandle()) === hwnd),
       captureWindow, patchDifference,
       supportsImages: () => Boolean(destinations.image),
+      alwaysSees: () => destinations.sees === true,
       pauseEscape: paused => deps.pauseEscape?.(paused),
       cursor: cursorPosition,
     }),
@@ -206,6 +206,7 @@ export function createDesktopAssistant(deps: {
     }
     if ((next.phase === 'starting' || next.phase === 'listening' || next.phase === 'thinking') && next.message && next.message === plainText) next = { ...next, plain: true };
     if ((next.phase === 'starting' || next.phase === 'listening') && agentTask.active()) next = { ...next, task: true };
+    if (next.phase === 'thinking') { const { hearing: _, ...rest } = next; next = hearing ? { ...rest, hearing } : rest; }
     const phaseChanged = state?.id !== next.id || state.phase !== next.phase;
     if (phaseChanged && (next.phase === 'starting' || next.phase === 'listening')) noteExternalWindow();
     state = next;
@@ -230,14 +231,12 @@ export function createDesktopAssistant(deps: {
     plainText = undefined;
     attachment = undefined;
     regionAnswerId = undefined;
-    clearOwnedClickPreview();
     sessionClock.stop();
     if (state && session) sendToOwner({ kind: 'cancel', id: state.id, session });
     session = undefined;
     appPages = undefined;
     commandTurn = undefined;
     turnRequest = undefined;
-    turnAsksBeforePressing = false;
     approval.clear();
     commandAbort?.abort();
     commandAbort = undefined;
@@ -322,7 +321,6 @@ export function createDesktopAssistant(deps: {
   function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings, fromScreen?: true) {
     if (!state || !session || !overlay?.isVisible()) return;
     regionAnswerId = undefined;
-    clearOwnedClickPreview();
     started = false;
     working = undefined;
     rearming = defer;
@@ -330,7 +328,6 @@ export function createDesktopAssistant(deps: {
     // Every outcome joins the follow-up history, not only answers the model wrote.
     if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX), ...(fromScreen ? { fromScreen } : {}) });
     turnRequest = undefined;
-    turnAsksBeforePressing = false;
     approval.clear();
     if (message !== undefined) lastResult = message;
     const id = randomUUID();
@@ -493,13 +490,6 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  function clearOwnedClickPreview() {
-    if (!clickPreview) return;
-    clickPreview = false;
-    markup.close();
-    setPanelFocusable(true);
-  }
-
   /** Off while a click on the panel must not take the focus from the window being worked on. */
   function setPanelFocusable(on: boolean) {
     if (!overlay || overlay.isDestroyed()) return;
@@ -537,7 +527,7 @@ export function createDesktopAssistant(deps: {
         nextTurn('Couldn’t verify the Settings button. Nothing was clicked.');
         return;
       }
-      showActionPreview(id, { ownedButton: button });
+      await activateOwnedClick(id, button);
     } catch {
       if (currentThinkingTurn(id)) nextTurn('Couldn’t verify the Settings button. Nothing was clicked.');
     } finally {
@@ -568,7 +558,6 @@ export function createDesktopAssistant(deps: {
     if (!hwnd || hwnd === '0' || (overlay && hwnd === nativeWindowId(overlay.getNativeWindowHandle()))) {
       if (several) {
         // There was no window to check.
-        turnAsksBeforePressing = true;
         askOwner(id, { several });
         return;
       }
@@ -587,7 +576,6 @@ export function createDesktopAssistant(deps: {
       if (!currentThinkingTurn(id)) return;
       const target = typeof checked === 'object' ? checked : undefined;
       if (!target && tasks && current()) {
-        turnAsksBeforePressing = checked !== undefined;
         askOwner(id, several ? { several } : {});
         return;
       }
@@ -597,7 +585,7 @@ export function createDesktopAssistant(deps: {
         nextTurn('I couldn’t find one visible button or link with that name. Try the label shown on screen.');
         return;
       }
-      // Point first, and keep pointing while the approval card is open.
+      // The user named this control, so it is shown before it is clicked.
       const pointed = await markup.highlight(geometry, sameWindow, true);
       if (!currentThinkingTurn(id)) return;
       if (!pointed || !current() || !sameWindow()) {
@@ -605,7 +593,7 @@ export function createDesktopAssistant(deps: {
         nextTurn('Keep the window with that control in front, then try again. Nothing was clicked.');
         return;
       }
-      showActionPreview(id, { control: target });
+      await activateControlClick(id, target);
     } catch {
       if (currentThinkingTurn(id)) nextTurn('Couldn’t check that control. Nothing was clicked.');
     } finally {
@@ -835,28 +823,23 @@ export function createDesktopAssistant(deps: {
     }
   }
 
+  /** Only a background command waits for the user, and only when their setting says so. A Settings page just opens. */
+  function diagnose(id: string, diagnostic: DesktopAssistantDiagnostic) {
+    if (isDesktopAssistantSettings(diagnostic) || turnApproval !== 'ask') void runDiagnostic(id, diagnostic);
+    else showActionPreview(id, { diagnostic });
+  }
+
   function showActionPreview(id: string, action: Exclude<ReviewedAction, { agentStep(accepted: boolean): void }>) {
     if (!currentThinkingTurn(id)) return;
     working = undefined;
     const token = approval.issue(id, action, 'shell' in action ? DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS : DESKTOP_ASSISTANT_APPROVAL_MS);
     if ('diagnostic' in action) {
-      update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(action.diagnostic), opening: isDesktopAssistantSettings(action.diagnostic) });
-    } else if ('ownedButton' in action) {
-      // Clicking Approve must not itself move focus away from the verified app.
-      clickPreview = true;
-      setPanelFocusable(false);
-      update({ id, phase: 'preview', token, title: 'Click Settings', command: 'Yap Yap', click: true });
-    } else if ('shell' in action) {
+      update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(action.diagnostic) });
+    } else {
       // The prompt asks for read-only commands, but only code can be trusted to say when one is not.
       update({ id, phase: 'preview', token, title: 'Run this PowerShell command', command: action.shell, run: true,
         // The card warns that the command may change the PC or send data off it.
         ...(isReadOnlyDesktopAssistantCommand(action.shell) && !reachesAnotherComputer(action.shell) ? {} : { changes: true as const }) });
-    } else if ('control' in action) {
-      clickPreview = true;
-      setPanelFocusable(false);
-      update({ id, phase: 'preview', token, title: `Click ${action.control.name}`, command: action.control.window || 'Active window', click: true });
-    } else {
-      update({ id, phase: 'preview', token, title: 'Open this installed app', command: action.app.label, opening: true });
     }
   }
 
@@ -868,10 +851,7 @@ export function createDesktopAssistant(deps: {
     if ('agentStep' in action) { action.agentStep(accepted); return; }
     if (!accepted) { nextTurn('Not run.'); return; }
     if ('diagnostic' in action) void runDiagnostic(id, action.diagnostic);
-    else if ('ownedButton' in action) void activateOwnedClick(id, action.ownedButton);
-    else if ('control' in action) void activateControlClick(id, action.control);
-    else if ('shell' in action) void runApprovedCommand(id, action.shell);
-    else void launchResolvedApp(id, action.app);
+    else void runApprovedCommand(id, action.shell);
   }
 
   function acceptOffer(id: string, token: unknown) {
@@ -1018,7 +998,6 @@ export function createDesktopAssistant(deps: {
     try {
       let found = await lookUpApp(name, current, canLaunch);
       if (!found) return;
-      let approximate = false;
       // Only an app with exactly that name is opened: a similar one would open and drop the rest of the request.
       // When the name came from the owner itself, it is not asked again.
       if (several && !review && !('resolved' in found) && !('message' in found)) { askOwner(id, { several }); return; }
@@ -1033,7 +1012,6 @@ export function createDesktopAssistant(deps: {
         if (matches.length === 1) {
           found = await lookUpApp(matches[0], current, canLaunch);
           if (!found) return;
-          approximate = true;
         } else if (matches.length > 1) {
           sendToOwner({ kind: 'discard-speech', id });
           nextTurn(`Which one: ${matches.slice(0, 5).join(', ')}? Say “Open” and its name.`);
@@ -1042,9 +1020,7 @@ export function createDesktopAssistant(deps: {
       }
       if ('resolved' in found) {
         sendToOwner({ kind: 'discard-speech', id });
-        // A close match is shown for approval first; an exact name opens right away.
-        if ((review || approximate) && turnApproval === 'ask') showActionPreview(id, { app: found.resolved });
-        else await launchResolvedApp(id, found.resolved);
+        await launchResolvedApp(id, found.resolved);
       } else if ('message' in found) {
         nextTurn(found.message);
       } else if ('missing' in found && !review) {
@@ -1067,6 +1043,12 @@ export function createDesktopAssistant(deps: {
     const msg = value as AssistantOwnerUpdate;
     if (msg.phase === 'agent-setting') { agentTask.ownerSetting(msg); return; }
     if (msg.phase === 'agent-reply') { agentTask.reply(msg); return; }
+    if (msg.phase === 'task-heard') { agentTask.heard(msg); return; }
+    if (msg.phase === 'hearing') {
+      hearing = msg.on === true;
+      if (state?.phase === 'thinking') update(state);
+      return;
+    }
     if (!state || !started) return;
     if (msg.id !== state.id) return;
     if (msg.phase === 'speech') { if (state.phase === 'listening') agentTask.speech(); return; }
@@ -1126,7 +1108,6 @@ export function createDesktopAssistant(deps: {
       sessionClock.verifyActivity();
       timeWork();
       turnRequest = msg.text.trim();
-      turnAsksBeforePressing = false;
       turnApproval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
       commandTurn = { id, session, request: turnRequest, attempts: new Set(), steps: [] };
       if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
@@ -1149,7 +1130,6 @@ export function createDesktopAssistant(deps: {
       const tasks = agentTask.known();
       const asTask = request.kind === 'click-unavailable' && 'task' in request && tasks;
       const oneButton = asTask && 'label' in request ? request.label : undefined;
-      if (asTask) turnAsksBeforePressing = isRiskyDesktopAssistantControl(turnRequest);
       if (!asTask && !(request.kind === 'click' && tasks) && request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
         sendToOwner({ kind: 'discard-speech', id });
       }
@@ -1158,7 +1138,7 @@ export function createDesktopAssistant(deps: {
         case 'camera-permissions': void runDiagnostic(id, 'camera-settings',
           (request.enable ? 'Turn Camera access on. Then check the switch for the app you want to allow.'
             : 'Turn Camera access off to block it for the device, or turn off just the app you want to block.')); break;
-        case 'diagnostic': showActionPreview(id, { diagnostic: request.diagnostic }); break;
+        case 'diagnostic': diagnose(id, request.diagnostic); break;
         case 'app-query': void findInstalledApps(id, request.query); break;
         case 'open-target': void openCommand(id, request.command); break;
         case 'open-app': void openInstalledApp(id, request.name); break;
@@ -1173,7 +1153,7 @@ export function createDesktopAssistant(deps: {
       update({ phase: 'thinking', id, activity: 'searching', message: lastResult });
     } else if (msg.phase === 'propose-action' && state.phase === 'thinking' && working === 'answering'
       && isDesktopAssistantDiagnostic(msg.action)) {
-      showActionPreview(id, { diagnostic: msg.action });
+      diagnose(id, msg.action);
     } else if (msg.phase === 'propose-app' && currentThinkingTurn(id) && working === 'answering') {
       const name = typeof msg.name === 'string' && parseDesktopAssistantAppName('open ' + msg.name);
       if (name) void openInstalledApp(id, name, true);
@@ -1193,9 +1173,16 @@ export function createDesktopAssistant(deps: {
       if (command && runsWithoutApproval(command, approval)) void runApprovedCommand(id, command, approval === 'safe');
       else if (command) showActionPreview(id, { shell: command });
       else nextTurn('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
+    } else if (msg.phase === 'transcribed-more' && currentThinkingTurn(id) && working === 'answering' && turnRequest
+      && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
+      // The user went on speaking, so the request is all of it.
+      turnRequest = `${turnRequest} ${msg.text.trim()}`.slice(0, 1000);
+      const turn = currentCommandTurn(id);
+      if (turn) turn.request = turnRequest;
+      timeWork();
     } else if ((msg.phase === 'propose-task' || msg.phase === 'task-offer') && currentThinkingTurn(id) && working === 'answering' && turnRequest) {
       // The task is what the user said, never text from this message.
-      agentTask.propose(msg, turnRequest, turnAsksBeforePressing);
+      agentTask.propose(msg, turnRequest);
       if (agentTask.active()) working = 'agent';
     } else if (msg.phase === 'mark-screen' && currentThinkingTurn(id) && working === 'answering') {
       startDrawing();

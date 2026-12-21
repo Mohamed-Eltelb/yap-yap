@@ -62,24 +62,25 @@ describe('the setting', () => {
 
   it('names everything that is sent, and where, from the providers in use', () => {
     show({ imageProvider: 'gemini' });
-    const [sent, picture, hidden] = [...disclosure().querySelectorAll('p')].map(p => p.textContent!);
-    expect(sent).toMatch(/^While it works, Yap Yap sends this to Groq · openai\/gpt-oss-20b: your request, recent questions and answers from this session, the steps so far/);
-    for (const item of ['text it typed', 'your answers to its questions', 'title, text, buttons', 'whichever window is in front', 'That can include parts scrolled out of view', 'internal names', 'field contents', 'names of your open apps']) expect(sent).toContain(item);
+    const [sent, microphone, acts, picture, hidden] = [...disclosure().querySelectorAll('p')].map(p => p.textContent!);
+    expect(sent).toMatch(/^While it works, Yap Yap sends this to Groq · openai\/gpt-oss-20b: your request, recent questions and answers, also from earlier days, the steps so far/);
+    expect(microphone).toContain('goes to your speech provider');
+    expect(acts).toContain('clicks and types without asking');
+    for (const item of ['text it typed', 'what the microphone hears', 'your answers to its questions', 'title, text, buttons', 'whichever window is in front', 'That can include parts scrolled out of view', 'internal names', 'field contents', 'names of your open apps']) expect(sent).toContain(item);
     // The picture's provider gets the conversation and the fields too, not only the picture.
     expect(picture).toContain('all of that plus a screenshot of that window to Google Gemini · gemini-3.8-flash');
     expect(hidden).toContain('a screenshot shows whatever is visible');
     expect(document.body.textContent).not.toMatch(/secret-\w+-key/);
   });
 
-  it('names the same provider twice when it also gets the pictures', () => {
+  it('says that a model that reads pictures gets one with every step', () => {
     show({ activeLlmProvider: 'gemini' });
-    expect([...disclosure().querySelectorAll('strong')].map(s => s.textContent)).toEqual(
-      ['Google Gemini · gemini-3.8-flash', 'all of that plus a screenshot of that window', 'Google Gemini · gemini-3.8-flash']);
+    expect([...disclosure().querySelectorAll('strong')].map(s => s.textContent)).toEqual(['Google Gemini · gemini-3.8-flash', 'screenshot of the window in front']);
   });
 
   it('says nothing about screenshots without an image model', () => {
     show();
-    expect(disclosure().querySelectorAll('p')).toHaveLength(2);
+    expect(disclosure().querySelectorAll('p')).toHaveLength(4);
     expect(disclosure().textContent).not.toMatch(/screenshot/i);
     expect(disclosure().textContent).toMatch(/are left out\.$/);
   });
@@ -113,7 +114,7 @@ describe('the offer card', () => {
   const offer = (destinations: { text: string; image?: string }) => {
     const control = vi.fn();
     render(<DesktopAssistantPanelView control={control} state={{ phase: 'preview', id: 't', token: 'grant', command: '',
-      title: 'Let Yap Yap use your mouse and keyboard?', agent: { kind: 'offer', notes: [], destinations } }} />);
+      title: 'Let Yap Yap use your mouse and keyboard?', agent: { kind: 'offer', destinations } }} />);
     return control;
   };
 
@@ -128,8 +129,8 @@ describe('the offer card', () => {
   });
 
   it.each([
-    [{ text: 'Groq · a', image: 'Gemini · b' }, 'Sends what’s in your windows to Groq · a, and sometimes screenshots to Gemini · b.'],
-    [{ text: 'Groq · a' }, 'Sends what’s in your windows to Groq · a.'],
+    [{ text: 'Groq · a', image: 'Gemini · b' }, 'Sees your screen while it works: sends what’s in your windows to Groq · a, and sometimes screenshots to Gemini · b. It clicks and types without asking for each step.'],
+    [{ text: 'Groq · a' }, 'Sees your screen while it works: sends what’s in your windows to Groq · a. It clicks and types without asking for each step.'],
   ])('says the main thing above the text that scrolls', (destinations, summary) => {
     offer(destinations);
     const said = screen.getByText((_, element) => element?.tagName === 'P' && element.textContent === summary);

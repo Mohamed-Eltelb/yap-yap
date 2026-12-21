@@ -3,7 +3,6 @@ import {
   AGENT_KEYS,
   agentActionRisk,
   agentActionVerdict,
-  agentStatedReason,
   describeAgentAction,
   isSecretAgentField,
   modelObservation,
@@ -967,19 +966,6 @@ describe('what Enter and Space act on', () => {
     for (const title of ['checkout.ts - Code', 'checkout.test.ts', 'src/checkout/x.ts', 'checkout/index.ts', 'checkout-flow.tsx - Code', 'git checkout main', 'feature-checkout', 'Checkout branch', 'Check out this video']) expect(go(title), title).toBe('safe');
   });
 
-  it('says in the AI’s own words why it asks, when only those words are the reason', () => {
-    const ok = on({ kind: 'Button', name: 'Enviar' }, win('Mensajes'));
-    const why = (extra: object, o = ok) => agentStatedReason(press('enter', extra), o);
-    expect(why({ effect: 'Delete the message' })).toEqual({ says: 'Delete the message' });
-    expect(why({ risky: true, effect: 'Close the note' })).toEqual({ says: 'Close the note' });
-    expect(why({ english: 'Send', effect: 'Finish this' })).toEqual({ says: 'Send: Finish this' });
-    expect(why({ effect: undefined })).toEqual({ note: 'The AI didn’t say clearly what this does, so I’m asking you.' });
-    expect(why({ effect: `Delete ${'x'.repeat(190)}` })).toEqual({ says: `Delete ${'x'.repeat(113)}` });
-    expect(agentStatedReason({ action: 'scroll', direction: 'down', risky: true }, ok)).toEqual({ note: 'The AI marked this step as risky.' });
-    // The code has its own reason, or there is no card at all.
-    expect(why({ effect: 'Delete the message' }, on({ kind: 'Button', name: 'Send' }))).toBeUndefined();
-    expect(why({})).toBeUndefined();
-  });
 });
 
 describe('why a step asks', () => {

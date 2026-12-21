@@ -219,6 +219,7 @@ export function App() {
     commands: appState.settings.desktopAssistantCommands !== false,
     commandApproval: appState.settings.desktopAssistantCommands === false ? 'ask' : appState.settings.desktopAssistantCommandApproval ?? 'ask',
     dictionaryWords: assistantDictionary,
+    memoryRetention: appState.settings.historyRetention,
     microphoneId: appState.settings.microphoneId,
     strongNoiseReduction: appState.settings.strongNoiseReduction,
     spokenLanguages: appState.settings.spokenLanguages,

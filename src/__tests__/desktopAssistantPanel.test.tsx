@@ -291,11 +291,6 @@ it('renders bold, code and code blocks in a finished answer instead of showing M
 
 describe('tasks', () => {
   const to = { text: 'Groq · model-a', image: 'Gemini · model-b' };
-  const stepCard = (agent: object) => ({
-    phase: 'preview' as const, id: 't', token: 'grant', title: 'Click Leave call in Discord', command: 'General - Discord',
-    agent: { kind: 'step' as const, notes: [], ...agent },
-  });
-
   it('shows the current step, where it goes, and a Stop button', () => {
     const control = vi.fn();
     render(<DesktopAssistantPanelView control={control}
@@ -309,32 +304,10 @@ describe('tasks', () => {
     expect(control).toHaveBeenCalledExactlyOnceWith('stop-task');
   });
 
-  it('asks before a risky step', () => {
-    const control = vi.fn();
-    render(<DesktopAssistantPanelView control={control} state={stepCard({ notes: ['The line break may send the message.'] })} />);
-    const card = screen.getByRole('group', { name: 'Step approval' });
-    expect(card.textContent).toContain('Click Leave call in Discord');
-    expect(card.textContent).toContain('In General - Discord');
-    expect(card.textContent).toContain('The line break may send the message.');
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Do it' }));
-    expect(control.mock.calls).toEqual([['reject', 'grant'], ['approve', 'grant']]);
-  });
-
-  it('shows typed text in full and the model’s words as plain text', () => {
-    const text = '[link](https://example.com)↵\n<b>bold</b> **x**';
-    render(<DesktopAssistantPanelView control={vi.fn()} state={stepCard({ text, says: '[play](https://example.com) **now**' })} />);
-    const card = screen.getByRole('group', { name: 'Step approval' });
-    expect(card.querySelector('code')?.textContent).toBe(text);
-    expect(card.textContent).toContain('The AI says: [play](https://example.com) **now**');
-    expect(card.querySelector('a, b, strong')).toBeNull();
-  });
-
-  it('shows what Enter would send, apart from text that is still to be typed', () => {
-    render(<DesktopAssistantPanelView control={vi.fn()} state={stepCard({ field: 'see you **soon**↵\nAna' })} />);
-    expect(screen.getByLabelText('Text in the field').textContent).toBe('see you **soon**↵\nAna');
-    expect(screen.getByLabelText('Text in the field').tabIndex).toBe(0);
-    expect(screen.queryByLabelText('Text to type')).toBeNull();
+  it('says that the microphone is on while it works', () => {
+    render(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'thinking', activity: 'acting', id: 't', targetLabel: 'Clicking Mute', destinations: to, hearing: true }} />);
+    expect(screen.getByLabelText('Task').textContent).toContain('Still listening');
+    expect(screen.getByRole('status').textContent).toContain('Microphone on.');
   });
 
   it('shows a question from a task as plain text, with Stop and without Mark screen', () => {

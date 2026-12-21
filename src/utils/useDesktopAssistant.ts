@@ -1,20 +1,27 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantBareOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, isDesktopAssistantSettings, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
-import type { ProviderConfig } from '../types/app';
+import type { ProviderConfig, RetentionPolicy } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { askDesktopAssistantImage, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
 import { startAudioRecording, type RecorderSession, type RecorderTaps } from './audioRecorder';
 import { startLiveTranscription, type LiveTranscription } from '../services/live';
 import { transcribeRecording } from '../services/live/transcribe';
 import { MicrophoneBusyError } from './microphoneLease';
+import { loadAssistantMemory, rememberForAssistant } from './desktopAssistantMemory';
+import { createDesktopAssistantEars } from './desktopAssistantEars';
 import { createDesktopAssistantAgentOwner, type AgentOwnerOptions } from './desktopAssistantAgentOwner';
 import { boundDesktopAssistantAnswer, desktopAssistantAppCoversRequest, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
 
 export const ASSISTANT_QUIET_LEAD_IN_MS = 15_000;
 export const ASSISTANT_END_OF_SPEECH_MS = 950;
+/** With tasks on, the microphone stays open after a short pause, so a request that goes on is not cut off. */
+export const ASSISTANT_SHORT_PAUSE_MS = 550;
 const ASSISTANT_MIN_VOICED_FRAMES = 3;
 export const ASSISTANT_MAX_RECORDING_MS = 90_000;
+
+/** For this many exchanges a task's last words are told in full, and a command has to ask. */
+const RECENT = 3;
 
 const COULD_NOT_START_TASK = 'I couldn’t start working on the screen for this request. Try asking again.';
 
@@ -48,6 +55,10 @@ interface Turn {
   live?: LiveTranscription;
   phase: 'starting' | 'listening' | 'thinking' | 'awaiting' | 'answering';
   transcript?: string;
+  /** The user went on speaking before there was an answer: ask again with all of it. */
+  redo?(more: string): void;
+  /** What was said after the words that are being worked on, until something uses it. */
+  more?: string;
   max?: ReturnType<typeof setTimeout>;
   idle?: ReturnType<typeof setTimeout>;
   voicedFrames: number;
@@ -65,6 +76,8 @@ interface AssistantOptions extends AgentOwnerOptions {
   commandApproval?: 'ask' | 'safe' | 'full';
   /** The user's dictionary, so names like "Typeless" are heard and spelled their way. */
   dictionaryWords?: string[];
+  /** How long earlier exchanges are remembered: the same as History. */
+  memoryRetention?: RetentionPolicy;
   microphoneId: string;
   strongNoiseReduction: boolean;
   spokenLanguages: string[];
@@ -95,14 +108,22 @@ export function useDesktopAssistant(options: AssistantOptions) {
     let session: string | undefined;
     let regionProvider: { id: string; target: DesktopAssistantImageTarget } | undefined;
     /** `fromScreen` marks a task's last words, which can repeat what a page or a message says. */
-    let history: { question: string; answer: string; fromScreen?: true }[] = [];
-    /** What the models see of it. */
-    const previous = () => history.map(({ question, answer }) => ({ question, answer }));
+    let history = loadAssistantMemory(latest.current.memoryRetention);
+    /** What the models see of it. A task's older words are left out: they can hold text from the screen, see below. */
+    const previous = () => history.map(({ question, answer, fromScreen }, i) =>
+      ({ question, answer: fromScreen && i < history.length - RECENT ? 'I worked on this on the screen.' : answer }));
     /** What the screen says could steer a command, like a web page could, so one always waits for the user then. */
-    const commandApproval = () => (history.some(entry => entry.fromScreen) ? 'ask' : latest.current.commandApproval ?? 'ask');
+    const commandApproval = () => (history.slice(-RECENT).some(entry => entry.fromScreen) ? 'ask' : latest.current.commandApproval ?? 'ask');
     /** The user said "Not now" to the offer, so for the rest of this session the assistant answers in words. */
     let declined = false;
     const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current);
+    /** Hears what is said between the end of a request and the end of its task. */
+    const ears = createDesktopAssistantEars(() => latest.current, text => {
+      const task = agent.running();
+      if (task) bridge.ownerUpdate({ phase: 'task-heard', id: turn?.id ?? '', task, text });
+      else if (turn?.redo) turn.redo(text);
+      else if (turn) turn.more = [turn.more, text].filter(Boolean).join(' ');
+    }, on => bridge.ownerUpdate({ phase: 'hearing', on }));
     const clearTimers = (current: Turn) => {
       clearTimeout(current.idle);
       clearTimeout(current.max);
@@ -110,6 +131,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
     const cancel = () => {
       const current = turn;
       turn = undefined;
+      void ears.stop();
       if (!current) return;
       current.abort.abort();
       clearTimers(current);
@@ -128,6 +150,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         if (turn !== current || current.abort.signal.aborted) return;
         // The HUD must not claim the mic is off until the recorder has released its tracks.
         bridge?.ownerUpdate({ id: current.id, phase: 'thinking' });
+        if (latest.current.agent && result.blob.size && result.heardSpeech !== false) ears.start();
         const live = current.live;
         current.live = undefined;
         if (!result.blob.size || result.heardSpeech === false) {
@@ -155,8 +178,17 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
     }
 
-    async function start(id: string, picked: AssistantOptions) {
+    async function start(id: string, picked: AssistantOptions, leftOver?: string) {
       cancel();
+      if (leftOver) {
+        // "Open Discord", a breath, "and leave the call": the second half is the next request.
+        turn = { id, abort: new AbortController(), phase: 'awaiting', transcript: leftOver, voicedFrames: 0 };
+        bridge?.ownerUpdate({ id, phase: 'listening' });
+        bridge?.ownerUpdate({ id, phase: 'thinking' });
+        ears.start();
+        bridge?.ownerUpdate({ id, phase: 'transcribed', text: leftOver, approval: latest.current.commandApproval ?? 'ask' });
+        return;
+      }
       if (!picked.provider || !PROVIDER_CATALOG[picked.provider.id]?.supportsStt || !isProviderConfigured(picked.provider)) {
         reportError(id, 'provider');
         return;
@@ -167,9 +199,10 @@ export function useDesktopAssistant(options: AssistantOptions) {
       let speaking = false;
       let lastLevel = 0;
       let lastMeterAt = -Infinity;
+      const pauseMs = () => (latest.current.agent ? ASSISTANT_SHORT_PAUSE_MS : ASSISTANT_END_OF_SPEECH_MS);
       const finishAfterPause = () => {
         if (turn !== current || current.phase !== 'listening') return;
-        const remaining = ASSISTANT_END_OF_SPEECH_MS - (performance.now() - lastVoice);
+        const remaining = pauseMs() - (performance.now() - lastVoice);
         if (remaining <= 0) void finish(current, picked);
         else current.idle = setTimeout(finishAfterPause, remaining);
       };
@@ -183,7 +216,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         lastVoice = now;
         if (++current.voicedFrames === ASSISTANT_MIN_VOICED_FRAMES) {
           if (latest.current.agent !== undefined) bridge?.ownerUpdate({ id, phase: 'speech' });
-          current.idle = setTimeout(finishAfterPause, ASSISTANT_END_OF_SPEECH_MS);
+          current.idle = setTimeout(finishAfterPause, pauseMs());
           current.max = setTimeout(() => void finish(current, picked), ASSISTANT_MAX_RECORDING_MS);
         }
       };
@@ -210,6 +243,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
             };
       }
       try {
+        await ears.stop();
         const recorder = await startAudioRecording(
           picked.microphoneId === 'default' ? undefined : picked.microphoneId,
           levels => {
@@ -243,7 +277,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
     async function answer(current: Turn, { appNotFound, several }: Pick<Extract<AssistantOwnerEvent, { kind: 'ask' }>, 'appNotFound' | 'several'>) {
       if (turn !== current || current.phase !== 'awaiting') return;
       current.phase = 'answering';
-      const transcript = current.transcript;
+      let transcript = current.transcript;
       current.transcript = undefined;
       const provider = latest.current.answerProvider;
       const show = (text: string, action?: DesktopAssistantSettings) => {
@@ -261,21 +295,39 @@ export function useDesktopAssistant(options: AssistantOptions) {
           : 'Set up an AI model in Providers to ask questions.');
         return;
       }
+      let working = false;
+      /** Main keeps the request for a task, so it hears of the rest too. */
+      const addWords = (more: string) => {
+        transcript = `${transcript} ${more}`.slice(0, 1000);
+        bridge?.ownerUpdate({ id: current.id, phase: 'transcribed-more', text: more });
+      };
+      if (current.more) { addWords(current.more); current.more = undefined; }
+      // A model's answer to half a request is dropped when the user goes on speaking.
+      let round = new AbortController();
+      const again = Symbol('again');
+      const restarted = () => new Promise<typeof again>(resolve => {
+        current.redo = more => {
+          addWords(more);
+          round.abort();
+          round = new AbortController();
+          resolve(again);
+        };
+      });
       try {
         let lastPreview = '';
         // Both tries share one deadline: main stops waiting soon after it.
         const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]);
         const mode = latest.current.agent === undefined || (!latest.current.agent && declined) ? undefined : latest.current.agent ? 'on' : 'offer';
         const tasks = mode ? { agent: mode } as const : {};
-        const askModel = (needsTask?: true) => processTranscriptWithLlm(transcript, 'ask', provider, {
+        const askModel = (needsTask?: true) => processTranscriptWithLlm(transcript!, 'ask', provider, {
           targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
           desktopAssistant: { previous: previous(), appNotFound, commands: latest.current.commands, ...tasks, ...(needsTask ? { needsTask } : {}) },
-          signal,
+          signal: AbortSignal.any([signal, round.signal]),
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted) return;
             // Never stream a marker the reply ends with ("Let me check. [[YAP_RUN:…").
             const content = desktopAssistantOffer(text)?.text ?? (isDesktopAssistantActionOutput(text) ? '' : text.split('[[YAP_')[0].trimEnd());
-            const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(content, transcript, false), false);
+            const preview = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(content, transcript!, false), false);
             if (!preview || preview === lastPreview) return;
             lastPreview = preview;
             bridge?.ownerUpdate({ id: current.id, phase: 'answer-preview', text: preview });
@@ -284,7 +336,16 @@ export function useDesktopAssistant(options: AssistantOptions) {
             if (turn === current && !current.abort.signal.aborted) bridge?.ownerUpdate({ id: current.id, phase: 'searching' });
           },
         });
-        let result = await askModel();
+        let result: ModelReply;
+        for (;;) {
+          const redo = restarted();
+          const asked = askModel();
+          asked.catch(() => {});
+          const first = await Promise.race([asked, redo]);
+          if (turn !== current || current.abort.signal.aborted) return;
+          if (first !== again) { result = first; break; }
+        }
+        current.redo = undefined;
         if (turn !== current || current.abort.signal.aborted) return;
         // "Open Discord and leave the call" must not end as done once Discord is open.
         if (several && tasks.agent && doesOnlyAPart(result, transcript)) {
@@ -303,7 +364,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         }
         if (!result.searchedWeb) {
           const marker = desktopAssistantTaskMarker(output);
-          if (marker && !(marker === 'offer' && declined) && agent.propose(current.id, marker, previous())) return;
+          if (marker && !(marker === 'offer' && declined) && agent.propose(current.id, marker, previous())) { working = marker === 'task'; return; }
           if (output.trim() === desktopAssistantDrawMarker) {
             bridge?.ownerUpdate({ id: current.id, phase: 'mark-screen' });
             return;
@@ -343,6 +404,9 @@ export function useDesktopAssistant(options: AssistantOptions) {
         else showFallback('The AI did not return an answer. Try again.');
       } catch {
         showFallback('Could not get an answer. Check the AI provider or try again.');
+      } finally {
+        // Only a task goes on listening.
+        if (turn === current && !working) { current.redo = undefined; void ears.stop(); }
       }
     }
 
@@ -372,9 +436,12 @@ export function useDesktopAssistant(options: AssistantOptions) {
 
     const stop = bridge.onOwnerEvent(event => {
       agent.onEvent(event);
+      if (event.kind === 'agent-step') ears.start();
+      else if (event.kind === 'agent-end') void ears.stop();
       if (event.kind === 'start') {
         regionProvider = undefined;
-        if (session !== event.session) { history = []; declined = false; }
+        const leftOver = session === event.session && !event.image ? turn?.more?.slice(0, 1000) : undefined;
+        if (session !== event.session) { history = loadAssistantMemory(latest.current.memoryRetention); declined = false; }
         session = event.session;
         if (event.image) {
           // A marked area rides on this turn. Freeze the image model named on the panel now,
@@ -386,16 +453,15 @@ export function useDesktopAssistant(options: AssistantOptions) {
             bridge.ownerUpdate({ id: event.id, phase: 'image-target', destination: target.destination });
           } else bridge.ownerUpdate({ id: event.id, phase: 'image-target', reason: choice.reason });
         }
-        void start(event.id, latest.current);
+        void start(event.id, latest.current, leftOver);
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
-        history = [];
         declined = false;
         regionProvider = undefined;
         cancel();
       } else if (event.kind === 'remember' && event.session === session) {
         const fromScreen = event.fromScreen || history.some(entry => entry.fromScreen && repeats(entry.answer, event.answer));
-        history = [...history.slice(-2), { question: event.question, answer: event.answer, ...(fromScreen ? { fromScreen: true } : {}) }];
+        history = rememberForAssistant(history, { question: event.question, answer: event.answer, ...(fromScreen ? { fromScreen: true } : {}) }, latest.current.memoryRetention);
       } else if (event.kind === 'agent-end') {
         if (event.declined) declined = true;
       } else if (event.kind === 'ask-region') {

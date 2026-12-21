@@ -3,13 +3,14 @@
 // Windows and is tested with fakes. It never rejects: every ending is a result the panel can show.
 import {
   AGENT_ENTER_REFUSED,
-  agentActionPresses,
-  agentActionRisk,
+  agentActionVerdict,
   describeAgentAction,
   parseAgentAction,
   type AgentAction,
   type AgentObservation,
+  type AgentRiskReason,
 } from './desktopAssistantAgentActions';
+import { agentQuestion, askedReply, askedStep, type AskedQuestion } from './desktopAssistantAgentAsked';
 
 /** What had already happened when a step did not finish. */
 export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'opened' | 'unknown';
@@ -29,19 +30,36 @@ export type AgentDriver = {
   warmUp?(): Promise<void>;
 };
 
+/** `continued`: said right after the request, so it is the rest of it. Anything later can also be a video or a caller. */
+export type AgentHeard = { text: string; continued: boolean };
+
 export type AgentHooks = {
+  /** Everything picked up while the task works, oldest first. A new array each time something is added. */
+  heard?(): readonly AgentHeard[];
   decide(task: string, steps: AgentStep[], observation: AgentObservation, signal: AbortSignal): Promise<string | undefined>;
-  approve(action: AgentAction, label: string, observation: AgentObservation, signal: AbortSignal): Promise<'yes' | 'no' | 'expired'>;
-  ask(question: string, signal: AbortSignal): Promise<string | undefined>;
+  /** Whether the user's own words asked for a step, as the AI's raw reply. */
+  asked(question: AskedQuestion, signal: AbortSignal): Promise<string | undefined>;
+  /** Asks the user in words and resolves with theirs. `about` is the step in question, so that its place can be shown. */
+  ask(question: string, signal: AbortSignal, about?: { action: AgentAction; observation: AgentObservation }): Promise<string | undefined>;
   progress(label: string): void;
   now(): number;
 };
 
 export type AgentResult = { outcome: 'done' | 'stopped' | 'failed' | 'cancelled'; message: string; steps: number; already?: AgentAlready };
 
-export const AGENT_MAX_STEPS = 15;
-export const AGENT_MAX_MS = 180_000;
+export const AGENT_MAX_STEPS = 100;
+export const AGENT_MAX_MS = 20 * 60_000;
 export const AGENT_DECISION_MS = 40_000;
+/** The check has its own shorter limit. This one is for an owner page that never answers. */
+export const AGENT_CHECK_MS = 10_000;
+/** The mouse has to be left alone for this long before the task goes on. */
+export const AGENT_MOUSE_STILL_MS = 700;
+/** Steps the model may plan ahead of the next look by the AI. */
+const MAX_PLANNED = 4;
+/** What the model sees of a long task. */
+const MAX_HISTORY = 30;
+/** The same step over and over gets nowhere. */
+const MAX_SAME_STEPS = 12;
 
 const OBSERVE_RETRY_MS = 1_000;
 /** A step that a stop cut short has this long to say what it had already done. The driver needs up to half of it to let go of a button. */
@@ -58,8 +76,7 @@ const SAY = {
   stopped: 'Stopped. Nothing else was done.',
   windowChanged: 'The window changed, so I stopped.',
   keptChanging: 'The screen kept changing, so I stopped.',
-  cancelledNo: 'Okay, I cancelled. Nothing else was done.',
-  cancelledExpired: 'That timed out, so I cancelled. Nothing else was done.',
+  leaveMouse: 'Please leave the mouse still so I can work',
   cancelledNoAnswer: "I didn't get an answer, so I cancelled. Nothing else was done.",
   blocked: "I never type into password or payment fields or into a terminal, so I stopped.",
   tooLong: 'This took too long, so I stopped.',
@@ -106,6 +123,30 @@ function oneLine(text: unknown, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : flat;
 }
 
+/**
+ * Whether a step is one to be sure about. Opening an app, a control nobody can name and an ordinary shortcut are part of
+ * working on a task; deleting, sending, paying and the like are not, unless the user asked for them.
+ */
+function matters(action: AgentAction, reasons: AgentRiskReason[]): boolean {
+  if (reasons.some((reason) => reason === 'word' || reason === 'send' || reason === 'model')) return true;
+  if (action.action !== 'keys') return false;
+  // Enter on a file that is a program starts it. Clicking the file only selects it.
+  return reasons.includes('program') || (reasons.includes('shortcut') && /(?:^|\+)(?:delete|ctrl\+d)$/i.test(action.combo.replace(/\s/g, '')));
+}
+
+/** Takes the steps planned ahead off a reply. They act on whatever has the focus by then, so they never name an element. */
+function takePlanned(reply: string): { reply: string; planned: string[] } {
+  try {
+    const { next, ...first } = JSON.parse(reply) as { next?: unknown; action?: unknown };
+    if (!Array.isArray(next)) return { reply, planned: [] };
+    const fits = next.length <= MAX_PLANNED && next.every((step) => step && typeof step === 'object'
+      && ['keys', 'type', 'wait'].includes(step.action) && step.element === undefined && step.next === undefined);
+    return { reply: JSON.stringify(first), planned: fits ? next.map((step) => JSON.stringify(step)) : [] };
+  } catch {
+    return { reply, planned: [] };
+  }
+}
+
 type Raced<T> = { kind: 'ok'; value: T } | { kind: 'aborted'; late?: T } | { kind: 'timeout' } | { kind: 'threw' };
 type Looked = { observation: AgentObservation } | { result: AgentResult };
 
@@ -114,10 +155,12 @@ export async function runDesktopAssistantAgent(
   driver: AgentDriver,
   hooks: AgentHooks,
   signal: AbortSignal,
-  /** The task came from a click that was refused as risky or could not be checked, so nothing is pressed without a card. */
-  askBeforePressing = false,
 ): Promise<AgentResult> {
   const history: AgentStep[] = [];
+  /** The request, then the user's answers. Only these give permission. */
+  const said = [task];
+  /** Steps that went ahead because of those words. */
+  const allowed: string[] = [];
   let steps = 0;
   /** Left over from a step that did not finish, until a later one works. */
   let already: AgentAlready | undefined;
@@ -136,7 +179,7 @@ export async function runDesktopAssistantAgent(
   const onCallerAbort = () => finishWith('stopped');
   signal.addEventListener('abort', onCallerAbort);
 
-  // The 3 minutes: a timer that is switched off while the user is deciding.
+  // The time limit: a timer that is switched off while the user is deciding.
   let budgetLeft = AGENT_MAX_MS;
   let budgetStartedAt = 0;
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -214,7 +257,7 @@ export async function runDesktopAssistantAgent(
       end.signal.addEventListener('abort', onEnd);
     });
 
-  /** The user's turn: their time does not count towards the 3 minutes. */
+  /** The user's turn: their time does not count towards the time limit. */
   const waitOnUser = async <T>(call: (callSignal: AbortSignal) => Promise<T>): Promise<Raced<T>> => {
     if (budgetUsedUp()) return { kind: 'aborted' };
     pauseBudget();
@@ -236,6 +279,31 @@ export async function runDesktopAssistantAgent(
     return { result: result('failed', SAY.cantReadWindow) };
   };
 
+  /** Waits until the user has left the mouse alone. False when the task ended meanwhile. Their time doesn't count. */
+  const mouseStill = async (): Promise<boolean> => {
+    if (budgetUsedUp() || end.signal.aborted) return false;
+    hooks.progress(SAY.leaveMouse);
+    pauseBudget();
+    do {
+      driver.resetMouse();
+      if (!(await sleep(AGENT_MOUSE_STILL_MS))) return false;
+    } while (driver.userMovedMouse());
+    startBudget();
+    return true;
+  };
+
+  const isAsked = async (action: AgentAction, seen: AgentObservation, answer?: AskedQuestion['answer']): Promise<boolean> => {
+    const heard = hooks.heard?.() ?? [];
+    const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
+    const other = heard.filter((h) => !h.continued).map((h) => h.text);
+    const step = askedStep(action, seen, own);
+    // Nobody but the user can tell. After they were asked about it, their answer counts for the step as it was asked.
+    if (!step && !answer) return false;
+    const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: allowed.slice(), ...(answer ? { answer } : {}) };
+    const reply = await race((s) => hooks.asked(question, s), AGENT_CHECK_MS);
+    return reply.kind === 'ok' && askedReply(reply.value, answer ? [...own, answer.reply] : own);
+  };
+
   const remember = (action: string, outcome: string) => history.push({ action, outcome: oneLine(outcome, MAX_OUTCOME_CHARS) });
 
   try {
@@ -243,6 +311,9 @@ export async function runDesktopAssistantAgent(
     startBudget();
 
     let observation: AgentObservation | undefined;
+    let planned: string[] = [];
+    let plannedFor = '';
+    let plannedAfter: readonly AgentHeard[] | undefined;
     let badReplies = 0;
     let failures = 0;
     let changes = 0;
@@ -257,14 +328,26 @@ export async function runDesktopAssistantAgent(
       }
       const current = observation;
 
-      const decided = await race((s) => hooks.decide(task, history.slice(), current, s), AGENT_DECISION_MS);
-      if (decided.kind === 'aborted') return endedResult();
-      if (decided.kind === 'timeout') return result('failed', SAY.slowAi);
-      if (decided.kind === 'threw') return result('failed', SAY.wentWrong);
-      if (typeof decided.value !== 'string') return result('failed', SAY.noAnswerFromAi);
+      // What was planned ahead was planned for that window, and for what the user had said by then.
+      if (plannedFor !== current.window.hwnd || plannedAfter !== hooks.heard?.()) planned = [];
+      let reply = planned.shift();
+      const wasPlanned = reply !== undefined;
+      if (reply === undefined) {
+        const decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
+        if (decided.kind === 'aborted') return endedResult();
+        if (decided.kind === 'timeout') return result('failed', SAY.slowAi);
+        if (decided.kind === 'threw') return result('failed', SAY.wentWrong);
+        if (typeof decided.value !== 'string') return result('failed', SAY.noAnswerFromAi);
+        ({ reply, planned } = takePlanned(decided.value));
+        plannedFor = current.window.hwnd;
+        plannedAfter = hooks.heard?.();
+      }
 
-      const parsed = parseAgentAction(decided.value, current);
+      const parsed = parseAgentAction(reply, current);
       if ('error' in parsed) {
+        planned = [];
+        // The screen is not what the plan expected, so the model looks for itself.
+        if (wasPlanned) continue;
         if (++badReplies >= MAX_BAD_REPLIES_IN_A_ROW) return result('failed', SAY.badReply);
         // The window has not changed, so the model gets another try on the same observation.
         remember('your last reply', `Not usable: ${parsed.error}. Reply with one JSON action.`);
@@ -288,6 +371,7 @@ export async function runDesktopAssistantAgent(
         const answer = oneLine(asked.value, MAX_OUTCOME_CHARS - 'user: '.length);
         if (!answer) return result('cancelled', SAY.cancelledNoAnswer);
         steps++;
+        said.push(answer);
         remember(`asked: ${question}`, `user: ${answer}`);
         continue;
       }
@@ -302,31 +386,56 @@ export async function runDesktopAssistantAgent(
         continue;
       }
 
-      const risk = agentActionRisk(action, current);
+      const { risk, reasons } = agentActionVerdict(action, current);
       if (risk === 'blocked') return result('failed', SAY.blocked);
       if (risk === 'refused') {
+        planned = [];
         steps++;
         remember(label, `failed: ${AGENT_ENTER_REFUSED}`);
         if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
         continue;
       }
-      if (risk === 'risky' || (askBeforePressing && agentActionPresses(action))) {
-        const approvalLabel = describeAgentAction(action, current, 'approval');
-        const answer = await waitOnUser((s) => hooks.approve(action, approvalLabel, current, s));
-        if (answer.kind === 'aborted') return endedResult();
-        if (answer.kind !== 'ok') return result('failed', SAY.wentWrong);
-        // Only a clear yes goes ahead.
-        if (answer.value !== 'yes') return result('cancelled', answer.value === 'expired' ? SAY.cancelledExpired : SAY.cancelledNo);
-        driver.resetMouse(); // the click on the card is not the user taking over
+      const sure = risk === 'risky' && matters(action, reasons);
+      if (sure) {
+        hooks.progress(label);
+        const heardBefore = hooks.heard?.();
+        let yes = await isAsked(action, current);
+        // "No, wait" came during the check. Once more is enough, or a video in the room would hold it up for good.
+        if (yes && hooks.heard?.() !== heardBefore) yes = await isAsked(action, current);
+        if (end.signal.aborted) return endedResult();
+        if (!yes) {
+          const question = agentQuestion(action, current);
+          const answered = await waitOnUser((s) => hooks.ask(question, s, { action, observation: current }));
+          if (answered.kind === 'aborted') return endedResult();
+          if (answered.kind !== 'ok') return result('failed', SAY.wentWrong);
+          driver.resetMouse();
+          const answer = oneLine(answered.value, MAX_OUTCOME_CHARS);
+          if (!answer) return result('cancelled', SAY.cancelledNoAnswer);
+          yes = await isAsked(action, current, { question, reply: answer });
+          if (end.signal.aborted) return endedResult();
+          said.push(answer);
+          if (!yes) {
+            // "No", or something else to do. The model reads it and goes on from there.
+            planned = [];
+            steps++;
+            remember(`asked: ${question}`, `not done. user: ${answer}`);
+            continue;
+          }
+        }
       }
 
       hooks.progress(label);
-      // Nothing may sit between these checks and the call: a stop that arrived while the card, the model or the
+      // Nothing may sit between these checks and the call: a stop that arrived while the question, the model or the
       // window was being waited on must win.
       // The first reason to end the task is kept, so a stop that came before the clock ran out still reads as a stop.
       budgetUsedUp();
       if (end.signal.aborted) return endedResult();
-      if (driver.userMovedMouse()) return result('stopped', SAY.stopped);
+      if (driver.userMovedMouse()) {
+        // Nothing was sent. The user may have changed something, so the next step starts from a new look.
+        planned = [];
+        if (!(await mouseStill())) return endedResult();
+        continue;
+      }
       const acted = await race((s) => driver.act(action, current, s), undefined, LAST_WORD_MS);
       if (acted.kind === 'aborted') {
         const late = acted.late;
@@ -341,14 +450,20 @@ export async function runDesktopAssistantAgent(
       if (outcome.ok) {
         failures = changes = 0;
         already = undefined;
+        if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
+        if (outcome.note) planned = [];
         remember(label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
+        const last = history.slice(-MAX_SAME_STEPS);
+        if (last.length === MAX_SAME_STEPS && last.every((step) => step.action === label)) return result('failed', SAY.repeatedFailure);
         continue;
       }
+      planned = [];
       already = outcome.already ?? already;
       const reason = oneLine(outcome.reason, MAX_OUTCOME_CHARS - 40);
       if (outcome.kind === 'moved') {
-        remember(label, `stopped, the user moved the mouse: ${reason}`);
-        return result('stopped', SAY.stopped);
+        remember(label, `interrupted, the user moved the mouse: ${withAlready(reason, outcome.already)}`);
+        if (!(await mouseStill())) return endedResult();
+        continue;
       }
       if (outcome.kind === 'window') {
         // An app that opens late must not end the task, but text that went half into one window must.
@@ -357,7 +472,7 @@ export async function runDesktopAssistantAgent(
         continue;
       }
       if (outcome.kind === 'stale') {
-        // Every try can show a card, so one restless button must not ask again and again.
+        // Every try can lead to a question, so one restless button must not ask again and again.
         if (++changes > MAX_CHANGES_IN_A_ROW) return result('stopped', SAY.keptChanging);
         remember(label, `the screen changed, look again: ${reason}`);
         continue;

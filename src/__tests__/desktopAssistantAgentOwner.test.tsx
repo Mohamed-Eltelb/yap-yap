@@ -8,10 +8,10 @@ import type { ProviderConfig } from '../types/app';
 import { desktopAssistantAgentDestinations } from '../utils/desktopAssistantAgentOwner';
 import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS } from '../utils/useDesktopAssistant';
 
-const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), next: vi.fn() }));
+const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), next: vi.fn(), check: vi.fn() }));
 vi.mock('../services/live', () => ({ startLiveTranscription: vi.fn() }));
 vi.mock('../utils/audioRecorder', () => ({ startAudioRecording: mocks.record }));
-vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, nextDesktopAssistantAgentStep: mocks.next }));
+vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, nextDesktopAssistantAgentStep: mocks.next, checkDesktopAssistantAsked: mocks.check }));
 
 const openai: ProviderConfig = { ...createDefaultProviders().openai, apiKey: 'fixture-key', llmModel: 'model-a' };
 const imageTarget = (destination: string) => ({ target: { provider: { ...openai }, model: 'eyes', base: 'https://example.com', destination } });
@@ -31,7 +31,8 @@ let reports: AssistantOwnerUpdate[];
 type WithPhase<U, P> = U extends { phase: infer Q } ? (P extends Q ? U : never) : never;
 const of = <P extends AssistantOwnerUpdate['phase']>(phase: P) => reports.filter(r => r.phase === phase) as WithPhase<AssistantOwnerUpdate, P>[];
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  localStorage.clear();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
   vi.resetAllMocks();
   reports = [];
   Object.defineProperty(window, 'yapyap', { configurable: true, value: { desktopAssistant: {
@@ -107,8 +108,6 @@ describe('a request with a second thing to do', () => {
     expect(mocks.answer).toHaveBeenCalledTimes(2);
     expect(mocks.answer.mock.calls[0][3].desktopAssistant).not.toHaveProperty('needsTask');
     expect(mocks.answer.mock.calls[1][3].desktopAssistant).toMatchObject({ agent: 'on', needsTask: true });
-    // One deadline for both, so main is still waiting when the second answer comes.
-    expect(mocks.answer.mock.calls[1][3].signal).toBe(mocks.answer.mock.calls[0][3].signal);
     expect(of('propose-task')).toHaveLength(1);
     expect(of('propose-app')).toEqual([]);
     expect(of('highlight')).toEqual([]);
@@ -404,4 +403,105 @@ it('offers again after an offer that only ran out of time', async () => {
   await act(async () => emit({ kind: 'agent-end', task: of('task-offer')[0].task }));
   await ask('Hello.', 'b');
   expect(mocks.answer.mock.lastCall![3].desktopAssistant).toMatchObject({ agent: 'offer' });
+});
+
+describe('listening while it works', () => {
+  /** What the background microphone picks up next. */
+  async function hear(text: string) {
+    mocks.transcribe.mockResolvedValueOnce(text);
+    const { onSpeechFrame } = mocks.record.mock.calls.at(-1)![2];
+    onSpeechFrame(true); onSpeechFrame(true); onSpeechFrame(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+  }
+  const recorder = () => ({ cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
+    stop: vi.fn(async () => ({ blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true })) });
+
+  it('passes on what is said during a task, and stops with it', async () => {
+    render(<Owner agent />);
+    mocks.record.mockImplementation(async () => recorder());
+    await ask('[[YAP_TASK]]');
+    const { task } = of('propose-task')[0];
+    expect(of('hearing').at(-1)).toEqual({ phase: 'hearing', on: true });
+    await hear('Stop.');
+    expect(of('task-heard')).toEqual([{ phase: 'task-heard', id: 'a', task, text: 'Stop.' }]);
+    await act(async () => emit({ kind: 'agent-end', task }));
+    expect(of('hearing').at(-1)).toEqual({ phase: 'hearing', on: false });
+    const last = await mocks.record.mock.results.at(-1)!.value;
+    expect(last.cancel).toHaveBeenCalled();
+  });
+
+  it('asks again with all of it when the user goes on speaking, and tells main', async () => {
+    render(<Owner agent />);
+    mocks.record.mockImplementation(async () => recorder());
+    let first: AbortSignal | undefined;
+    mocks.answer.mockImplementationOnce((...args: unknown[]) => { first = (args[3] as { signal: AbortSignal }).signal; return new Promise(() => {}); });
+    mocks.transcribe.mockResolvedValueOnce('Open Discord');
+    await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+    const { onSpeechFrame } = mocks.record.mock.calls.at(-1)![2];
+    onSpeechFrame(true); onSpeechFrame(true); onSpeechFrame(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await act(async () => emit({ kind: 'ask', id: 'a' }));
+    mocks.answer.mockResolvedValueOnce({ finalText: '[[YAP_TASK]]', answer: '[[YAP_TASK]]', searchedWeb: false });
+    await hear('and leave the call');
+    expect(first?.aborted).toBe(true);
+    expect(mocks.answer.mock.calls.at(-1)![0]).toBe('Open Discord and leave the call');
+    expect(of('transcribed-more')).toEqual([{ phase: 'transcribed-more', id: 'a', text: 'and leave the call' }]);
+    expect(of('propose-task')).toHaveLength(1);
+  });
+
+  it('takes what came after a request that was done at once as the next request', async () => {
+    render(<Owner agent />);
+    mocks.record.mockImplementation(async () => recorder());
+    mocks.transcribe.mockResolvedValueOnce('Open Discord');
+    await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+    const { onSpeechFrame } = mocks.record.mock.calls.at(-1)![2];
+    onSpeechFrame(true); onSpeechFrame(true); onSpeechFrame(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await hear('and leave the call');
+    await act(async () => emit({ kind: 'start', id: 'b', session: 's' }));
+    expect(of('transcribed').at(-1)).toMatchObject({ id: 'b', text: 'and leave the call' });
+  });
+
+  it('never listens on without the setting', async () => {
+    render(<Owner agent={false} />);
+    await ask('Hello.');
+    expect(of('hearing')).toEqual([]);
+    expect(mocks.record).toHaveBeenCalledOnce();
+  });
+
+  it('frees the microphone before the next question listens', async () => {
+    render(<Owner agent />);
+    let open = 0;
+    mocks.record.mockImplementation(async () => {
+      expect(++open).toBe(1);
+      const r = recorder();
+      r.cancel.mockImplementation(() => { open--; });
+      r.stop.mockImplementation(async () => { open--; return { blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true }; });
+      return r;
+    });
+    mocks.transcribe.mockResolvedValue('Hi');
+    mocks.answer.mockResolvedValue({ finalText: 'Hello.', answer: 'Hello.', searchedWeb: false });
+    await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+    const { onSpeechFrame } = mocks.record.mock.calls.at(-1)![2];
+    onSpeechFrame(true); onSpeechFrame(true); onSpeechFrame(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await act(async () => emit({ kind: 'ask', id: 'a' }));
+    await act(async () => emit({ kind: 'start', id: 'b', session: 's' }));
+    expect(of('error')).toEqual([]);
+    expect(of('listening').at(-1)).toEqual({ phase: 'listening', id: 'b' });
+    expect(open).toBe(1);
+  });
+});
+
+it('checks a step with the task’s own provider, and answers with nothing when that fails', async () => {
+  render(<Owner agent />);
+  await ask('[[YAP_TASK]]');
+  const { task } = of('propose-task')[0];
+  const question = { said: ['x'], step: { does: 'click the button', app: 'A', window: 'W' }, allowed: [] };
+  const check = (id: string) => act(async () => emit({ kind: 'agent-check', id: 'a', session: 's', task, step: id, question }));
+  mocks.check.mockResolvedValueOnce('REPLY').mockRejectedValueOnce(new Error('no network'));
+  await check('c1');
+  await check('c2');
+  expect(mocks.check).toHaveBeenCalledWith(openai, question, expect.any(AbortSignal));
+  expect(of('agent-reply')).toEqual([{ phase: 'agent-reply', id: 'a', task, step: 'c1', text: 'REPLY' }, { phase: 'agent-reply', id: 'a', task, step: 'c2' }]);
 });

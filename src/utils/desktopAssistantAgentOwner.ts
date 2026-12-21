@@ -2,8 +2,9 @@
 // frozen copy of them for each task, so changing the settings never redirects a task that has started.
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
+import { quietAssistantEars } from './desktopAssistantEars';
 import { takeMicrophoneLease } from './microphoneLease';
 
 type ImageModel = { target: DesktopAssistantImageTarget } | { reason: string };
@@ -41,7 +42,10 @@ export function desktopAssistantAgentDestinations(provider: ProviderConfig | und
   const model = provider.llmModel?.trim() || meta.llmModels[0]?.id || '';
   return {
     text: `${where} · ${model}`.slice(0, 120),
-    ...(imageModel && 'target' in imageModel ? { image: imageModel.target.destination } : {}),
+    ...(imageModel && 'target' in imageModel ? {
+      image: imageModel.target.destination,
+      ...(imageModel.target.provider.id === provider.id && imageModel.target.model === model ? { sees: true as const } : {}),
+    } : {}),
   };
 }
 
@@ -55,7 +59,8 @@ const MICROPHONE_WAIT_MS = 1_000;
  * task may be listening for an answer. Undefined when no task runs, so that an ordinary dictation waits for nothing.
  */
 export function stopDesktopAssistantTask(): Promise<void> | undefined {
-  if (!unfinished.size) return undefined;
+  // It may only be listening for the rest of a request.
+  if (!unfinished.size) return quietAssistantEars();
   return (async () => {
     await window.yapyap?.desktopAssistant?.stopTaskForDictation().catch(() => false);
     for (let waited = 0; takeMicrophoneLease.isInUse() && waited < MICROPHONE_WAIT_MS; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
@@ -93,8 +98,19 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     let text: string | undefined;
     try {
       text = await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
-        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl } : undefined);
+        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl } : undefined, event.heard);
     } catch { /* main says that there was no answer */ }
+    if (!request.signal.aborted) reply(text);
+  }
+
+  async function answerCheck(event: Extract<AssistantOwnerEvent, { kind: 'agent-check' }>) {
+    const frozen = tasks.get(event.task);
+    const reply = (text?: string) => send({ phase: 'agent-reply', id: event.id, task: event.task, step: event.step, ...(text !== undefined ? { text } : {}) });
+    if (!frozen) { reply(); return; }
+    frozen.request?.abort();
+    const request = frozen.request = new AbortController();
+    let text: string | undefined;
+    try { text = await checkDesktopAssistantAsked(frozen.provider, event.question, request.signal); } catch { /* then the user is asked */ }
     if (!request.signal.aborted) reply(text);
   }
 
@@ -122,6 +138,8 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       said = now;
       send({ phase: 'agent-setting', on: true, ...(destinations ? { destinations } : {}) });
     },
+    /** The task that runs now, if any. */
+    running: () => [...tasks.keys()].at(-1),
     /** Passes the model's marker on as a task. False when the setting does not allow that marker. */
     propose(id: string, marker: 'task' | 'offer', previous: Previous): boolean {
       const { agent, answerProvider, imageModel } = options();
@@ -139,6 +157,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     },
     onEvent(event: AssistantOwnerEvent) {
       if (event.kind === 'agent-step') void answerStep(event);
+      else if (event.kind === 'agent-check') void answerCheck(event);
       else if (event.kind === 'agent-end') forget(event.task);
       else if (event.kind === 'cancel') forgetAll();
       else if (event.kind === 'enable-agent' && tasks.has(event.task) && options().agent !== undefined) {

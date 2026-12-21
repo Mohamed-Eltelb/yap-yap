@@ -166,15 +166,20 @@ export function extractAutoDictionaryWords(
   );
 }
 
+/** The oldest time that is still kept. */
+export function retentionCutoff(policy: RetentionPolicy, now = new Date()): number {
+  if (policy === 'forever') return -Infinity;
+  if (policy === 'never') return Infinity;
+  return now.getTime() - ({ '1y': 365, '90d': 90, '30d': 30, '7d': 7, '24h': 1 }[policy] ?? 7) * 86_400_000;
+}
+
 export function filterByRetention(
   items: HistoryItem[],
   policy: RetentionPolicy,
   now = new Date()
 ): HistoryItem[] {
   if (policy === 'forever') return items;
-  if (policy === 'never') return [];
-  const days = { '1y': 365, '90d': 90, '30d': 30, '7d': 7, '24h': 1 }[policy] ?? 7;
-  const cutoff = now.getTime() - days * 86_400_000;
+  const cutoff = retentionCutoff(policy, now);
   return items.filter((item) => new Date(item.createdAt).getTime() >= cutoff);
 }
 

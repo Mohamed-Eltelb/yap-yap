@@ -57,8 +57,8 @@ type Common = {
   risky?: boolean;
   say?: string;
   /**
-   * By the model's word, in English: the name of what is pressed, and what the press does there. They can only add a card.
-   * When they are the one reason for it, the card quotes them as the AI's words, never as the name of the control.
+   * By the model's word, in English: the name of what is pressed, and what the press does there. They can only add a
+   * check, and are never taken for the name of the control.
    */
   english?: string;
   effect?: string;
@@ -92,7 +92,6 @@ const LABEL_TEXT_CHARS = 60;
 const STATED_CHARS = 200;
 /** With more items selected than this, their names are not read. */
 export const AGENT_NAMED_ITEMS = 50;
-const QUOTED_CHARS = 120;
 
 // --- Small helpers ---------------------------------------------------------------------------------------------
 
@@ -842,22 +841,7 @@ export function agentActionVerdict(action: AgentAction, observation: AgentObserv
 /** The verdict without its reasons. */
 export const agentActionRisk = (action: AgentAction, observation: AgentObservation): AgentRisk => agentActionVerdict(action, observation).risk;
 
-/**
- * Why there is a card, when nothing but the model's own words asks for one. Undefined when the code has its own reason,
- * which the card's title shows, or when there is no card.
- */
-export function agentStatedReason(action: AgentAction, observation: AgentObservation): { says: string } | { note: string } | undefined {
-  const { reasons } = agentActionVerdict(action, observation);
-  if (reasons.length !== 1 || reasons[0] !== 'model') return undefined;
-  const { english = '', effect = '' } = action;
-  if (!agentActionPresses(action)) return effect ? { says: cut(effect, QUOTED_CHARS) } : { note: 'The AI marked this step as risky.' };
-  // Without its whole answer there is nothing to quote that would explain the card.
-  if (action.risky === undefined || !hasLatinWord(judgedText(effect)) || !english) return { note: 'The AI didn’t say clearly what this does, so I’m asking you.' };
-  const enough = action.risky || statedWordsRisky(judgedText(effect));
-  return { says: cut(enough ? effect : `${english}: ${effect}`, QUOTED_CHARS) };
-}
-
-/** Whether what the model said about the step, or left out, asks for a card by itself. */
+/** Whether what the model said about the step, or left out, asks for a check by itself. */
 const modelAsks = (action: AgentAction, observation: AgentObservation) => action.risky === true
   || (agentActionPresses(action) && statedRisk(action, pressedElement(action, observation), processKey(observation.window.process)));
 

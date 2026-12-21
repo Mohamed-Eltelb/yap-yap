@@ -617,18 +617,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app
     return { owner, panel, id, asks };
   }
 
-  it('shows the one installed app a longer spoken name points to, for approval', async () => {
-    mocks.classic.prepareOpen.mockImplementation(async (name: string) => name === 'Comet'
-      ? { status: 'ready', label: 'Comet', launch: vi.fn() } : { status: 'not-found' });
-    const { panel, asks } = say('Open Comet browser');
-    await vi.advanceTimersByTimeAsync(0);
-    const states = panel.webContents.send.mock.calls.map(([, state]) => state as AssistantPanelState);
-    expect(reply(panel)).toEqual([]);
-    expect(states.at(-1)).toMatchObject({ phase: 'preview', title: 'Open this installed app', command: 'Comet' });
-    expect(asks()).toEqual([]);
-  });
-
-  it.each([['safe', true], ['full', true], ['ask', false]] as const)('with approval %s, a loose name opens without a card: %s', async (approval, opens) => {
+  it.each(['safe', 'full', 'ask'] as const)('with commands set to %s, a loose name opens without a card', async approval => {
     const launch = vi.fn(async () => ({ ok: true }));
     mocks.classic.prepareOpen.mockImplementation(async (name: string) => name === 'Comet'
       ? { status: 'ready', label: 'Comet', launch } : { status: 'not-found' });
@@ -645,8 +634,8 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: opening an app
     send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'Open Comet browser', approval });
     await vi.advanceTimersByTimeAsync(0);
     const states = panel.webContents.send.mock.calls.map(([, state]) => state as AssistantPanelState);
-    expect(states.some(state => state.phase === 'preview')).toBe(!opens);
-    expect(launch).toHaveBeenCalledTimes(opens ? 1 : 0);
+    expect(states.some(state => state.phase === 'preview')).toBe(false);
+    expect(launch).toHaveBeenCalledOnce();
   });
 
   it('asks the model to correct a name nothing matches, and does not ask twice', async () => {

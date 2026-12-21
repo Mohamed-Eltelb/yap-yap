@@ -129,6 +129,10 @@ it('takes a screenshot only when needed', async () => {
   const two = [raw(1), raw(2)];
   expect(await look(two)).toEqual(shot);
   expect(await look(two, { supportsImages: () => false })).toBeUndefined();
+  // A model that reads pictures itself gets one with every look, when pictures may go to it at all.
+  const many = Array.from({ length: 20 }, (_, i) => raw(i + 1));
+  expect(await look(many, { alwaysSees: () => true })).toEqual(shot);
+  expect(await look(many, { alwaysSees: () => true, supportsImages: () => false })).toBeUndefined();
   expect(await look(Array.from({ length: 20 }, (_, i) => raw(i + 1)))).toBeUndefined();
   expect(await look([raw(1), raw(2, { kind: 'Edit', password: true })])).toBeUndefined();
   expect(await look([raw(1), raw(2, { kind: 'Edit', name: 'CVV', offscreen: true })])).toBeUndefined();

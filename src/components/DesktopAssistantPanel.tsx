@@ -84,7 +84,8 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       : state.phase === 'preview' && state.agent?.kind === 'offer'
         ? state.title
       : activityLabels[visualState];
-  const microphone = state.phase === 'listening' ? 'Microphone on.' : 'Microphone off.';
+  const hearing = state.phase === 'thinking' && state.hearing;
+  const microphone = state.phase === 'listening' || hearing ? 'Microphone on.' : 'Microphone off.';
   const answer = 'message' in state ? state.message : undefined;
   const offer = 'offer' in state ? state.offer : undefined;
   const attachment = 'attachment' in state ? state.attachment : undefined;
@@ -173,21 +174,22 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       aria-label="Yap Yap Desktop Assistant"
     >
       {hasCard && (
-        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={acting ? 'Task' : agent ? 'Task review' : state.phase === 'preview' ? 'Command review' : 'Response'}>
+        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={acting ? 'Task' : agent ? 'Use your mouse and keyboard' : state.phase === 'preview' ? 'Command review' : 'Response'}>
           {acting && (
             <div className="yy-assistant-approval">
               <p className="yy-assistant-command-title" dir="auto">{title}</p>
               {state.destinations && (
                 <p className="yy-assistant-command-where">
-                  Using {state.destinations.text}{state.destinations.image ? ` and ${state.destinations.image}` : ''}
+                  Using {state.destinations.text}{state.destinations.image && !state.destinations.sees ? ` and ${state.destinations.image}` : ''}
+                  {hearing && '. Still listening: say “stop” or add something.'}
                 </p>
               )}
             </div>
           )}
           {state.phase === 'preview' && (
-            <div className="yy-assistant-approval" data-offer={agent?.destinations ? 'true' : undefined} role="group" aria-label={agent ? agent.kind === 'offer' ? 'Use your mouse and keyboard' : 'Step approval' : 'Command approval'}>
+            <div className="yy-assistant-approval" data-offer={agent ? 'true' : undefined} role="group" aria-label={agent ? 'Use your mouse and keyboard' : 'Command approval'}>
             <p className="yy-assistant-command-title" dir={agent ? 'auto' : undefined}>{state.title}</p>
-            {agent?.destinations ? (
+            {agent ? (
               <>
                 {/* Never scrolls away: nobody should agree without seeing who gets what. */}
                 <AgentSummary id={commandId + '-summary'} destinations={agent.destinations} />
@@ -197,23 +199,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                   </div>
                 </div>
               </>
-            ) : agent ? (
-              // Everything here can come from the screen or the model, so it is only ever text.
-              <div id={commandId} className="yy-assistant-agent-card">
-                {state.command && <p className="yy-assistant-command-where" dir="auto">In {state.command}</p>}
-                {agent.says && <p dir="auto">The AI says: {agent.says}</p>}
-                {agent.text !== undefined && <code dir="auto" tabIndex={0} aria-label="Text to type">{agent.text}</code>}
-                {agent.field !== undefined && (
-                  <>
-                    <p>In the field now:</p>
-                    <code dir="auto" tabIndex={0} aria-label="Text in the field">{agent.field}</code>
-                  </>
-                )}
-                {agent.notes.map(note => <p key={note}>{note}</p>)}
-              </div>
-            ) : state.click
-              ? <p id={commandId} className="yy-assistant-command-where">In {state.command}</p>
-              : <code id={commandId}>{state.command}</code>}
+            ) : <code id={commandId}>{state.command}</code>}
             {state.changes && (
               <p id={commandId + '-changes'} className="yy-assistant-command-warning">
                 <CircleAlert size={14} aria-hidden="true" />
@@ -227,15 +213,15 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 aria-describedby={commandId}
                 onClick={() => control('reject', state.token)}
               >
-                {agent?.kind === 'offer' ? 'Not now' : 'Cancel'}
+                {agent ? 'Not now' : 'Cancel'}
               </button>
               <button
                 type="button"
                 className="yy-assistant-command-button yy-assistant-approve"
-                aria-describedby={state.changes ? `${commandId} ${commandId}-changes` : agent?.destinations ? `${commandId}-summary ${commandId}` : commandId}
+                aria-describedby={state.changes ? `${commandId} ${commandId}-changes` : agent ? `${commandId}-summary ${commandId}` : commandId}
                 onClick={() => control('approve', state.token)}
               >
-                {agent ? agent.kind === 'offer' ? 'Turn on' : 'Do it' : state.click ? 'Click' : state.opening ? 'Open' : state.run ? 'Run' : 'Run command'}
+                {agent ? 'Turn on' : state.run ? 'Run' : 'Run command'}
               </button>
             </div>
             </div>
