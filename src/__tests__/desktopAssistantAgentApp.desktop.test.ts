@@ -31,7 +31,10 @@ using System; using System.Text; using System.Threading; using System.Windows.Fo
 static class AgentAppCheck {
   [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   static string log = "";
+  /** The program in front, by its name only, to say what took the front from the test. */
+  static string Front() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { return "nothing"; } }
   [STAThread] static void Main() {
     SetProcessDpiAwarenessContext(new IntPtr(-4));
     var form = new Form { Text = "Agent app check", StartPosition = FormStartPosition.Manual, KeyPreview = true };
@@ -40,7 +43,10 @@ static class AgentAppCheck {
       control.Name = control.AccessibleName = name; control.SetBounds(20, top, 400, 36); form.Controls.Add(control); return control;
     };
     var field = add(new TextBox(), "Message Ana", 20); var next = add(new Button { Text = "Next" }, "Next", 80);
+    var later = add(new Button { Text = "Later" }, "Later", 130);
+    later.Click += (s, e) => log += "later;";
     next.Click += (s, e) => log += "next;";
+    form.MouseDown += (s, e) => log += "form;";
     form.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) log += "esc;"; if (e.KeyCode == Keys.Return) log += "enter;"; };
     var reader = new Thread(() => {
       string line;
@@ -50,7 +56,9 @@ static class AgentAppCheck {
           if (words[0] == "raise") { form.TopMost = true; form.TopMost = false; field.Focus(); }
           if (words[0] == "text") field.Text = Encoding.UTF8.GetString(Convert.FromBase64String(words.Length > 1 ? words[1] : ""));
           if (words[0] == "reset") { log = ""; field.Text = ""; field.Focus(); }
-          Console.WriteLine((GetForegroundWindow() == form.Handle) + "|" + log + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(field.Text)));
+          var shown = field.Text;
+          if (words[0] == "box") { var c = words[1] == "Next" ? next : later; var r = c.RectangleToScreen(c.ClientRectangle); shown = "[" + r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom + "]"; }
+          Console.WriteLine((GetForegroundWindow() == form.Handle) + "|" + log + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(shown)) + "|" + Front());
         }));
       }
       form.Invoke((Action)form.Close);
@@ -67,12 +75,14 @@ import { takeMicrophoneLease } from '/src/utils/microphoneLease.ts';
 export async function startAudioRecording(_microphone, _levels, options) {
   const release = takeMicrophoneLease();
   let over = false;
-  const end = () => { over = true; release(); };
+  window.__listening = true;
+  const end = () => { over = true; window.__listening = false; release(); };
   options.signal?.addEventListener('abort', end);
   const result = { blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true };
   void (async () => {
     while (!over && !window.__say) await new Promise(resolve => setTimeout(resolve, 50));
-    for (let i = 0; i < 4 && !over; i++) options.onSpeechFrame?.(true);
+    // Like a real voice, it lasts a moment: the app may only just be starting to listen.
+    for (let i = 0; i < 8 && !over; i++) { options.onSpeechFrame?.(true); await new Promise(resolve => setTimeout(resolve, 50)); }
   })();
   return { cancel: end, pause() {}, resume() {}, async stop() { end(); return result; } };
 }`;
@@ -107,6 +117,8 @@ const pretend: Plugin = {
 };
 
 type Step = (observation: AgentObservation) => object;
+/** What the check is asked, and what it answers. Without an answer in the script it says no. */
+type Check = (question: { said: string[]; step: { does: string; fields?: { text: string }[] }; answer?: { reply: string } }) => string;
 type Asked = { task: string; steps: { action: string; outcome: string }[]; observation: AgentObservation };
 type Page = <T = unknown>(code: string) => Promise<T>;
 
@@ -126,6 +138,8 @@ async function openApp(folder: string) {
   try {
     const asked: Asked[] = [];
     const script: (Step | 'never')[] = [];
+    const checks: Check[] = [];
+    const checked: Parameters<Check>[0][] = [];
     const ai: Server = createHttpServer((request, response) => {
       response.setHeader('Access-Control-Allow-Origin', '*');
       response.setHeader('Access-Control-Allow-Headers', '*');
@@ -133,16 +147,23 @@ async function openApp(folder: string) {
       let body = '';
       request.on('data', (chunk) => { body += chunk; });
       request.on('end', () => {
+        if (!body.startsWith('{')) body = ''; // the sound of a cancelled dictation
         const { messages = [], stream } = JSON.parse(body || '{}') as { messages?: { content: string }[]; stream?: boolean };
         const system = messages[0]?.content ?? '';
-        let step: Asked | undefined;
-        try { step = JSON.parse(messages.at(-1)?.content ?? '') as Asked; } catch { /* a question, not a step */ }
+        let step: Asked & Partial<Parameters<Check>[0]> | undefined;
+        try { step = JSON.parse(messages.at(-1)?.content ?? '') as Asked & Partial<Parameters<Check>[0]>; } catch { /* a question, not a step */ }
         let reply: string;
         if (step?.observation) {
           asked.push(step);
           const next = script.shift();
           if (next === 'never') return; // until the app gives up on it
           reply = JSON.stringify(next ? next(step.observation) : { action: 'done', message: 'The script is over.' });
+        } else if (step?.said) {
+          const question = step as unknown as Parameters<Check>[0];
+          checked.push(question);
+          const words = checks.shift()?.(question);
+          // A yes is a number that only the prompt holds.
+          reply = JSON.stringify({ wanted: '', shown: '', verdict: words ? /\b\d{6}\b/.exec(system)![0] : 'not_asked', words: words ?? '' });
         } else reply = system.includes('[[YAP_TASK_OFFER]]') ? '[[YAP_TASK_OFFER]]' : system.includes('[[YAP_TASK]]') ? '[[YAP_TASK]]' : 'No task is possible.';
         if (stream) {
           response.setHeader('Content-Type', 'text/event-stream');
@@ -199,7 +220,7 @@ async function openApp(folder: string) {
     };
     const owner = await open((url) => /:5173\/(?:#\/)?$/.test(url));
     await until('the app to be ready', () => owner('Boolean(document.querySelector(\'[aria-label="Click to start Dictate mode"]\'))'), 60_000);
-    return { app, owner, open, asked, script, close };
+    return { app, owner, open, asked, script, checks, checked, close };
   } catch (error) {
     await close();
     throw error;
@@ -226,17 +247,18 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
   let user32: User32;
   let form: ChildProcess;
   let panel: Page;
+  let screen: Page;
   let mouseAt: ReturnType<typeof cursorPosition>;
   const lines: ((line: string) => void)[] = [];
 
   const tell = async (command: string) => {
     const answer = new Promise<string>((resolve) => { lines.push(resolve); });
     form.stdin!.write(`${command}\n`);
-    const [front, log, text] = (await Promise.race([answer, sleep(5_000).then(() => { throw new Error('The test window did not answer'); })])).split('|');
-    return { front: front === 'True', log, text: Buffer.from(text, 'base64').toString('utf8') };
+    const [front, log, text, program] = (await Promise.race([answer, sleep(5_000).then(() => { throw new Error('The test window did not answer'); })])).split('|');
+    return { front: front === 'True', log, text: Buffer.from(text, 'base64').toString('utf8'), program };
   };
   /** Before any input from this test. The app checks the window in front for itself. */
-  const safe = async () => { if (!(await tell('state')).front) throw new Error('The test window is not in front, so nothing was sent'); };
+  const safe = async () => { const { front, program } = await tell('state'); if (!front) throw new Error(`${program} is in front instead of the test window, so nothing was sent`); };
   const text = () => panel<string>('document.body?.innerText ?? ""');
   const shows = (words: string) => until(`the panel to show “${words}”`, async () => (await text()).includes(words));
   const say = (words: string) => t.owner(`window.__say = ${JSON.stringify(words)}; 1`);
@@ -249,6 +271,8 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
   const clickOn = async (what: string, point: { x: number; y: number }, pid: number | undefined) => {
     user32.setCursor(point.x, point.y);
     await until(`${what} under the mouse`, () => { const id = [0]; user32.owner(user32.at(point), id); return id[0] === pid; }, 3_000);
+    // The blocks look for the mouse every 30 ms. A hand is never faster than that.
+    await sleep(120);
     user32.mouse(2, 0, 0, 0, 0);
     await sleep(40);
     user32.mouse(4, 0, 0, 0, 0);
@@ -266,6 +290,19 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     })()`)) as { x: number; y: number };
     await clickOn(`the panel’s “${name}”`, { x: Math.round(spot.x), y: Math.round(spot.y) }, t.app.pid);
   };
+  type Box = { left: number; top: number; right: number; bottom: number };
+  /** Opens the page with the blocks once there is one. It stays loaded afterwards. */
+  const blocksShow = async (words: string) => {
+    screen ??= await t.open((url) => url.includes('/assistant-blocks'));
+    await until(`a block with “${words}”`, () => screen<boolean>(`[...document.querySelectorAll('[data-block][data-placed="true"]')].some(b => b.innerText.includes(${JSON.stringify(words)}))`));
+  };
+  const blocksText = () => screen<string>('document.body?.innerText ?? ""');
+  /** Where parts of the blocks page are, in physical pixels. */
+  const boxes = async (selector: string) => JSON.parse(await screen<string>(`JSON.stringify([...document.querySelectorAll(${JSON.stringify(selector)})].map(e => {
+    const r = e.getBoundingClientRect(), d = devicePixelRatio;
+    return { left: (screenX + r.left) * d, top: (screenY + r.top) * d, right: (screenX + r.right) * d, bottom: (screenY + r.bottom) * d };
+  }))`)) as Box[];
+  const middle = (box: Box) => ({ x: Math.round((box.left + box.right) / 2), y: Math.round((box.top + box.bottom) / 2) });
   const pressEsc = async () => { await safe(); user32.key(0x1b, 1, 0, 0); await sleep(30); user32.key(0x1b, 1, 2, 0); };
   const idOf = (observation: AgentObservation, name: string) => observation.elements.find((e) => e.name === name)?.id ?? 'none';
   const plain = { risky: false, english: 'Next', effect: 'Go to the next page' };
@@ -288,7 +325,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     mouseAt = cursorPosition();
     await bringToFront();
   }, 180_000);
-  beforeEach(() => { t.script.length = 0; });
+  beforeEach(() => { t.script.length = 0; t.checks.length = 0; });
   afterAll(async () => {
     if (mouseAt) user32.setCursor(mouseAt.x, mouseAt.y);
     form?.stdin?.end();
@@ -298,11 +335,13 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     if (folder) rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
   }, 30_000);
 
-  it('turns on from the card, types, and shows on the Enter card what Enter would send', async () => {
+  it('turns on from the card, works without cards, and asks in words before Enter sends something nobody asked for', async () => {
     const enter: Step = () => ({ action: 'keys', combo: 'enter', risky: true, english: 'Enter', effect: 'Send the message' });
     t.script.push((o) => ({ action: 'click', element: idOf(o, 'Next'), ...plain }), (o) => ({ action: 'type', element: idOf(o, 'Message Ana'), text: 'hello مرحبا' }),
       // Esc does different things in other windows, so only here.
       (o) => (o.window.process === 'AgentAppCheck' ? { action: 'keys', combo: 'esc' } : { action: 'done', message: 'Another window is in front.' }), enter, enter, () => ({ action: 'done', message: 'All **sent**.' }));
+    t.checks.push(() => '', (q) => q.answer!.reply, () => 'send it');
+    await tell('reset');
     await safe();
     await startAssistant();
     await say('write hello to Ana in the test window');
@@ -310,20 +349,58 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     expect(await text()).toContain('fake-model');
     expect(t.asked).toEqual([]);
     await press('Turn on');
-    await shows('Press Enter in Message Ana in AgentAppCheck');
-    expect(await text()).toContain('hello مرحبا');
-    expect(await tell('state')).toEqual({ front: true, log: 'next;esc;', text: 'hello مرحبا' });
-    // The text is edited while the card is open, so the yes was for something else.
+    await blocksShow('Shall I press Enter');
+    expect(await blocksText()).toContain('hello مرحبا');
+    expect(await text()).not.toContain('Do it');
+    expect(await tell('state')).toMatchObject({ front: true, log: 'next;esc;', text: 'hello مرحبا' });
+    // The text is edited while the question is open, so the yes was for something else.
     await tell(`text ${Buffer.from('hello everyone').toString('base64')}`);
-    await press('Do it');
-    await until('a second card', async () => /Press Enter[\s\S]*hello everyone/.test(await text()));
-    expect((await tell('state')).log).toBe('next;esc;');
-    await press('Do it');
+    await say('yes, send it');
     await shows('All **sent**.');
     expect((await tell('state')).log).toBe('next;esc;enter;');
+    expect(t.checked.at(-1)!.step.fields?.[0].text).toBe('hello everyone');
     expect(t.asked.at(-1)!.steps.map((s) => s.outcome.split(':')[0])).toEqual(['ok', 'ok', 'ok', 'the screen changed, look again', 'ok']);
     expect(JSON.stringify(t.asked)).not.toMatch(/stamp|bounds|hwnd|valueMark/i);
   }, 120_000);
+
+  it('frames two things, lets clicks through beside them, and takes a click on a frame without taking the focus', async () => {
+    await tell('reset');
+    await safe();
+    let seen: AgentObservation | undefined;
+    t.script.push((o) => ({ action: 'ask_user', title: 'Two fit', question: 'Which one do you mean?', about: [idOf(seen = o, 'Next'), idOf(o, 'Later')], notes: [{ text: 'A note on the field', element: idOf(o, 'Message Ana') }] }),
+      (o) => ({ action: 'done', message: 'It was that one.', notes: [{ text: 'This one', element: idOf(o, 'Later') }] }));
+    await say('press the button in the test window');
+    await blocksShow('Which one do you mean?');
+    await blocksShow('A note on the field');
+    expect(seen).toBeDefined();
+    const frames = await boxes('.yy-blocks-pick');
+    expect(frames).toHaveLength(2);
+    // Around the real buttons, at the scaling of this display.
+    for (const [i, name] of ['Next', 'Later'].entries()) {
+      const real = JSON.parse((await tell(`box ${name}`)).text) as number[];
+      const { left, top, right, bottom } = frames[i];
+      [real[0] - left, real[1] - top, right - real[2], bottom - real[3]].forEach((gap) => { expect(gap).toBeGreaterThanOrEqual(0); expect(gap).toBeLessThan(16); });
+    }
+    // The window covers the whole screen, yet the program below gets the click.
+    await clickOn('the test window beside the frames', { x: 660, y: 300 }, form.pid);
+    await until('the click to go through', async () => (await tell('state')).log === 'form;', 3_000);
+    // An X takes only its own block away.
+    const [, note] = await boxes('[data-block]');
+    user32.setCursor(middle(note).x, middle(note).y);
+    await clickOn('the X of the note', middle((await boxes('[data-block] .yy-blocks-x'))[1]), t.app.pid);
+    await until('the note to go', async () => !(await blocksText()).includes('A note on the field'), 3_000);
+    expect(await blocksText()).toContain('Which one do you mean?');
+    await clickOn('the frame around “Later”', middle(frames[1]), t.app.pid);
+    await shows('It was that one.');
+    // The button under the frame was not pressed, and the window kept the focus.
+    expect(await tell('state')).toMatchObject({ front: true, log: 'form;' });
+    expect(t.asked.at(-1)!.steps.at(-1)!.outcome).toContain('"Later"');
+    await blocksShow('This one');
+    await shows('Listening');
+    await say('clear');
+    await until('the screen to be clear', async () => !(await blocksText()).trim(), 10_000);
+    await shows('Listening');
+  }, 90_000);
 
   it('stops a task with Esc and keeps the session open', async () => {
     await tell('reset');
@@ -334,14 +411,14 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     await pressEsc();
     await shows('Stopped. Nothing else was done.');
     await shows('Listening');
-    expect(await tell('state')).toEqual({ front: true, log: '', text: '' });
+    expect(await tell('state')).toMatchObject({ front: true, log: '', text: '' });
   }, 60_000);
 
   it('gives the microphone to a dictation while a task asks something, and Esc then cancels that dictation', async () => {
     t.script.push(() => ({ action: 'ask_user', question: 'Which colour?' }));
     await say('ask me something in the test window');
-    await shows('Which colour?');
-    await shows('Listening');
+    await blocksShow('Which colour?');
+    await until('the question to be listened for', () => t.owner('window.__listening === true'));
     // The same start as from a shortcut, without taking the focus.
     await t.owner('window.__dictation = ""; document.querySelector(\'[aria-label="Click to start Dictate mode"]\').click(); 1');
     await until('the dictation to record', () => t.owner('window.__dictation === "recording"'));

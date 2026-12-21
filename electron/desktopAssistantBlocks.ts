@@ -19,7 +19,6 @@ export type ScreenContent = {
 
 const PRESENT_MS = 8_000;
 const MOUSE_MS = 30;
-const HIDE_MS = 100;
 const MARKED_MS = 120;
 const FRAME_PAD = 6;
 const MAX_REGIONS = 40;
@@ -36,7 +35,6 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
   let ignored = true;
   let polling: NodeJS.Timeout | undefined;
   let timer: NodeJS.Timeout | undefined;
-  let hiding: NodeJS.Timeout | undefined;
   let pending: ((shown: boolean) => void) | undefined;
   /** By id, what an X or a click on a frame does. */
   const acts = new Map<string, () => void>();
@@ -47,7 +45,10 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
     done?.(shown);
   }
 
-  /** Takes everything off the screen. The window stays, so that the next block shows at once. */
+  /**
+   * Takes everything off the screen. The window stays open, empty and letting the mouse through: a window without focus
+   * that was clicked once gets no more presses after it is hidden and shown again.
+   */
   function clear() {
     if (!content) return;
     content = undefined;
@@ -59,18 +60,13 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
     polling = undefined;
     if (window && !window.isDestroyed()) {
       setIgnored(true);
-      // Emptied before it hides, or the next block would flash the old ones.
       if (ready) window.webContents.send('assistant-blocks:scene', null);
-      const old = window;
-      clearTimeout(hiding);
-      hiding = setTimeout(() => { if (!scene && !old.isDestroyed()) old.hide(); }, HIDE_MS);
     }
     settle(false);
   }
 
   function close() {
     clear();
-    clearTimeout(hiding);
     const old = window;
     window = undefined;
     ready = false;
@@ -183,6 +179,8 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
       polling = setInterval(poll, MOUSE_MS);
       if (ready) {
         window!.showInactive();
+        // Something else may have come to lie over it meanwhile.
+        window!.moveTop();
         draw();
       }
     });

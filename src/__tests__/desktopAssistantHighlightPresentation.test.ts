@@ -48,7 +48,9 @@ class TestWindow extends EventEmitter {
   showInactive() { this.visible = true; this.emit('show'); }
   hide() { this.visible = false; this.emit('hide'); }
   destroy() { this.destroyed = true; this.visible = false; this.emit('closed'); }
-  setIgnoreMouseEvents() {}
+  ignoresMouse = false;
+  setIgnoreMouseEvents(ignore: boolean) { this.ignoresMouse = ignore; }
+  moveTop() {}
   getContentBounds() { return screenBounds; }
   getNativeWindowHandle() { return Buffer.from('6500000000000000', 'hex'); }
   async loadFile() {
@@ -147,6 +149,13 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     vi.useRealTimers();
   });
 
+  /** Nothing is drawn and the mouse goes through. It is not hidden: Windows gives it no more clicks after that. */
+  const expectCleared = (window: TestWindow) => {
+    expect(drawn(window)).toBeNull();
+    expect(window.ignoresMouse).toBe(true);
+    expect(window.isVisible()).toBe(true);
+  };
+
   it('waits for a native visible overlay and its own renderer before reporting success', async () => {
     const { owner, panel, highlight } = await askForHighlight();
     expect(highlight.isVisible()).toBe(false);
@@ -167,7 +176,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     await vi.advanceTimersByTimeAsync(19_999);
     expect(drawn(highlight).marks).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(101);
-    expect(highlight.isVisible()).toBe(false);
+    expectCleared(highlight);
   });
 
   it('rejects a paint acknowledgment if a different window became foreground', async () => {
@@ -176,7 +185,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     mocks.foreground.mockReturnValue('1001');
     present(highlight);
     await vi.advanceTimersByTimeAsync(100);
-    expect(highlight.isVisible()).toBe(false);
+    expectCleared(highlight);
     expect(reply(panel)).toEqual(['Keep the target window active, then try highlighting again.']);
   });
 
@@ -229,8 +238,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     expect(drawn(highlight).marks).toHaveLength(1);
     mocks.windowFrame.mockReturnValueOnce({ left: 9, top: 0, right: 809, bottom: 600 });
     await vi.advanceTimersByTimeAsync(300);
-    expect(drawn(highlight)).toBeNull();
-    expect(highlight.isVisible()).toBe(false);
+    expectCleared(highlight);
   });
 
   it('highlights the control the model names for a question like “where do I reload?”', async () => {
