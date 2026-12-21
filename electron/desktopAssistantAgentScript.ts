@@ -204,7 +204,8 @@ foreach ($property in @(
   $auto::IsPasswordProperty, $auto::IsEnabledProperty, $auto::IsOffscreenProperty, $auto::BoundingRectangleProperty,
   $auto::IsKeyboardFocusableProperty, $auto::NativeWindowHandleProperty, $auto::IsDialogProperty, $auto::IsValuePatternAvailableProperty,
   $auto::IsTextPatternAvailableProperty,
-  [Windows.Automation.ValuePattern]::IsReadOnlyProperty, [Windows.Automation.WindowPattern]::IsModalProperty
+  [Windows.Automation.ValuePattern]::IsReadOnlyProperty, [Windows.Automation.WindowPattern]::IsModalProperty,
+  $auto::IsTogglePatternAvailableProperty, [Windows.Automation.TogglePattern]::ToggleStateProperty
 )) { $request.Add($property) }
 [void]$request.Activate()
 $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
@@ -244,6 +245,8 @@ function Get-Node($element) {
     HasText = $element.GetCachedPropertyValue($auto::IsTextPatternAvailableProperty) -eq $true
     NativeText = $window -ne [IntPtr]::Zero -and $state.ClassName -match 'edit|scintilla'
     ReadOnly = $element.GetCachedPropertyValue([Windows.Automation.ValuePattern]::IsReadOnlyProperty) -ne $false
+    # 'On' or 'Off' for a switch. Its name often stays the same: Discord's "Mute" is called that while muted too.
+    Switch = if ($element.GetCachedPropertyValue($auto::IsTogglePatternAvailableProperty) -eq $true) { [string]$element.GetCachedPropertyValue([Windows.Automation.TogglePattern]::ToggleStateProperty) } else { '' }
     Box = if ($box.IsEmpty) { @(0, 0, 0, 0) } else { @([int]$box.Left, [int]$box.Top, [int]$box.Right, [int]$box.Bottom) }
   }
   # Windows names a control without a label after its text, which here is the password. A label cannot be told from that.
@@ -308,7 +311,7 @@ function Get-DialogTitle {
 # Equal stamps mean that the risk decision and the approved card still describe this control.
 function Get-Stamp($node, $context, $dialog) {
   if ($null -eq $context) { $context = '?' }
-  $parts = foreach ($part in @($node.Kind, $node.Name, $node.AutomationId, $context, $node.Password, $node.Enabled, $node.OwnUi, $dialog)) {
+  $parts = foreach ($part in @($node.Kind, $node.Name, $node.AutomationId, $context, $node.Password, $node.Enabled, $node.OwnUi, $node.Switch, $dialog)) {
     $text = [string]$part
     # With its length in front, no text can pass for the end of one part and the start of the next.
     '{0}:{1}' -f $text.Length, $text
@@ -497,6 +500,7 @@ function Show-Observation {
         }
       }
       if ($node.OwnUi) { $item.ownUi = $true }
+      if ($node.Switch -eq 'On' -or $node.Switch -eq 'Off') { $item.on = $node.Switch -eq 'On' }
       # The address bar and the search box of File Explorer differ only in what lies around them.
       if ($node.AutomationId -ceq '${EXPLORER_FIELD}') {
         $around = Get-Up $node
@@ -569,7 +573,7 @@ function Assert-Pointer { if (!(Test-YapYapPointer $expectedAt)) { Stop-With 'MO
 # The slow reading (parents, dialog, terminal) comes first and these come last, right before the input: one quick question
 # to the control itself, then the keys, the front window and the mouse.
 function Get-Own($node) {
-  $node.Id, $node.Kind, $node.Name, $node.AutomationId, $node.Password, $node.Enabled, $node.Offscreen, ($node.Box -join ',') -join [char]0
+  $node.Id, $node.Kind, $node.Name, $node.AutomationId, $node.Password, $node.Enabled, $node.Offscreen, $node.Switch, ($node.Box -join ',') -join [char]0
 }
 function Test-Same($node) {
   try { return (Get-Own (Read-Again $node.Element)) -ceq (Get-Own $node) } catch { return $false }

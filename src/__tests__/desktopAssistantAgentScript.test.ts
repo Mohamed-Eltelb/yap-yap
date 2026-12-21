@@ -72,7 +72,7 @@ public class FakeSelection {
   public FakeElement[] GetSelection() { World.Event("selection"); return World.Selected.ToArray(); }
 }
 public class FakeElement {
-  public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "", Text;
+  public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "", Text, Switch;
   public bool IsPassword, IsOffscreen, IsEnabled = true, IsKeyboardFocusable = true, HasValue, ReadOnly, HasText, Dialog, Invokable, Gone;
   public int NativeWindowHandle; public int[] Box = new int[] { 0, 0, 10, 10 };
   public FakeElement Parent, Source; public List<FakeElement> Children = new List<FakeElement>();
@@ -94,6 +94,8 @@ public class FakeElement {
     if (name == "IsPassword") return IsPassword;
     if (name == "HasValue") return HasValue;
     if (name == "HasText") return HasText;
+    if (name == "HasSwitch") return Switch != null;
+    if (name.EndsWith("ToggleStateProperty")) return Switch;
     if (name.EndsWith("IsReadOnlyProperty")) return ReadOnly;
     return false;
   }
@@ -113,7 +115,7 @@ public class FakeWalker {
   public FakeElement GetParent(FakeElement element) { return element.Live.Parent; }
 }
 public static class FakeAuto {
-  public static string RuntimeIdProperty = "RuntimeId", IsDialogProperty = "IsDialog", IsPasswordProperty = "IsPassword", IsValuePatternAvailableProperty = "HasValue", IsTextPatternAvailableProperty = "HasText";
+  public static string RuntimeIdProperty = "RuntimeId", IsDialogProperty = "IsDialog", IsPasswordProperty = "IsPassword", IsValuePatternAvailableProperty = "HasValue", IsTextPatternAvailableProperty = "HasText", IsTogglePatternAvailableProperty = "HasSwitch";
   public static FakeElement FocusedElement { get {
     if (World.FocusThrows) throw new InvalidOperationException("unreadable");
     var now = World.Focus == null ? null : World.Focus.Look(); World.Event("focused"); return now;
@@ -380,6 +382,8 @@ const cases: Case[] = [
     ...['13', '46', '16,46', '17,88'].map((keys): Case => ({ name: `${keys} with "${told}" selected, as it was judged`, mode: 'keys', env: { KEYS: keys, SELECTION: markOf(selected) }, before: file(selected), said: ['PRESSED', 'OK'], sent: [`combo:${keys}`] })),
   ]),
   { name: 'a cell of the one selected file', mode: 'observe', before: file('$a', "; [World]::Focus = New-Fake 'System.Size' @{ Name = 'Size'; Parent = $a }"), said: /"selection":"1 this"/, sent: [] },
+  ...(['On', 'Off'] as const).map((state) => ({ name: `a switch that is ${state}`, mode: 'observe', before: `$mute = New-Fake 'mute' @{ Kind = 'Button'; Name = 'Mute'; Switch = '${state}' }`, said: new RegExp(`"on":${state === 'On'}`), sent: [] })),
+  { name: 'a button that is no switch', mode: 'observe', before: '', said: /^(?!.*"on":).*Next/, sent: [] },
   { name: 'a selection that cannot be read', mode: 'observe', before: file(''), said: /^(?!.*"selection").*a\.txt/, sent: [] },
   ...([['$a', ['a.txt']], ['$b', ['b.cmd']], ['$b, $a', ['b.cmd', 'a.txt']], ['none', []]] as const).map(([selected, names]): Case =>
     ({ name: `names what is selected, ${selected}`, mode: 'observe', before: file(selected), said: new RegExp(`"selectedNames":${JSON.stringify(names).replace(/[[\].]/g, '\\$&')}`), sent: [] })),

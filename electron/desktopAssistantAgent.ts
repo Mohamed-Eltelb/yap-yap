@@ -68,6 +68,10 @@ const MAX_PLANNED = 4;
 const MAX_HISTORY = 30;
 /** The same step over and over gets nowhere. */
 const MAX_SAME_STEPS = 12;
+/** Two steps in turns, such as play and pause, get nowhere either. */
+const MAX_TAKING_TURNS = 40;
+/** How many looks at the window before a press are kept, to see what the presses changed. */
+const MAX_BEFORE = 10;
 
 const OBSERVE_RETRY_MS = 1_000;
 /** A step that a stop cut short has this long to say what it had already done. The driver needs up to half of it to let go of a button. */
@@ -96,6 +100,7 @@ const SAY = {
   repeatedFailure: "That didn't work after a few tries, so I stopped.",
   wentWrong: 'Something went wrong, so I stopped.',
   doneFallback: 'Done.',
+  alreadyDone: 'That’s done.',
   askFallback: 'I need a bit more information to continue. What should I do?',
 } as const;
 
@@ -140,6 +145,28 @@ function matters(action: AgentAction, reasons: AgentRiskReason[]): boolean {
   if (action.action !== 'keys') return false;
   // Enter on a file that is a program starts it. Clicking the file only selects it.
   return reasons.includes('program') || (reasons.includes('shortcut') && /(?:^|\+)(?:delete|ctrl\+d)$/i.test(action.combo.replace(/\s/g, '')));
+}
+
+/** "Mute" and "Unmute", "Connect" and "Disconnect", in any language that builds one from the other. A count that went up is no opposite. */
+function isOpposite(one: string, other: string): boolean {
+  const [short, long] = [one, other].map((name) => name.trim().toLowerCase()).sort((a, b) => a.length - b.length);
+  const at = long.indexOf(short);
+  return short.length > 2 && short !== long && at >= 0 && !/\d/.test(long.slice(0, at) + long.slice(at + short.length));
+}
+
+/**
+ * Whether a press would take back what an earlier press of this task did: since then its control, or another one for the
+ * same thing, was switched over. `before` holds the window as it was before each press.
+ */
+function wouldUndo(action: AgentAction, seen: AgentObservation, before: readonly AgentObservation[]): string | undefined {
+  const target = action.action === 'click' ? seen.elements.find((e) => e.id === action.element)
+    : action.action === 'keys' && /^(?:enter|space)$/i.test(action.combo.trim()) ? seen.elements.find((e) => e.focused) : undefined;
+  if (!target || target.editable) return undefined;
+  const { left, top, right, bottom } = target.bounds;
+  const changed = before.some((past) => past.window.hwnd === seen.window.hwnd && past.elements.some((e) =>
+    e.kind === target.kind && e.bounds.left === left && e.bounds.top === top && e.bounds.right === right && e.bounds.bottom === bottom
+    && (e.on !== undefined && target.on !== undefined ? e.on !== target.on && e.name === target.name : isOpposite(e.name, target.name))));
+  return changed ? `${left},${top},${right},${bottom}` : undefined;
 }
 
 /** Takes the steps planned ahead off a reply. They act on whatever has the focus by then, so they never name an element. */
@@ -302,14 +329,14 @@ export async function runDesktopAssistantAgent(
 
   /** What the user clicked when asked which one. It says what they mean, and permits nothing by itself. */
   const chose: string[] = [];
-  const isAsked = async (action: AgentAction, seen: AgentObservation, answer?: AskedQuestion['answer']): Promise<boolean> => {
+  const isAsked = async (action: AgentAction, seen: AgentObservation, answer?: AskedQuestion['answer'], also: string[] = []): Promise<boolean> => {
     const heard = hooks.heard?.() ?? [];
     const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
     const other = heard.filter((h) => !h.continued).map((h) => h.text);
     const step = askedStep(action, seen, own, chose);
     // Nobody but the user can tell. After they were asked about it, their answer counts for the step as it was asked.
     if (!step && !answer) return false;
-    const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: allowed.slice(), ...(chose.length ? { chose: chose.map(askedName) } : {}), ...(answer ? { answer } : {}) };
+    const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: [...allowed, ...also], ...(chose.length ? { chose: chose.map(askedName) } : {}), ...(answer ? { answer } : {}) };
     const reply = await race((s) => hooks.asked(question, s), AGENT_CHECK_MS);
     return reply.kind === 'ok' && askedReply(reply.value, answer ? [...own, answer.reply] : own);
   };
@@ -327,6 +354,12 @@ export async function runDesktopAssistantAgent(
     let badReplies = 0;
     let failures = 0;
     let changes = 0;
+    /** The window before each press that worked, what those presses were, and what the user had said by the last one. */
+    let before: AgentObservation[] = [];
+    let pressed: string[] = [];
+    let pressedAfter: readonly AgentHeard[] | undefined;
+    /** Presses the model was told not to do, because they would undo an earlier one. */
+    const warned = new Set<string>();
 
     for (;;) {
       if (steps >= AGENT_MAX_STEPS) return result('failed', SAY.tooManySteps);
@@ -390,6 +423,7 @@ export async function runDesktopAssistantAgent(
         if (!answer) return result('cancelled', SAY.cancelledNoAnswer);
         steps++;
         said.push(answer);
+        before = [];
         remember(`asked: ${question}`, `user: ${answer}`);
         continue;
       }
@@ -412,6 +446,22 @@ export async function runDesktopAssistantAgent(
         remember(label, `failed: ${AGENT_ENTER_REFUSED}`);
         if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
         continue;
+      }
+      const undoes = wouldUndo(action, current, before);
+      if (undoes) {
+        planned = [];
+        if (!warned.has(undoes)) {
+          warned.add(undoes);
+          steps++;
+          remember(label, 'not done: an earlier step of yours already switched this over, and pressing it now would undo that. If the task is achieved, reply with done.');
+          continue;
+        }
+        // It insists. That is right for "mute me for a minute", or when the user has said something since.
+        const wanted = hooks.heard?.() !== pressedAfter || await isAsked(action, current, undefined, pressed);
+        if (end.signal.aborted) return endedResult();
+        if (!wanted) return result('done', SAY.alreadyDone);
+        warned.delete(undoes);
+        before = [];
       }
       const sure = risk === 'risky' && matters(action, reasons);
       if (sure) {
@@ -469,9 +519,16 @@ export async function runDesktopAssistantAgent(
         failures = changes = 0;
         already = undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
+        if (action.action === 'click' || action.action === 'click_at' || action.action === 'keys') {
+          before = [...before, current].slice(-MAX_BEFORE);
+          pressed = [...pressed, describeAgentAction(action, current, 'approval')].slice(-MAX_BEFORE);
+          pressedAfter = hooks.heard?.();
+        }
         if (outcome.note) planned = [];
         remember(label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
         const last = history.slice(-MAX_SAME_STEPS);
+        const turns = history.slice(-MAX_TAKING_TURNS).map((step) => step.action);
+        if (turns.length === MAX_TAKING_TURNS && new Set(turns).size === 2 && turns.every((step, i) => i < 2 || step === turns[i - 2])) return result('failed', SAY.repeatedFailure);
         if (last.length === MAX_SAME_STEPS && last.every((step) => step.action === label)) return result('failed', SAY.repeatedFailure);
         continue;
       }

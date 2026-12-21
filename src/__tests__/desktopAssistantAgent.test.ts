@@ -105,6 +105,71 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('a press that would undo an earlier one', () => {
+  // Discord has two: one keeps the name "Mute" and is a switch, the other turns into "Unmute".
+  const place = (top: number) => ({ left: 0, top, right: 40, bottom: top + 40 });
+  const call = (muted: boolean): AgentObservation => ({ window: { hwnd: '1', title: 'Garden club - Discord', process: 'Discord' }, windows: [], elements: [
+    el({ id: 'e1', kind: 'Button', name: 'Mute', on: muted, bounds: place(0) }), el({ id: 'e2', kind: 'Button', name: muted ? 'Unmute' : 'Mute', bounds: place(50) }),
+    el({ id: 'e3', kind: 'Button', name: 'Deafen', on: false, bounds: place(100) })] });
+  const press = (element: string, english = 'Mute') => JSON.stringify({ action: 'click', element, english, effect: 'Switch the microphone', risky: false });
+  const discord = (script: Decide[], hooks: Partial<AgentHooks> = {}) => {
+    let muted = false;
+    const presses: string[] = [];
+    const t = setup(script, { hooks, driver: {
+      observe: vi.fn(async () => call(muted)),
+      act: vi.fn(async (a: AgentAction): Promise<AgentActResult> => { if (a.action === 'click') { presses.push(a.element); if (a.element !== 'e3') muted = !muted; } return { ok: true }; }),
+    } });
+    return { ...t, presses, muted: () => muted };
+  };
+
+  it.each([['e1', 'e2'], ['e2', 'e1'], ['e1', 'e1'], ['e2', 'e2']])('mutes once, however often the model goes on: %s, then %s', async (first, second) => {
+    const t = discord([press(first), ...Array.from({ length: 30 }, (_, i): Decide => press(i % 2 ? first : second))], { asked: vi.fn(async () => NOT_ASKED) });
+    expect(await t.run()).toMatchObject({ outcome: 'done' });
+    expect(t.presses).toEqual([first]);
+    expect(t.muted()).toBe(true);
+    expect(t.hooks.ask).not.toHaveBeenCalled();
+  });
+
+  it('tells the model why, so that it can end the task itself', async () => {
+    const t = discord([press('e1'), press('e2'), done('You are muted.')]);
+    expect(await t.run()).toMatchObject({ outcome: 'done', message: 'You are muted.' });
+    expect(t.hooks.decide.mock.calls[2][1].at(-1)!.outcome).toContain('would undo that');
+    expect(t.muted()).toBe(true);
+  });
+
+  it('switches back when the user asked for that too, as in "mute me for a minute"', async () => {
+    const asked = vi.fn(async (_question: AskedQuestion, _s: AbortSignal) => ASKED);
+    const t = discord([press('e1'), press('e1', 'Unmute'), press('e1', 'Unmute'), done('ok')], { asked });
+    await t.run();
+    expect(t.presses).toEqual(['e1', 'e1']);
+    // The check is told of the first press, so that "mute me" alone is no yes to a second one.
+    expect(asked.mock.calls[0][0].allowed).toHaveLength(1);
+  });
+
+  it('switches back when the user says so meanwhile', async () => {
+    let heard: readonly AgentHeard[] = SILENCE;
+    const t = discord([press('e1'), async () => { heard = [{ text: 'no, unmute me', continued: false }]; return press('e2', 'Unmute'); }, press('e2', 'Unmute'), done('ok')], { heard: () => heard, asked: vi.fn(async () => NOT_ASKED) });
+    await t.run();
+    expect(t.presses).toEqual(['e1', 'e2']);
+  });
+
+  it('leaves another switch alone', async () => {
+    const t = discord([press('e1'), press('e3', 'Deafen'), done('ok')]);
+    await t.run();
+    expect(t.presses).toEqual(['e1', 'e3']);
+  });
+
+  it('presses on through a wizard and a list that counts', async () => {
+    const names = ['Next', 'Install', 'Finish'];
+    let at = 0;
+    const t = setup([press('e1'), press('e1'), press('e1'), done('ok')], { driver: {
+      observe: vi.fn(async () => ({ ...page, elements: [el({ id: 'e1', kind: 'Button', name: `${names[Math.min(at, 2)]}` })] })),
+      act: vi.fn(async (): Promise<AgentActResult> => { at++; return { ok: true }; }) } });
+    await t.run();
+    expect(at).toBe(3);
+  });
+});
+
 describe('runDesktopAssistantAgent', () => {
   it("runs steps until done and returns the model's message", async () => {
     const t = setup([SAFE, done('Left the call.')]);
@@ -709,7 +774,7 @@ describe('runDesktopAssistantAgent', () => {
 
   describe('limits', () => {
     it('stops after 100 acts even when the model never says done', async () => {
-      const t = setup(Array.from({ length: 101 }, (_, i): Decide => (i % 2 ? SAFE : '{"action":"scroll","direction":"down"}')));
+      const t = setup(Array.from({ length: 101 }, (_, i): Decide => ([SAFE, '{"action":"scroll","direction":"down"}', '{"action":"scroll","direction":"up"}'][i % 3])));
       expect(AGENT_MAX_STEPS).toBe(100);
       expect(await t.run()).toMatchObject({ outcome: 'failed', steps: 100 });
       expect(t.driver.act).toHaveBeenCalledTimes(100);
@@ -720,8 +785,13 @@ describe('runDesktopAssistantAgent', () => {
       expect(await t.run()).toMatchObject({ outcome: 'failed', steps: 12 });
     });
 
+    it('stops when two steps only take turns', async () => {
+      const t = setup(Array.from({ length: 100 }, (_, i): Decide => (i % 2 ? SAFE : '{"action":"scroll","direction":"down"}')));
+      expect(await t.run()).toMatchObject({ outcome: 'failed', steps: 40 });
+    });
+
     it('tells the model the last 30 steps', async () => {
-      const t = setup([...Array.from({ length: 40 }, (_, i): Decide => (i % 2 ? SAFE : '{"action":"scroll","direction":"down"}')), done('ok')]);
+      const t = setup([...Array.from({ length: 40 }, (_, i): Decide => ([SAFE, '{"action":"scroll","direction":"down"}', '{"action":"scroll","direction":"up"}'][i % 3])), done('ok')]);
       await t.run();
       expect(t.hooks.decide.mock.calls.at(-1)![1]).toHaveLength(30);
     });

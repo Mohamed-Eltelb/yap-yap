@@ -11,6 +11,8 @@ export type AgentElement = {
   stamp: string;
   kind: string;
   name: string;
+  /** Only for a switch or checkbox: whether it is on. Its name can stay the same either way. */
+  on?: boolean;
   value?: string;
   /** There is more text than `value` holds. */
   valueCut?: true;
@@ -942,6 +944,7 @@ function buildModelObservation(observation: AgentObservation) {
         name: clean(e.name, NAME_CHARS),
         // A secret field's content never leaves the main process.
         ...(!secret && e.value !== undefined ? { value: clean(e.value, VALUE_CHARS) } : {}),
+        ...(e.on !== undefined ? { on: e.on } : {}),
         ...(e.focused ? { focused: true as const } : {}),
         ...(e.editable ? { editable: true as const } : {}),
         ...(e.multiline ? { multiline: true as const } : {}),
@@ -950,7 +953,7 @@ function buildModelObservation(observation: AgentObservation) {
         ...(e.context ? { context: clean(e.context, NAME_CHARS) } : {}),
       };
     }) as {
-      id: string; kind: string; name: string; value?: string; focused?: true; editable?: true; multiline?: true;
+      id: string; kind: string; name: string; on?: boolean; value?: string; focused?: true; editable?: true; multiline?: true;
       secret?: true; automationId?: string; context?: string;
     }[],
     windows: observation.windows.map((w) => ({ id: w.id, app: clean(w.app, NAME_CHARS) })),

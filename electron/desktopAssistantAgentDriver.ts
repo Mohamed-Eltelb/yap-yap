@@ -124,6 +124,7 @@ function parseElement(value: unknown): Parsed | undefined {
       ...(!secret && fieldValue !== undefined ? { value: fieldValue } : {}),
       ...(!secret && raw.valueCut === true ? { valueCut: true as const } : {}),
       ...(!secret && mark && markFormat.test(mark) ? { valueMark: mark } : {}),
+      ...(typeof raw.on === 'boolean' ? { on: raw.on } : {}),
       ...(raw.focused === true ? { focused: true as const } : {}),
       ...(editable ? { editable: true as const } : {}),
       ...(raw.multiline === true ? { multiline: true as const } : {}),
