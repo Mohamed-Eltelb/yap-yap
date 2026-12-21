@@ -141,7 +141,12 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     const details = observation.elements.find((e) => e.automationId === 'ViewMode_Details');
     if (details) {
       expect(await act(click(details.id), observation)).toEqual({ ok: true });
-      observation = await look();
+      // File Explorer may still be drawing the list in the other view.
+      for (let i = 0; i < 10; i++) {
+        observation = await look();
+        if (observation.elements.some((e) => e.kind === 'ListItem' && e.name === 'harmless.cmd')) break;
+        await sleep(300);
+      }
     }
     const command = one(observation, 'ListItem', 'harmless.cmd');
     const parts = observation.elements.filter((e) => e.id === command.id || e.value === 'harmless.cmd');

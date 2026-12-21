@@ -732,6 +732,8 @@ function Invoke-Type {
     $node = Find-Target
     if ($node.Password) { Stop-With 'SECRET' }
     if (!$node.Enabled) { Stop-With 'DISABLED' }
+    # Before it gets the focus, because the address bar turns into another field then.
+    if (Test-RunsTyped $node) { Stop-With 'COMMAND' }
     $now = Get-Focused
     if (!$now -or $now.Id -cne $node.Id) {
       if (!(Test-Same $node)) { Stop-With 'STALE' }
