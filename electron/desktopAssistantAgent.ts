@@ -122,7 +122,7 @@ const ALREADY: Record<AgentAlready, string> = {
   unknown: 'The last step may already have happened.',
 };
 /** What a step that worked has done, when the task was stopped before it could say so. */
-const DONE_BY: Partial<Record<AgentAction['action'], AgentAlready>> = { click: 'clicked', click_at: 'clicked', draw: 'unknown', keys: 'pressed', type: 'typed-all', open_app: 'opened' };
+const DONE_BY: Partial<Record<AgentAction['action'], AgentAlready>> = { click: 'clicked', click_at: 'clicked', draw: 'unknown', try_words: 'unknown', keys: 'pressed', type: 'typed-all', open_app: 'opened' };
 /** The last message, with what cannot be undone instead of a "nothing else". */
 export function withAlready(message: string, already: AgentAlready | undefined): string {
   if (!already) return message;
@@ -155,6 +155,8 @@ function severalLines(text: string): string {
 function matters(action: AgentAction, reasons: AgentRiskReason[]): boolean {
   if (reasons.some((reason) => reason === 'word' || reason === 'send' || reason === 'model')) return true;
   if (action.action !== 'keys') return false;
+  // Closing a window or a tab can lose what is in it.
+  if (/(?:^|\+)(?:alt\+f4|ctrl\+f4|ctrl\+(?:shift\+)?w)$/i.test(action.combo.replace(/\s/g, ''))) return true;
   // Enter on a file that is a program starts it. Clicking the file only selects it.
   return reasons.includes('program') || (reasons.includes('shortcut') && /(?:^|\+)(?:delete|ctrl\+d)$/i.test(action.combo.replace(/\s/g, '')));
 }
@@ -216,7 +218,7 @@ function takePlanned(reply: string, seen: AgentObservation): { reply: string; pl
       return { reply: JSON.stringify(first), planned: next.length <= MAX_PLANNED_DRAWING && drawing.every(Boolean) ? drawing.map((step) => JSON.stringify(step)) : [] };
     }
     const fits = next.length <= MAX_PLANNED && next.every((step) => step && typeof step === 'object'
-      && ['keys', 'type', 'wait'].includes(step.action) && step.element === undefined && step.next === undefined);
+      && ['keys', 'type', 'wait', 'try_words'].includes(step.action) && step.element === undefined && step.next === undefined);
     return { reply: JSON.stringify(first), planned: fits ? next.map((step) => JSON.stringify(step)) : [] };
   } catch {
     return { reply, planned: [] };
@@ -412,6 +414,8 @@ export async function runDesktopAssistantAgent(
     const warned = new Set<string>();
     /** How often the model wanted to press something that would have done the opposite of what it said. */
     let soAlready = 0;
+    /** The windows of the games the user wants played. They are not asked again at each turn. */
+    const playing = new Set<string>();
 
     for (;;) {
       if (steps >= AGENT_MAX_STEPS) return result('failed', SAY.tooManySteps);
@@ -530,7 +534,7 @@ export async function runDesktopAssistantAgent(
         warned.delete(undoes);
         before = [];
       }
-      const sure = risk === 'risky' && matters(action, reasons);
+      const sure = risk === 'risky' && matters(action, reasons) && !(action.action === 'try_words' && playing.has(current.window.hwnd));
       if (sure) {
         hooks.progress(label);
         const heardBefore = hooks.heard?.();
@@ -586,12 +590,20 @@ export async function runDesktopAssistantAgent(
         failures = changes = 0;
         already = undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
+        if (action.action === 'try_words') playing.add(current.window.hwnd);
         if (action.action === 'click' || action.action === 'click_at' || action.action === 'keys') {
           before = [...before, current].slice(-MAX_BEFORE);
           pressed = [...pressed, describeAgentAction(action, current, 'approval')].slice(-MAX_BEFORE);
           pressedAfter = hooks.heard?.();
         }
         if (outcome.note) planned = [];
+        // Waiting for a turn is no sign of being stuck. Only the time limit ends it. One line is enough for all of it, so that the words already used stay in what the model sees.
+        if (action.action === 'wait_for_change') {
+          if (history.at(-1)?.action === label) history.pop();
+          remember(label, outcome.note ?? 'ok');
+          steps--;
+          continue;
+        }
         remember(label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
         const last = history.slice(-MAX_SAME_STEPS);
         const turns = history.slice(-MAX_TAKING_TURNS).map((step) => step.action);

@@ -453,6 +453,15 @@ const cases: Case[] = [
   { name: 'presses undo several times', mode: 'keys', env: { KEYS: '17,90', TIMES: '3' }, said: ['PRESSED', 'OK'], sent: ['combo:17,90', 'combo:17,90', 'combo:17,90'] },
   { name: 'stops pressing undo when another window comes up', mode: 'keys', env: { KEYS: '17,90', TIMES: '3' }, then: on('!combo:17,90', 1, '[World]::FrontWindow = [IntPtr]::new(2)'), said: ['PRESSED', 'WINDOW'], sent: ['combo:17,90'] },
 
+  // A move in a word game.
+  { name: 'enters a word in place of the one before', mode: 'submit', env: type('train'), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:train', 'combo:13'] },
+  { name: 'presses the keys of a word when the game has no field', mode: 'submit', env: type('ab1'), before: '[World]::Focus = $null', said: ['TYPED', 'OK'], sent: ['combo:65', 'combo:66', 'combo:49', 'combo:13'] },
+  { name: 'does not press Enter once the focus is elsewhere', mode: 'submit', env: type('train'), then: on('!text:train', 1, '[World]::Focus = $message'), said: ['TYPED', 'STALE'], sent: ['combo:17,65', 'text:train'] },
+  { name: 'does not press Enter in another window', mode: 'submit', env: type('train'), then: on('!text:train', 1, '[World]::FrontWindow = [IntPtr]::new(2)'), said: ['TYPED', 'WINDOW'], sent: ['combo:17,65', 'text:train'] },
+  { name: 'enters no word into a password field', mode: 'submit', env: type('train'), before: '$search.IsPassword = $true', said: 'SECRET', sent: [] },
+  { name: 'enters no word into a terminal', mode: 'submit', env: type('train'), before: "$search.ClassName = 'xterm-helper'", said: 'BLOCKED', sent: [] },
+  { name: 'enters no word into an address bar', mode: 'submit', env: type('cmd'), before: "[World]::Path = 'C:\\Windows\\explorer.exe'; $search.Name = 'Address Bar'", said: 'COMMAND', sent: [] },
+
   // Drawing: several strokes, each looked at before it is made.
   { name: 'draws one stroke after the other', ...draws, then: GO, said: ['READY', 'DOWN', 'UP', 'DOWN', 'UP', 'OK 200,300'], sent: ['stroke:100,200,300,200', 'stroke:200,300'] },
   { name: 'draws nothing over another window', ...draws, then: '[World]::TopAtPoint = [IntPtr]::new(2)', said: 'STALE', sent: [] },

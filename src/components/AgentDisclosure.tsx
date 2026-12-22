@@ -26,7 +26,7 @@ export function AgentDisclosure({ destinations: { text, image, sees } }: { desti
         The microphone stays on while it works, so you can add something or say “stop”. What it hears goes to your speech provider.
       </p>
       <p>
-        It opens apps, clicks and types without asking. If it is about to delete, send or pay and you didn’t ask for that, it asks
+        It opens apps, clicks and types without asking. If it is about to delete, send, pay or close a window and you didn’t ask for that, it asks
         you first. An AI decides that and can be wrong.
       </p>
       {image && (
@@ -36,8 +36,8 @@ export function AgentDisclosure({ destinations: { text, image, sees } }: { desti
       )}
       {image && !sees && (
         <p>
-          Questions that have nothing to do with the screen, and the check of whether you asked for a step that matters, go to{' '}
-          <strong>{text}</strong>, with the names of what the step is about.
+          Questions that have nothing to do with the screen, the check of whether you asked for a step that matters, and the plan of a drawing go to{' '}
+          <strong>{text}</strong>, with the names of what they are about.
         </p>
       )}
       <p>

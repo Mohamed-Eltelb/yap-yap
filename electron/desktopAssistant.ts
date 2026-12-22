@@ -31,7 +31,7 @@ import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, releaseAgentHelpers } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask, isClearWord, type AgentView } from './desktopAssistantAgentTask';
 import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
-import { captureWindow, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
+import { captureWindow, changeWatch, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
 
 const errors = {
   busy: 'Finish the current dictation or microphone test, then try again.',
@@ -169,7 +169,7 @@ export function createDesktopAssistant(deps: {
     },
     createDriver: destinations => deps.agentDriver ?? createWindowsAgentDriver({
       ownWindow: hwnd => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && nativeWindowId(window.getNativeWindowHandle()) === hwnd),
-      captureWindow, patchDifference, coverAreas,
+      captureWindow, patchDifference, changeWatch, coverAreas,
       supportsImages: () => Boolean(destinations.image),
       pauseEscape: paused => deps.pauseEscape?.(paused),
       cursor: cursorPosition,

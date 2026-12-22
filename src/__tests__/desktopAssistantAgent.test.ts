@@ -12,7 +12,7 @@ import {
   type AgentStep,
 } from '../../electron/desktopAssistantAgent';
 import type { AskedQuestion } from '../../electron/desktopAssistantAgentAsked';
-import { describeAgentAction, type AgentAction, type AgentElement, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
+import { describeAgentAction, parseAgentAction, type AgentAction, type AgentElement, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
 
 const box = { left: 0, top: 0, right: 10, bottom: 10 };
 const el = (o: Partial<AgentElement> & { id: string }): AgentElement => ({ stamp: 's', kind: 'Edit', name: '', bounds: box, ...o });
@@ -331,6 +331,39 @@ describe('runDesktopAssistantAgent', () => {
       expect((await t.run()).outcome).toBe('cancelled');
       expect(asked).toHaveBeenCalledTimes(2);
       expect(t.driver.act).not.toHaveBeenCalled();
+    });
+  });
+
+  it('closes no window that nobody asked to close', async () => {
+    const t = setup([JSON.stringify({ action: 'keys', combo: 'alt+f4', effect: 'Close the page', risky: false }), done('ok')], { hooks: { asked: vi.fn(async () => NOT_ASKED), ask: vi.fn(async () => 'no') } });
+    expect(await t.run()).toMatchObject({ outcome: 'done' });
+    expect(t.hooks.ask).toHaveBeenCalledOnce();
+    expect(t.driver.act).not.toHaveBeenCalled();
+  });
+
+  describe('playing a word game', () => {
+    const board = (hwnd = '1'): AgentObservation => ({ windows: [], window: { hwnd, title: 'Word game', process: 'chrome' }, elements: [el({ id: 'e1', name: 'Word', editable: true, focused: true, value: '' })],
+      screenshot: { pngDataUrl: '', width: 100, height: 100, window: { left: 0, top: 0, right: 100, bottom: 100 } } });
+    const tryWords = (...words: string[]) => JSON.stringify({ action: 'try_words', words, x: 5, y: 5 });
+    const watch = JSON.stringify({ action: 'wait_for_change', seconds: 30 });
+
+    it('is checked with the user’s words once, not at every turn, and waits as often as it takes', async () => {
+      const t = setup([tryWords('train'), ...Array<string>(50).fill(watch), tryWords('trade'), done('ok')], { observation: board() });
+      expect(await t.run()).toMatchObject({ outcome: 'done', message: 'ok', steps: 3 });
+      expect(t.hooks.asked).toHaveBeenCalledOnce();
+      expect(t.driver.act).toHaveBeenCalledTimes(52);
+      // The words already used are still in what the model sees.
+      expect(t.hooks.decide.mock.lastCall![1].map((step) => step.action)).toEqual([expect.stringContaining('train'), expect.stringContaining('Waiting'), expect.stringContaining('trade')]);
+    });
+
+    it('types nothing but single words', () => {
+      const parsed = (...words: unknown[]) => parseAgentAction(JSON.stringify({ action: 'try_words', words, x: 5, y: 5 }), board());
+      expect(parsed('train', ' trade ', 'train')).toMatchObject({ action: { words: ['train', 'trade'] } });
+      const holding = (letters: unknown, ...words: string[]) => parseAgentAction(JSON.stringify({ action: 'try_words', letters, words, x: 5, y: 5 }), board());
+      expect(holding('OUN', 'mouse', 'Round')).toMatchObject({ action: { words: ['Round'] } });
+      expect(holding('OUN', 'mouse')).toHaveProperty('error');
+      expect(holding(null, 'mouse')).toMatchObject({ action: { words: ['mouse'] } });
+      for (const words of [[], ['two words'], ['a\nb'], ['x.com'], ['/kick'], [7], ['a'.repeat(41)]]) expect(parsed(...words)).toHaveProperty('error');
     });
   });
 

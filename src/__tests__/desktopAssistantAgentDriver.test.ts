@@ -27,7 +27,7 @@ function setup(output: string | ((mode: string) => string), more: Partial<Window
     ownWindow: () => false,
     captureWindow: vi.fn(async (): Promise<AgentScreenshot | undefined> => shot),
     coverAreas: vi.fn((picture: AgentScreenshot, _areas: readonly AgentRect[]): AgentScreenshot | undefined => picture),
-    patchDifference: vi.fn((): number | undefined => 0),
+    patchDifference: vi.fn((): number | undefined => 0), changeWatch: vi.fn(() => (): number[] => []),
     supportsImages: () => true,
     pauseEscape: vi.fn(),
     cursor: () => at,
@@ -264,7 +264,7 @@ it('types text exactly', async () => {
   expect(sent).toBe(Buffer.from('مرحبا 👋', 'utf8').toString('base64'));
   expect(Buffer.from(sent, 'base64').toString('utf8')).toBe('مرحبا 👋');
   // A line break is Shift+Enter; the script never presses Enter alone while typing.
-  const typing = AGENT_SCRIPT.slice(AGENT_SCRIPT.indexOf('function Invoke-Type'), AGENT_SCRIPT.indexOf('function Test-HoldsValue'));
+  const typing = AGENT_SCRIPT.slice(AGENT_SCRIPT.indexOf('function Invoke-Type'), AGENT_SCRIPT.indexOf('function Invoke-Submit'));
   expect(typing.match(/Combo\([^)]*\)/g)).toEqual(['Combo(@(0x10, 0x0D)', 'Combo(@(0x09)']);
   // It says that it typed before it does, so being stopped in between cannot hide it.
   expect(typing.indexOf("WriteLine('TYPED')")).toBeGreaterThan(0);
@@ -525,6 +525,59 @@ it('draws strokes where the picture shows them, and lets go of a button that was
   const cut = setup('READY\nDOWN\nUP\nDOWN');
   expect(await cut.driver.act(draw, observation, signal)).toMatchObject({ ok: false, already: 'maybe-clicked' });
   expect(cut.deps.release).toHaveBeenCalledWith('left');
+});
+
+describe('playing a word game', () => {
+  const observation = { ...seen([search]), screenshot: shot };
+  const play = (words: string[]) => ({ action: 'try_words' as const, words, x: 10, y: 20 });
+  /** The game takes the word at this place in the list, or none. */
+  const game = (takes: number, output: string | ((mode: string) => string) = 'TYPED\nOK') => {
+    const t = setup(output, { patchDifference: vi.fn(() => (t.runScript.mock.calls.length > takes ? 90 : 0)) });
+    return t;
+  };
+  const words = (t: ReturnType<typeof setup>) => t.runScript.mock.calls.map(([, env]) => Buffer.from(env.YAPYAP_AGENT_TEXT, 'base64').toString());
+
+  it('tries one word after the other until the letters change', async () => {
+    const t = game(1);
+    const result = await t.driver.act(play(['trane', 'train', 'trade']), observation, signal);
+    expect(result).toMatchObject({ ok: true, note: expect.stringContaining('“train” was accepted') });
+    expect(result).toMatchObject({ note: expect.stringContaining('Not accepted: trane.') });
+    expect(words(t)).toEqual(['trane', 'train']);
+  });
+
+  it('types nothing when the letters changed while it was thinking', async () => {
+    const t = game(-1);
+    expect(await t.driver.act(play(['train']), observation, signal)).toMatchObject({ ok: true, note: expect.stringContaining('Typed nothing') });
+    expect(t.runScript).not.toHaveBeenCalled();
+  });
+
+  it('says so when no word was accepted, and stops with the turn', async () => {
+    expect(await game(9).driver.act(play(['trane']), observation, signal)).toMatchObject({ ok: true, note: expect.stringContaining('Not accepted: trane.') });
+    let calls = 0;
+    const over = game(9, () => (calls++ ? 'STALE' : 'TYPED\nOK'));
+    expect(await over.driver.act(play(['a', 'b', 'c']), observation, signal)).toMatchObject({ ok: true, note: expect.stringContaining('the turn is over') });
+    expect(words(over)).toEqual(['a', 'b']);
+  });
+
+  it('waits for a change, and ends with another window or a stop', async () => {
+    const action = { action: 'wait_for_change' as const, seconds: 0.4 };
+    let looks = 0;
+    expect(await setup('OK', { changeWatch: () => () => (++looks > 1 ? [1, 2] : []) }).driver.act(action, observation, signal)).toMatchObject({ ok: true, note: 'It looks different now.' });
+    expect(await setup('OK').driver.act(action, observation, signal)).toMatchObject({ ok: true, note: 'Nothing changed there so far.' });
+    expect(await setup('OK', { foreground: () => '9' }).driver.act(action, observation, signal)).toMatchObject({ ok: false, kind: 'window' });
+    // A clock that ticks at the same place ends only the first waits, but something new next to it still does.
+    let fresh = [7];
+    const clock = setup('OK', { changeWatch: () => () => fresh });
+    const notes: unknown[] = [];
+    for (let i = 0; i < 4; i++) notes.push(await clock.driver.act(action, observation, signal));
+    expect(notes.map((note) => (note as { note: string }).note.startsWith('It looks'))).toEqual([true, true, true, false]);
+    fresh = [7, 8];
+    expect(await clock.driver.act(action, observation, signal)).toMatchObject({ note: 'It looks different now.' });
+    const stop = new AbortController();
+    const waiting = setup('OK').driver.act({ ...action, seconds: 30 }, observation, stop.signal);
+    stop.abort();
+    expect(await waiting).toMatchObject({ ok: false, reason: 'Stopped.' });
+  });
 });
 
 it('opens an app with the mouse, brings an open one to the front, and switches only to listed windows', async () => {

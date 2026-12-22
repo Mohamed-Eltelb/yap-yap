@@ -8,7 +8,7 @@ vi.mock('electron', () => ({ desktopCapturer: { getSources: mocks.getSources }, 
 vi.mock('../../electron/win32', () => ({ windowFrame: mocks.windowFrame, foregroundWindow: () => '', releaseMouseButton: () => {} }));
 import { MAX_PATCH_DIFFERENCE } from '../../electron/desktopAssistantAgentDriver';
 import { desktopAssistantPowerShell } from '../../electron/desktopAssistantWindowsInventory';
-import { captureWindow, patchDifference } from '../../electron/desktopAssistantWindowCapture';
+import { captureWindow, changeWatch, patchDifference } from '../../electron/desktopAssistantWindowCapture';
 
 const picture = (width: number, height: number, empty = false) => ({ isEmpty: () => empty, getSize: () => ({ width, height }), toPNG: () => Buffer.from('png') });
 beforeEach(() => {
@@ -64,6 +64,23 @@ it('gives the difference of the most changed tile around the point', () => {
   expect(compare(plain, bitmap(200, 100, (x) => (x < 60 ? 255 : 0)), 100, 50)).toBe(0);
   expect(compare(plain, bitmap(200, 100, (x, y) => (x < 8 && y < 8 ? 10 : 0)), 0, 0)).toBe(10);
   expect(compare(plain, bitmap(100, 100), 50, 50)).toBeUndefined();
+});
+
+it('notices something new that has come to rest, and not what blinks or keeps moving', () => {
+  const words = (x: number, y: number) => x >= 40 && x < 104 && y >= 40 && y < 56;
+  const watched = (pictures: ((x: number, y: number) => number)[]) => {
+    mocks.createFromDataURL.mockReturnValueOnce(bitmap(200, 100));
+    const watch = changeWatch(shot, MAX_PATCH_DIFFERENCE);
+    return pictures.map((picture) => { mocks.createFromDataURL.mockReturnValueOnce(bitmap(200, 100, picture)); return watch(shot).length; });
+  };
+  const text = (x: number, y: number) => (words(x, y) ? 200 : 0);
+  // It may be there already in the first look, or come later. Two looks that are the same make it certain.
+  expect(watched([text, text])).toEqual([0, 16]);
+  expect(watched([() => 0, text, text])).toEqual([0, 0, 16]);
+  // A blinking cursor is too small. Something that keeps moving never rests.
+  expect(watched([(x, y) => (x < 8 && y < 24 ? 200 : 0), (x, y) => (x < 8 && y < 24 ? 200 : 0)])).toEqual([0, 0]);
+  const moving = Array.from({ length: 6 }, (_, i) => (x: number) => (Math.floor(x / 40) === i % 5 ? 200 : 0));
+  expect(watched(moving)).toEqual([0, 0, 0, 0, 0, 0]);
 });
 
 it.skipIf(process.platform !== 'win32')('notices that a button got another label', async () => {

@@ -76,6 +76,10 @@ export type AgentAction = (
   | { action: 'click_at'; x: number; y: number }
   /** Each stroke is made with the button held. One of a single point is a click. */
   | { action: 'draw'; strokes: [number, number][][] }
+  /** Waits until something in the window is new, without asking the model. */
+  | { action: 'wait_for_change'; seconds: number }
+  /** A move in a word game: each word with Enter after it, until the place around the point looks different. */
+  | { action: 'try_words'; words: string[]; x: number; y: number }
   | { action: 'type'; element?: string; text: string }
   | { action: 'keys'; combo: string; times?: number }
   | { action: 'scroll'; element?: string; direction: 'up' | 'down' }
@@ -272,7 +276,11 @@ export function redactAgentValue(value: string): string {
 
 // --- Parsing ---------------------------------------------------------------------------------------------------------
 
-const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user', 'hand_over'];
+const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user', 'hand_over'];
+/** One word, so that this can never write a message. */
+const SINGLE_WORD = /^[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}'’-]{0,38}[\p{L}\p{M}\p{N}])?$/u;
+const MAX_WORDS = 8;
+const MAX_WATCH_SECONDS = 30;
 /** Keys that may be pressed many times in one step: they send, open and delete nothing but typed text. */
 const REPEATABLE = ['ctrl+z', 'ctrl+y', 'backspace', 'tab', 'up', 'down', 'left', 'right'];
 const MAX_TIMES = 100;
@@ -412,6 +420,25 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
         return { error: `click_at (${x}, ${y}) is outside the screenshot (${shot.width} x ${shot.height})` };
       }
       return { action: { action: 'click_at', x, y, ...common } };
+    }
+    case 'wait_for_change':
+    case 'try_words': {
+      const [x, y, shot] = [field('x'), field('y'), observation?.screenshot];
+      if (!shot) return { error: `${name} needs a screenshot, and there is none this step` };
+      if (name === 'wait_for_change') {
+        const seconds = field('seconds');
+        return { action: { action: name, seconds: typeof seconds === 'number' && seconds > 0 ? Math.min(MAX_WATCH_SECONDS, seconds) : MAX_WATCH_SECONDS, ...common } };
+      }
+      if (typeof x !== 'number' || typeof y !== 'number' || !(x >= 0 && y >= 0 && x < shot.width && y < shot.height)) return { error: `${name} needs "x" and "y" inside the window` };
+      if (['explorer', ''].includes(processKey(observation.window.process))) return { error: 'try_words works only in a game' };
+      const words = [...new Set(listed(field('words')).map((word) => (typeof word === 'string' ? word.trim() : '')))];
+      if (!words.length || !words.every((word) => SINGLE_WORD.test(word))) return { error: 'try_words takes only single words' };
+      // A model often offers words without the letters, and each one costs a second of the turn.
+      const letters = field('letters');
+      const held = typeof letters === 'string' ? letters.replace(/[^\p{L}\p{M}\p{N}]/gu, '').toLowerCase() : '';
+      const fitting = words.filter((word) => word.toLowerCase().includes(held));
+      if (!fitting.length) return { error: `none of these words has "${held}" in it: ${words.slice(0, MAX_WORDS).join(', ')}` };
+      return { action: { action: name, words: fitting.slice(0, MAX_WORDS), x, y, ...common } };
     }
     case 'draw': {
       const shot = observation?.screenshot;
@@ -902,6 +929,14 @@ const modelAsks = (action: AgentAction, observation: AgentObservation) => action
 
 /** Every reason to ask, none when the step is safe, or why it is not done at all. */
 function judgeStep(action: AgentAction, observation: AgentObservation): AgentRiskReason[] | 'blocked' | 'refused' {
+  if (action.action === 'try_words') {
+    // Where typing or Enter is not possible, this is not either.
+    for (const part of [{ action: 'type', text: action.words[0] }, { action: 'keys', combo: 'enter' }] satisfies AgentAction[]) {
+      const verdict = judgeStep(part, observation);
+      if (typeof verdict === 'string') return verdict;
+    }
+    return ['send'];
+  }
   if (observation.own && !OWN_WINDOW_ACTIONS.includes(action.action)) return 'refused';
   const process = processKey(observation.window.process);
   // Without a known app there is no telling whether it is a shell.
@@ -1075,6 +1110,10 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
     }
     case 'click_at':
       return `${v('Clicking', 'Click')} the screen at (${Math.round(action.x)}, ${Math.round(action.y)})${where}`;
+    case 'wait_for_change':
+      return `${v('Waiting for a change', 'Wait for a change')}${where}`;
+    case 'try_words':
+      return form === 'approval' ? `Play a word game, turn after turn, by typing single words with Enter after each${where}` : `Trying ${action.words.map((word) => label(word, 40)).join(', ')}${where}`;
     case 'draw':
       return `${v('Drawing', 'Draw')} ${action.strokes.length === 1 ? 'a line' : `${action.strokes.length} lines`}${where}`;
     case 'type': {

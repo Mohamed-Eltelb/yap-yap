@@ -32,6 +32,7 @@ export type WindowsAgentDriverDeps = {
   coverAreas(shot: AgentScreenshot, areas: readonly AgentRect[]): AgentScreenshot | undefined;
   /** How much the picture changed around a screenshot point, 0-255; undefined when it cannot be compared. */
   patchDifference(before: AgentScreenshot, after: AgentScreenshot, x: number, y: number): number | undefined;
+  changeWatch(before: AgentScreenshot, different: number): (now: AgentScreenshot) => number[];
   supportsImages(): boolean;
   pauseEscape(paused: boolean): void;
   /** Physical pixels. */
@@ -53,6 +54,9 @@ const MOUSE_SLACK = 3;
 /** How long an opened app may take to come to the front. */
 const OPEN_WAIT_MS = 10_000;
 const OPEN_POLL_MS = 100;
+const WATCH_POLL_MS = 150;
+/** A game shows by then whether it took a word. */
+const JUDGED_MS = 900;
 /**
  * For the most changed 8x8 tile. Another label at 10-14 px measured 21 or more, even in grey on grey. A blinking caret
  * measured 12-33, so it cannot be told apart and also stops the click.
@@ -457,6 +461,25 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     return !result.ok && looksSame === false && !signal.aborted ? no('stale', 'The window looks different now, so nothing was clicked.') : result;
   };
 
+  /** What ended the last waits, and how often in a row. A clock that only ticks must not keep waking the model. */
+  let woke = new Map<number, number>();
+  const MAX_WAKES = 3;
+  /** Looks several times a second, until something is different. Nothing leaves this computer. */
+  const watch = async (differs: (shot: AgentScreenshot, now: AgentScreenshot) => boolean, observation: AgentObservation, ms: number, signal: AbortSignal): Promise<AgentActResult & { changed?: boolean }> => {
+    const shot = observation.screenshot;
+    if (!shot) return no('failed', 'There is no screenshot of that place.');
+    const until = performance.now() + ms;
+    do {
+      await pause(WATCH_POLL_MS, signal);
+      if (signal.aborted) return WORDS.CANCELLED;
+      if (foreground() !== observation.window.hwnd) return WORDS.WINDOW;
+      const now = await deps.captureWindow(observation.window.hwnd).catch(() => undefined);
+      if (!now) continue;
+      if (differs(shot, now)) return { ok: true, note: 'It looks different now.', changed: true };
+    } while (performance.now() < until);
+    return { ok: true, note: 'Nothing changed there so far.', changed: false };
+  };
+
   const processName = (process: string) => process.trim().toLowerCase().replace(/\.exe$/, '');
   /** The script judges this again on the live control; here it saves starting it. */
   const onFrame = (element: AgentElement | undefined, process: string) => {
@@ -492,7 +515,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     const target = 'element' in action && action.element !== undefined ? one(action.element) : undefined;
     if ('element' in action && action.element !== undefined && !target) return no('failed', 'That element is not on the list.');
     // Neither is "blocked" in the risk rules, which would end the task: the model may go on by clicking.
-    if (action.action === 'type' || action.action === 'keys') {
+    if (action.action === 'type' || action.action === 'keys' || action.action === 'try_words') {
       if (AGENT_NO_TYPING.includes(processName(observation.window.process))) return WORDS.IDE;
       if (onFrame(target ?? one(undefined), observation.window.process)) return WORDS.FRAME;
     }
@@ -516,6 +539,36 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       }
       case 'click':
         return runAction('click', observation, targetEnv, signal);
+      case 'wait_for_change': {
+        let changes: ((now: AgentScreenshot) => number[]) | undefined;
+        return watch((shot, now) => {
+          const fresh = (changes ??= deps.changeWatch(shot, MAX_PATCH_DIFFERENCE))(now);
+          if (!fresh.some((tile) => (woke.get(tile) ?? 0) < MAX_WAKES)) return false;
+          woke = new Map(fresh.map((tile) => [tile, (woke.get(tile) ?? 0) + 1]));
+          return true;
+        }, observation, action.seconds * 1000, signal);
+      }
+      case 'try_words': {
+        const tried: string[] = [];
+        woke.clear();
+        const placeChanged = (shot: AgentScreenshot, now: AgentScreenshot) => {
+          const difference = deps.patchDifference(shot, now, action.x, action.y);
+          return difference === undefined || difference > MAX_PATCH_DIFFERENCE;
+        };
+        // The words were thought of for letters that may be gone by now.
+        const early = await watch(placeChanged, observation, 0, signal);
+        if (!early.ok) return early;
+        if (early.changed) return { ok: true, note: 'Typed nothing: the letters changed in the meantime. Look at whose turn it is, and at the new letters.' };
+        for (const word of action.words) {
+          const sent = await runAction('submit', observation, { ...focusEnv, YAPYAP_AGENT_TEXT: Buffer.from(word, 'utf8').toString('base64') }, signal);
+          if (!sent.ok) return tried.length && sent.kind === 'stale' ? { ok: true, note: `Tried ${tried.join(', ')}. The field is gone, so the turn is over.` } : sent;
+          tried.push(word);
+          const after = await watch(placeChanged, observation, JUDGED_MS, signal);
+          if (!after.ok) return { ...after, already: 'typed-all' };
+          if (after.changed) return { ok: true, note: `“${word}” was accepted, or the turn is over: the letters changed.${tried.length > 1 ? ` Not accepted: ${tried.slice(0, -1).join(', ')}.` : ''}` };
+        }
+        return { ok: true, note: `Not accepted: ${tried.join(', ')}. The same letters are still there, so try other words.` };
+      }
       case 'click_at':
       case 'draw':
         return clickAt(action, observation, signal);

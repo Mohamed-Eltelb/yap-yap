@@ -870,6 +870,32 @@ function Invoke-Type {
   Stop-With 'OK'
 }
 
+# A move in a word game: one word, and Enter. Many games draw their own field, so here nothing needs to have the focus.
+function Invoke-Submit {
+  Assert-TypingAllowed
+  $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_TEXT))
+  $node = Get-JudgedFocus $env:YAPYAP_AGENT_FOCUS
+  if ($node -and $node.Password) { Stop-With 'SECRET' }
+  if ($node -and (Test-RunsTyped $node)) { Stop-With 'COMMAND' }
+  $field = $node -and (Test-Editable $node)
+  Assert-Pointer
+  Assert-Ready
+  [Console]::Out.WriteLine('TYPED'); [Console]::Out.Flush()
+  # A word that was not accepted can still be there.
+  if ($field -and ![YapYapAgent]::Combo(@(0x11, 0x41))) { Stop-With 'LOST' }
+  # A game without a real field listens to the keys themselves.
+  if (!$field -and $text -match '^[a-zA-Z0-9]+$') {
+    foreach ($letter in $text.ToUpperInvariant().ToCharArray()) { if (![YapYapAgent]::Combo(@([int]$letter))) { Stop-With 'LOST' }; Start-Sleep -Milliseconds 8 }
+  } elseif (![YapYapAgent]::Text($text)) { Stop-With 'LOST' }
+  Start-Sleep -Milliseconds 40
+  $now = Get-Focused
+  if ($(if ($now) { $now.Id }) -cne $(if ($node) { $node.Id })) { Stop-With 'STALE' }
+  Assert-Pointer
+  Assert-Ready
+  if (![YapYapAgent]::Combo(@(0x0D))) { Stop-With 'LOST' }
+  Stop-With 'OK'
+}
+
 # Over these, or with the focus in them, the wheel changes a value instead of scrolling. Their text box lies inside them.
 function Test-HoldsValue($node) {
   for ($depth = 0; $node -and $depth -lt 4; $depth++) {
@@ -1024,6 +1050,7 @@ try {
     'click_at' { Invoke-ClickAt }
     'draw' { Invoke-Draw }
     'type' { Invoke-Type }
+    'submit' { Invoke-Submit }
     'keys' { Invoke-Keys }
     'scroll' { Invoke-Scroll }
     'switch' { Invoke-Switch }
