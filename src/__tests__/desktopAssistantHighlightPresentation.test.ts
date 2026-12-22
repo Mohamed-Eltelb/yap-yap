@@ -431,6 +431,18 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     expect(mocks.run).toHaveBeenCalledExactlyOnceWith('Get-Item C:/temp/old.log', expect.any(AbortSignal));
   });
 
+  it('stops waiting for a yes after a while, however often it listened again', async () => {
+    const t = await askedAloud('Remove-Item C:/temp/old.log');
+    for (let i = 0; i < 40 && drawn(t.screen); i++) {
+      await t.answer('');
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(reply(t.panel).at(-1)).toContain('expired');
+    expect(drawn(t.screen)).toBeNull();
+    await t.answer('yes');
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
   it('goes on listening when it heard nothing, and the X means no', async () => {
     const t = await askedAloud('Remove-Item C:/temp/old.log');
     await t.answer('');

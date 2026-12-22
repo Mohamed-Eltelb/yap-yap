@@ -124,6 +124,7 @@ export function createDesktopAssistant(deps: {
   let givingWay = false;
   /** A command that waits for a spoken yes. What to run is what the block on the screen says. */
   let confirm: { action: ConfirmedAction; question: string } | undefined;
+  let confirmTimer: NodeJS.Timeout | undefined;
   /** The task's question that waits for an answer. */
   let asked: { goal?: string; onScreen?: true } = {};
   /** The last words of a task, which come from the model or the screen: the panel shows them as plain text. */
@@ -980,6 +981,15 @@ export function createDesktopAssistant(deps: {
     if (!shown) { showActionPreview(id, action); return; }
     // Only now, so that nothing said before the command could be read counts as the yes.
     confirm = mine;
+    clearTimeout(confirmTimer);
+    // However often it listens again: a yes that comes much later may be from a call or a video.
+    confirmTimer = setTimeout(() => {
+      if (confirm !== mine || !state) return;
+      started = false;
+      sendToOwner({ kind: 'pause', id: state.id });
+      blocks.clear();
+      nextTurn('That question expired, so nothing was run. Ask again to run it.');
+    }, DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS);
     listenForYes();
   }
 
