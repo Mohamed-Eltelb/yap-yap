@@ -124,7 +124,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     // Only the test's own window is ever looked at or acted on.
     ownWindow: (window) => window !== hwnd,
     captureWindow: async () => undefined,
-    patchDifference: () => 0,
+    patchDifference: () => 0, coverAreas: (shot) => shot,
     supportsImages: () => false,
     pauseEscape: () => {},
     cursor: cursorPosition,
@@ -225,7 +225,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     const shot = { pngDataUrl: '', width: (window.right - window.left) / 2, height: (window.bottom - window.top) / 2, window };
     const point = { x: ((left + right) / 2 - window.left) / 2, y: ((top + bottom) / 2 - window.top) / 2 };
     const pointed = createWindowsAgentDriver({
-      openApp: async () => false, ownWindow: (other) => other !== hwnd, captureWindow: async () => shot, patchDifference: () => 0,
+      openApp: async () => false, ownWindow: (other) => other !== hwnd, captureWindow: async () => shot, patchDifference: () => 0, coverAreas: (shot) => shot,
       supportsImages: () => true, pauseEscape: () => {}, cursor: cursorPosition,
     });
     if (foregroundWindow() !== hwnd) throw new Error('The test window is not in front, so nothing was sent');
@@ -305,7 +305,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
   it('presses Esc only after its shortcut was switched off', async () => {
     const order: string[] = [];
     const escaping = createWindowsAgentDriver({
-      openApp: async () => false, ownWindow: (other) => other !== hwnd, captureWindow: async () => undefined, patchDifference: () => 0,
+      openApp: async () => false, ownWindow: (other) => other !== hwnd, captureWindow: async () => undefined, patchDifference: () => 0, coverAreas: (shot) => shot,
       supportsImages: () => false, pauseEscape: (paused) => { order.push(`paused: ${paused}`); }, cursor: cursorPosition,
     });
     const observation = await look();
@@ -353,7 +353,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     let late = '';
     const opening = createWindowsAgentDriver({
       openApp: async () => { late = await form('Open-Late 4000'); return true; },
-      ownWindow: () => false, captureWindow: async () => undefined, patchDifference: () => 0, supportsImages: () => false, pauseEscape: () => {}, cursor: cursorPosition,
+      ownWindow: () => false, captureWindow: async () => undefined, patchDifference: () => 0, coverAreas: (shot) => shot, supportsImages: () => false, pauseEscape: () => {}, cursor: cursorPosition,
     });
     try {
       const observation = await look();

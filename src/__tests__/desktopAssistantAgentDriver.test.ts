@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWindowsAgentDriver, parseAgentObservation, type WindowsAgentDriverDeps } from '../../electron/desktopAssistantAgentDriver';
-import { agentActionRisk, type AgentObservation, type AgentScreenshot } from '../../electron/desktopAssistantAgentActions';
+import { agentActionRisk, type AgentObservation, type AgentRect, type AgentScreenshot } from '../../electron/desktopAssistantAgentActions';
 import { AGENT_BOOTSTRAP, AGENT_SCRIPT, AGENT_TERMINAL_RULE } from '../../electron/desktopAssistantAgentScript';
 import { GLIDE_SCRIPT } from '../../electron/desktopAssistantGlideScript';
 
@@ -27,6 +27,7 @@ function setup(output: string | ((mode: string) => string), more: Partial<Window
     openApp: vi.fn(async () => true),
     ownWindow: () => false,
     captureWindow: vi.fn(async (): Promise<AgentScreenshot | undefined> => shot),
+    coverAreas: vi.fn((picture: AgentScreenshot, _areas: readonly AgentRect[]): AgentScreenshot | undefined => picture),
     patchDifference: vi.fn((): number | undefined => 0),
     supportsImages: () => true,
     pauseEscape: vi.fn(),
@@ -119,34 +120,30 @@ it('observes nothing when the script answers for another window, prints nothing 
   expect(await driver.observe(signal)).not.toBe(first);
 });
 
-it('takes a screenshot only when needed', async () => {
+it('takes a picture with every look, and paints over what is secret', async () => {
   const look = async (elements: Raw[], more: Partial<WindowsAgentDriverDeps> = {}, output: Raw = {}) => {
     const { driver, deps } = setup(printed(elements, output), more);
-    const observation = await driver.observe(signal);
-    if (!observation!.screenshot && !more.foreground) expect(deps.captureWindow).not.toHaveBeenCalled();
-    return observation!.screenshot;
+    return { picture: (await driver.observe(signal))!.screenshot, covered: vi.mocked(deps.coverAreas).mock?.calls.map(([, areas]) => areas), deps };
   };
-  const two = [raw(1), raw(2)];
-  expect(await look(two)).toEqual(shot);
-  expect(await look(two, { supportsImages: () => false })).toBeUndefined();
-  // A model that reads pictures itself gets one with every look, when pictures may go to it at all.
   const many = Array.from({ length: 20 }, (_, i) => raw(i + 1));
-  expect(await look(many, { alwaysSees: () => true })).toEqual(shot);
-  expect(await look(many, { alwaysSees: () => true, supportsImages: () => false })).toBeUndefined();
-  expect(await look(Array.from({ length: 20 }, (_, i) => raw(i + 1)))).toBeUndefined();
-  expect(await look([raw(1), raw(2, { kind: 'Edit', password: true })])).toBeUndefined();
-  expect(await look([raw(1), raw(2, { kind: 'Edit', name: 'CVV', offscreen: true })])).toBeUndefined();
-  // The script saw a password field that is not on the list, or could not read the whole window.
-  expect(await look(two, {}, { password: true })).toBeUndefined();
-  expect(await look(two, {}, { complete: false })).toBeUndefined();
-  expect(await look(two, {}, { password: undefined })).toBeUndefined();
-  expect(await look([...two, { broken: true }])).toBeUndefined();
-  // The window's own buttons and plain text do not make it usable.
-  const caption = ['Minimize', 'Maximize', 'Close'].map((id, i) => raw(i + 10, { name: id, automationId: id }));
-  expect(await look([...two, ...caption, raw(20, { kind: 'Text' }), raw(21, { kind: 'Text' })])).toEqual(shot);
+  expect(await look(many)).toMatchObject({ picture: shot, covered: [] });
+  // A window is hardly ever read completely. That is no reason to be blind.
+  expect((await look(many, {}, { complete: false })).picture).toEqual(shot);
+  const off = await look(many, { supportsImages: () => false });
+  expect(off.picture).toBeUndefined();
+  expect(off.deps.captureWindow).not.toHaveBeenCalled();
+
+  const field = { left: 10, top: 20, right: 110, bottom: 50 };
+  const elsewhere = { left: 1, top: 2, right: 3, bottom: 4 };
+  expect((await look([raw(1), raw(2, { kind: 'Edit', name: 'CVV' })])).covered).toEqual([[field]]);
+  expect((await look([raw(1)], {}, { password: true, secrets: [[1, 2, 3, 4], [5, 5, 5, 5]] })).covered).toEqual([[elsewhere]]);
+  // There is one and nobody knows where, or painting did not work.
+  expect((await look([raw(1)], {}, { password: true })).picture).toBeUndefined();
+  expect((await look([raw(1)], {}, { password: undefined })).picture).toBeUndefined();
+  expect((await look([raw(1), raw(2, { password: true })], { coverAreas: () => undefined })).picture).toBeUndefined();
   // Another window came forward while it was captured.
   const fronts = [HWND, '9'];
-  expect(await look(two, { foreground: () => fronts.shift()! })).toBeUndefined();
+  expect((await look([raw(1)], { foreground: () => fronts.shift()! })).picture).toBeUndefined();
 });
 
 // --- Acting --------------------------------------------------------------------------------------------------------------

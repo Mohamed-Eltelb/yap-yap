@@ -28,10 +28,10 @@ import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } 
 import { nativeWindowId } from './windowFocus';
 import { cursorPosition, foregroundWindow, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
-import { agentInputSettled, createWindowsAgentDriver } from './desktopAssistantAgentDriver';
+import { agentInputSettled, createWindowsAgentDriver, releaseAgentHelpers } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask, isClearWord, type AgentView } from './desktopAssistantAgentTask';
 import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
-import { captureWindow, patchDifference } from './desktopAssistantWindowCapture';
+import { captureWindow, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
 
 const errors = {
   busy: 'Finish the current dictation or microphone test, then try again.',
@@ -170,9 +170,8 @@ export function createDesktopAssistant(deps: {
     createDriver: destinations => deps.agentDriver ?? createWindowsAgentDriver({
       openApp: openAppForTask,
       ownWindow: hwnd => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && nativeWindowId(window.getNativeWindowHandle()) === hwnd),
-      captureWindow, patchDifference,
+      captureWindow, patchDifference, coverAreas,
       supportsImages: () => Boolean(destinations.image),
-      alwaysSees: () => destinations.sees === true,
       pauseEscape: paused => deps.pauseEscape?.(paused),
       cursor: cursorPosition,
     }),
@@ -285,6 +284,7 @@ export function createDesktopAssistant(deps: {
     usualBounds = undefined;
     glassUnavailable = false;
     clearDesktopAssistantGlass();
+    releaseAgentHelpers();
     if (window && !window.isDestroyed()) window.destroy();
   }
 

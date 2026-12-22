@@ -1,7 +1,7 @@
 // The Windows side of agent mode: turns an observation into data the loop can trust, and one approved action into one
 // run of the PowerShell script that checks it again and sends the input. Nothing here imports Electron, so it is tested
 // with fakes. What the script prints is untrusted: every field is checked, and anything unexpected means "not done".
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { win32 as path } from 'node:path';
 import type { AgentActResult, AgentDriver } from './desktopAssistantAgent';
 import {
@@ -29,11 +29,11 @@ export type WindowsAgentDriverDeps = {
   openApp(name: string, signal: AbortSignal): Promise<boolean>;
   ownWindow(hwnd: string): boolean;
   captureWindow(hwnd: string): Promise<AgentScreenshot | undefined>;
+  /** The picture with these places of the screen painted over. */
+  coverAreas(shot: AgentScreenshot, areas: readonly AgentRect[]): AgentScreenshot | undefined;
   /** How much the picture changed around a screenshot point, 0-255; undefined when it cannot be compared. */
   patchDifference(before: AgentScreenshot, after: AgentScreenshot, x: number, y: number): number | undefined;
   supportsImages(): boolean;
-  /** A picture comes with every look, not only when a window has few controls to read. */
-  alwaysSees?(): boolean;
   pauseEscape(paused: boolean): void;
   /** Physical pixels. */
   cursor(): Point | undefined;
@@ -60,8 +60,6 @@ const OPEN_POLL_MS = 100;
  * measured 12-33, so it cannot be told apart and also stops the click.
  */
 export const MAX_PATCH_DIFFERENCE = 8;
-/** Below this many usable elements the model gets a screenshot too. */
-const FEW_ELEMENTS = 3;
 
 // --- Reading the observation -------------------------------------------------------------------------------------------
 
@@ -69,8 +67,6 @@ const windowId = /^-?[1-9]\d{0,18}$/;
 const stampFormat = /^-?\d+(?:,-?\d+){0,30}\|-?\d+,-?\d+,-?\d+,-?\d+\|[0-9a-f]{64}$/;
 const selectionFormat = /^(?:1 this|\d{1,7})$/;
 const markFormat = /^\d{1,9}:[0-9a-f]{64}$/;
-// The window's own buttons say nothing about whether its content can be read.
-const CAPTION_IDS = new Set(['minimize', 'maximize', 'restore', 'close', 'minimize-restore', 'maximize-restore']);
 
 type Fields = Record<string, unknown>;
 const record = (value: unknown): Fields | undefined => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Fields) : undefined);
@@ -143,8 +139,8 @@ function parseElement(value: unknown): Parsed | undefined {
 
 type Reading = {
   observation: AgentObservation;
-  /** The whole window was read and shows no protected field. Only then may it be captured. */
-  mayCapture: boolean;
+  /** Where the window shows password and payment fields: a picture is painted over there. Undefined when it has one and nobody knows where. */
+  secrets?: AgentRect[];
 };
 
 function parseOutput(output: string): Fields | undefined {
@@ -164,6 +160,13 @@ function parseWindows(value: unknown, front: string): AgentObservation['windows'
     return id && windowId.test(id) && id !== front && app ? [{ hwnd: id, app }] : [];
   });
   return windows.slice(0, MAX_WINDOWS).map((w, i) => ({ id: `w${i + 1}`, ...w }));
+}
+
+/** Places to paint over in a picture. The controls are often read only in part, and then the ones that were found count. */
+function secretAreas(raw: Fields, parsed: readonly Parsed[]): Pick<Reading, 'secrets'> {
+  const told = [...(Array.isArray(raw.secrets) ? raw.secrets.slice(0, 200).flatMap((box) => parseRect(box) ?? []) : []), ...parsed.filter((e) => e.element.secret).map((e) => e.element.bounds)];
+  if (!told.length && raw.password !== false) return {};
+  return { secrets: told.filter((box) => box.right > box.left && box.bottom > box.top) };
 }
 
 function parseReading(output: string): Reading | undefined {
@@ -189,18 +192,13 @@ function parseReading(output: string): Reading | undefined {
       elements,
       windows: parseWindows(raw.windows, hwnd),
     },
-    mayCapture: raw.complete === true && raw.password === false && parsed.length === given.length && raw.elements.length === given.length
-      && !parsed.some((e) => e.element.secret),
+    ...secretAreas(raw, parsed),
   };
 }
 
 export function parseAgentObservation(output: string): AgentObservation | undefined {
   return parseReading(output)?.observation;
 }
-
-const usable = (e: AgentElement) => e.kind !== 'Text' && e.kind !== 'Window' && e.name.trim() !== ''
-  && e.bounds.right > e.bounds.left && !CAPTION_IDS.has((e.automationId ?? '').toLowerCase())
-  && !(e.kind === 'MenuItem' && e.name === 'System');
 
 // --- Running the script --------------------------------------------------------------------------------------------------
 
@@ -223,19 +221,58 @@ const ending = new Set<Promise<unknown>>();
 /** Resolves once no stopped script can be holding a mouse button any more. For when the app quits, which would end them all at once. */
 export const agentInputSettled = async () => { await Promise.allSettled([...ending]); };
 
+/** Helpers that have started and wait for something to do. Starting one takes over a second, so the next ones are always ready. */
+const ready: ChildProcessWithoutNullStreams[] = [];
+const READY_HELPERS = 2;
+/** Without a task they are let go after this long. */
+const HELPERS_IDLE_MS = 3 * 60_000;
+let helpersIdle: ReturnType<typeof setTimeout> | undefined;
+
+function startHelper(): ChildProcessWithoutNullStreams | undefined {
+  const exe = desktopAssistantPowerShell();
+  if (!exe) return undefined;
+  const inherited = { ...process.env };
+  // Set by PowerShell 7 when Yap Yap was started from it; Windows PowerShell cannot load those modules.
+  for (const key of Object.keys(inherited)) if (key.toLowerCase() === 'psmodulepath') delete inherited[key];
+  const child = spawn(
+    exe,
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(AGENT_BOOTSTRAP, 'utf16le').toString('base64')],
+    { cwd: path.dirname(exe), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: inherited },
+  ) as unknown as ChildProcessWithoutNullStreams;
+  child.stdin.on('error', () => {}); // the process can end before it has read everything
+  child.stdin.write(String(AGENT_SCRIPT.length).padStart(10, '0') + AGENT_SCRIPT, 'ascii');
+  return child;
+}
+
+/** Lets the waiting helpers go. */
+export function releaseAgentHelpers(): void {
+  clearTimeout(helpersIdle);
+  helpersIdle = undefined;
+  for (const child of ready.splice(0)) child.stdin.end();
+}
+
+/** Has helpers waiting for the steps to come. */
+export function prepareAgentHelpers(): void {
+  clearTimeout(helpersIdle);
+  helpersIdle = setTimeout(releaseAgentHelpers, HELPERS_IDLE_MS);
+  helpersIdle.unref?.();
+  while (ready.length < READY_HELPERS) {
+    const child = startHelper();
+    if (!child) return;
+    ready.push(child);
+    const gone = () => { const at = ready.indexOf(child); if (at >= 0) ready.splice(at, 1); };
+    child.once('close', gone);
+    child.once('error', gone);
+  }
+}
+
 /** Resolves with whatever was printed, also when the script was stopped or failed. Never rejects. */
 export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
   const running = new Promise<string>((resolve) => {
-    const exe = desktopAssistantPowerShell();
-    if (!exe || signal.aborted) return resolve('');
-    const inherited = { ...process.env };
-    // Set by PowerShell 7 when Yap Yap was started from it; Windows PowerShell cannot load those modules.
-    for (const key of Object.keys(inherited)) if (key.toLowerCase() === 'psmodulepath') delete inherited[key];
-    const child = spawn(
-      exe,
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(AGENT_BOOTSTRAP, 'utf16le').toString('base64')],
-      { cwd: path.dirname(exe), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...inherited, ...env, YAPYAP_AGENT_MODE: mode } },
-    );
+    if (signal.aborted) return resolve('');
+    const child = ready.shift() ?? startHelper();
+    if (!child) return resolve('');
+    if (helpersIdle) prepareAgentHelpers();
     const chunks: Buffer[] = [];
     let size = 0;
     let asked = false;
@@ -262,7 +299,6 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
     signal.addEventListener('abort', stop);
     child.on('error', finish);
     child.on('close', finish);
-    child.stdin.on('error', () => {}); // the process can end before it has read everything
     child.stdout.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_OUTPUT_CHARS) return stop();
@@ -277,7 +313,8 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
         else child.stdin.end();
       });
     });
-    child.stdin.write(String(AGENT_SCRIPT.length).padStart(10, '0') + AGENT_SCRIPT, 'ascii');
+    const orders = Buffer.from(JSON.stringify({ ...env, YAPYAP_AGENT_MODE: mode }), 'utf8');
+    child.stdin.write(Buffer.concat([Buffer.from(String(orders.length).padStart(10, '0'), 'ascii'), orders]));
   });
   return running;
 };
@@ -501,6 +538,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     async warmUp() {
       // Only saves time later, so a failure does not matter.
       await run('warm', {}, new AbortController().signal).catch(() => undefined);
+      if (!deps.runScript) prepareAgentHelpers();
     },
     async observe(signal) {
       const hwnd = foreground();
@@ -512,18 +550,19 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         return { own: true, window: { hwnd, title: '', process: '' }, elements: [], windows };
       }
       let reading: Reading | undefined;
+      // Taken while the controls are read, so that seeing costs no extra time.
+      const capture = deps.supportsImages() ? deps.captureWindow(hwnd).catch(() => undefined) : undefined;
       try {
         reading = parseReading(await run('observe', { YAPYAP_AGENT_WINDOW: hwnd }, signal));
       } catch { /* nothing readable */ }
       // The script answers for the window it was given; this makes sure of it.
       if (!reading || signal.aborted || reading.observation.window.hwnd !== hwnd) return undefined;
-      const { observation, mayCapture } = reading;
+      const { observation, secrets } = reading;
       observation.windows = observation.windows.filter((w) => !deps.ownWindow(w.hwnd));
-      if (mayCapture && deps.supportsImages() && (deps.alwaysSees?.() || observation.elements.filter(usable).length < FEW_ELEMENTS)) {
-        const screenshot = await deps.captureWindow(hwnd).catch(() => undefined);
-        if (signal.aborted) return undefined;
-        if (screenshot && foreground() === hwnd) observation.screenshot = screenshot;
-      }
+      const taken = await capture;
+      if (signal.aborted) return undefined;
+      const screenshot = !taken || !secrets ? undefined : secrets.length ? deps.coverAreas(taken, secrets) : taken;
+      if (screenshot && foreground() === hwnd) observation.screenshot = screenshot;
       return observation;
     },
     async act(action, observation, signal) {

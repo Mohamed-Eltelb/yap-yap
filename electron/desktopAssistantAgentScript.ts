@@ -274,19 +274,22 @@ function Get-Up($node) {
 # On the way it notes whether the control is the app's own: with a document around it, it belongs to a page, which can call
 # a field whatever it likes.
 function Get-Context($node) {
-  $context = ''
-  $found = $inPage = $false
+  # What lies around a control is the same for all controls next to it, so every parent remembers it.
+  $path = [Collections.Generic.List[object]]::new()
   $up = Get-Up $node
-  for ($depth = 0; $up -and $up.Id -ne $rootId; $depth++) {
-    if ($found -and $inPage) { break }
-    if ($depth -ge 80) { $inPage = $true; if (!$found) { $context = $null }; break }
-    if ($up.Kind -eq 'Document') { $inPage = $true }
-    if (!$found -and ($up.Kind -eq 'Window' -or $up.Dialog)) { $context = $up.Name; $found = $true }
-    $up = Get-Up $up
+  while ($up -and $up.Id -ne $rootId -and !$up.Around -and $path.Count -lt 80) { $path.Add($up); $up = Get-Up $up }
+  $around = if (!$up) { @{ Name = ''; Page = $true } } # without the front window at the top nobody knows what was above
+    elseif ($up.Id -eq $rootId) { @{ Name = ''; Page = $false } }
+    elseif ($up.Around) { $up.Around }
+    else { @{ Name = $null; Page = $true } }
+  for ($i = $path.Count - 1; $i -ge 0; $i--) {
+    $one = $path[$i]
+    if ($one.Kind -eq 'Window' -or $one.Dialog) { $around = @{ Name = $one.Name; Page = $around.Page -or $one.Kind -eq 'Document' } }
+    elseif ($one.Kind -eq 'Document' -and !$around.Page) { $around = @{ Name = $around.Name; Page = $true } }
+    $one.Around = $around
   }
-  # Without the front window at the top nobody knows what was above.
-  $node.OwnUi = !$inPage -and [bool]$up
-  return $context
+  $node.OwnUi = !$around.Page
+  return $around.Name
 }
 $terminalNames = @(${list(AGENT_TERMINAL_RULE.nameWords)})
 $terminalIds = @(${list(AGENT_TERMINAL_RULE.idWords)})
@@ -296,7 +299,8 @@ function Test-Word([string]$text, $words) {
 }
 function Test-Terminal($node) {
   for ($depth = 0; $node -and $depth -lt ${AGENT_TERMINAL_RULE.depth}; $depth++) {
-    if ((Test-Word $node.Name $terminalNames) -or (Test-Word $node.AutomationId $terminalIds) -or (Test-Word $node.ClassName $terminalIds)) { return $true }
+    if ($null -eq $node.Shell) { $node.Shell = (Test-Word $node.Name $terminalNames) -or (Test-Word $node.AutomationId $terminalIds) -or (Test-Word $node.ClassName $terminalIds) }
+    if ($node.Shell) { return $true }
     $node = Get-Up $node
   }
   return $false
@@ -435,6 +439,9 @@ function Show-Observation {
   $texts = [Collections.Generic.List[object]]::new()
   $hidden = [Collections.Generic.List[object]]::new()
   $anyPassword = $focused -and $focused.Password
+  # Where they are, so that a picture of the window can be covered there.
+  $secrets = [Collections.Generic.List[object]]::new()
+  if ($anyPassword) { $secrets.Add($focused.Box) }
   $stack = [Collections.Generic.Stack[object]]::new()
   $later = [Collections.Generic.Queue[object]]::new()
   $stack.Push($top)
@@ -443,7 +450,7 @@ function Show-Observation {
     $node = if ($stack.Count) { $stack.Pop() } else { $later.Dequeue() }
     if ($seen.ContainsKey($node.Id)) { continue }
     $seen[$node.Id] = $true
-    if ($node.Password) { $anyPassword = $true }
+    if ($node.Password) { $anyPassword = $true; $secrets.Add($node.Box) }
     if ($node.Id -ne $top.Id -and (!$focused -or $node.Id -ne $focused.Id)) {
       $wanted = $always -contains $node.Kind -or ($node.Name.Trim() -and ($node.Kind -eq 'Text' -or $node.Kind -eq 'Document' -or $node.Focusable)) -or (Test-Editable $node)
       if ($wanted) {
@@ -528,7 +535,7 @@ function Show-Observation {
   $windows = Get-OtherWindows
   $result = @{
     window = @{ hwnd = $hwnd.ToInt64().ToString(); title = Get-Short $top.Name ${NAME_CAP}; process = $app; className = [YapYapAgent]::ClassOf($hwnd); dialog = [bool]$title }
-    complete = $complete; password = [bool]$anyPassword; elements = @($elements); windows = @($windows)
+    complete = $complete; password = [bool]$anyPassword; secrets = @($secrets); elements = @($elements); windows = @($windows)
   }
   $json = ConvertTo-Json -InputObject $result -Depth 5 -Compress
   if ([YapYapDesk]::Front() -ne $hwnd) { return }
@@ -888,6 +895,19 @@ function Write-YapYapMark([string]$mark) {
 if ([YapYapAgent]::ButtonsSwapped()) { $yapYapMouseDown = 0x0008; $yapYapMouseUp = 0x0010 }
 ${READING}${OBSERVE}${ACTING}`;
 
+// This process is started before it is needed, because starting takes a second. What to do arrives as ten digits of length and
+// JSON. When Yap Yap is gone, or has no work for it, the input ends instead.
+const ORDERS = String.raw`
+$yapYapLength = $yapYapReader.ReadBytes(10)
+if ($yapYapLength.Length -ne 10) { exit 0 }
+$yapYapLength = [int][Text.Encoding]::ASCII.GetString($yapYapLength)
+$yapYapOrders = $yapYapReader.ReadBytes($yapYapLength)
+if ($yapYapOrders.Length -ne $yapYapLength) { exit 0 }
+foreach ($order in (ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($yapYapOrders))).PSObject.Properties) {
+  if ($order.Name -like 'YAPYAP_AGENT_*') { [Environment]::SetEnvironmentVariable($order.Name, [string]$order.Value) }
+}
+`;
+
 export const AGENT_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -896,7 +916,7 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
 ${GLIDE_TYPE}${AGENT_TYPE}
 # Before anything touches a window, so every position is in physical pixels on every display.
 [YapYapDesk]::UsePhysicalPixels()
-${SETUP}${AGENT_RULES}${AGENT_MAIN}`;
+${SETUP}${ORDERS}${AGENT_RULES}${AGENT_MAIN}`;
 
 /**
  * The script is too long for a command line, so this short one reads it from stdin: ten digits of length, then the source.

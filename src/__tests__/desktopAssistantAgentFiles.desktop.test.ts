@@ -31,7 +31,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     // Only the test's own window is ever looked at or acted on.
     ownWindow: (window) => window !== hwnd,
     captureWindow: async () => undefined,
-    patchDifference: () => 0,
+    patchDifference: () => 0, coverAreas: (shot) => shot,
     supportsImages: () => false,
     pauseEscape: () => {},
     cursor: cursorPosition,

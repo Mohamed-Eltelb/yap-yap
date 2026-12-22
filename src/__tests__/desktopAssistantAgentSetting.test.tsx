@@ -62,26 +62,26 @@ describe('the setting', () => {
 
   it('names everything that is sent, and where, from the providers in use', () => {
     show({ imageProvider: 'gemini' });
-    const [sent, microphone, acts, picture, hidden] = [...disclosure().querySelectorAll('p')].map(p => p.textContent!);
-    expect(sent).toMatch(/^While it works, Yap Yap sends this to Groq · openai\/gpt-oss-20b: your request, recent questions and answers, also from earlier days, the steps so far/);
+    const [sent, microphone, acts, picture, rest, hidden] = [...disclosure().querySelectorAll('p')].map(p => p.textContent!);
+    expect(sent).toMatch(/^For every request and every step, Yap Yap sends this to Google Gemini · gemini-3\.8-flash: your request, recent questions and answers, also from earlier days, the steps so far/);
     expect(microphone).toContain('goes to your speech provider');
     expect(acts).toContain('clicks and types without asking');
     for (const item of ['text it typed', 'what the microphone hears', 'your answers to its questions', 'title, text, buttons', 'whichever window is in front', 'That can include parts scrolled out of view', 'internal names', 'field contents', 'names of your open apps']) expect(sent).toContain(item);
-    // The picture's provider gets the conversation and the fields too, not only the picture.
-    expect(picture).toContain('all of that plus a screenshot of that window to Google Gemini · gemini-3.8-flash');
-    expect(hidden).toContain('a screenshot shows whatever is visible');
+    expect(picture).toContain('picture of the window in front goes along each time');
+    expect(rest).toContain('go to Groq · openai/gpt-oss-20b');
+    expect(hidden).toContain('painted over in the picture. Everything else you can see there is in it');
     expect(document.body.textContent).not.toMatch(/secret-\w+-key/);
   });
 
   it('says that a model that reads pictures gets one with every step', () => {
     show({ activeLlmProvider: 'gemini' });
-    expect([...disclosure().querySelectorAll('strong')].map(s => s.textContent)).toEqual(['Google Gemini · gemini-3.8-flash', 'screenshot of the window in front']);
+    expect([...disclosure().querySelectorAll('strong')].map(s => s.textContent)).toEqual(['Google Gemini · gemini-3.8-flash', 'picture of the window in front']);
   });
 
-  it('says nothing about screenshots without an image model', () => {
+  it('says nothing about pictures without an image model', () => {
     show();
     expect(disclosure().querySelectorAll('p')).toHaveLength(4);
-    expect(disclosure().textContent).not.toMatch(/screenshot/i);
+    expect(disclosure().textContent).not.toMatch(/screenshot|picture/i);
     expect(disclosure().textContent).toMatch(/are left out\.$/);
   });
 
@@ -121,7 +121,7 @@ describe('the offer card', () => {
   it('says the same as the setting, word for word', () => {
     show({ imageProvider: 'gemini' });
     const said = disclosure().textContent;
-    const [text, , image] = [...disclosure().querySelectorAll('strong')].map(s => s.textContent!);
+    const [image, , text] = [...disclosure().querySelectorAll('strong')].map(s => s.textContent!);
     cleanup();
     offer({ text, image });
     const region = screen.getByRole('region', { name: 'What is sent' });
@@ -129,8 +129,8 @@ describe('the offer card', () => {
   });
 
   it.each([
-    [{ text: 'Groq · a', image: 'Gemini · b' }, 'Sees your screen while it works: sends what’s in your windows to Groq · a, and sometimes screenshots to Gemini · b. It clicks and types without asking for each step.'],
-    [{ text: 'Groq · a' }, 'Sees your screen while it works: sends what’s in your windows to Groq · a. It clicks and types without asking for each step.'],
+    [{ text: 'Groq · a', image: 'Gemini · b' }, 'Sees your screen when you ask it something and while it works: sends what’s in the window in front, with a picture of it, to Gemini · b, and what you say to Groq · a. It clicks and types without asking for each step.'],
+    [{ text: 'Groq · a' }, 'Sees your screen when you ask it something and while it works: sends what’s in the window in front to Groq · a. It clicks and types without asking for each step.'],
   ])('says the main thing above the text that scrolls', (destinations, summary) => {
     offer(destinations);
     const said = screen.getByText((_, element) => element?.tagName === 'P' && element.textContent === summary);

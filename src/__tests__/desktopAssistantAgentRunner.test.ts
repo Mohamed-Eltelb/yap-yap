@@ -5,17 +5,19 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', async (original) => ({ ...(await original<typeof import('node:child_process')>()), spawn }));
 vi.mock('../../electron/desktopAssistantWindowsInventory', () => ({ desktopAssistantPowerShell: () => 'C:\\Windows\\powershell.exe' }));
-import { agentInputSettled, runAgentScript } from '../../electron/desktopAssistantAgentDriver';
+import { agentInputSettled, prepareAgentHelpers, releaseAgentHelpers, runAgentScript } from '../../electron/desktopAssistantAgentDriver';
 
 class FakeChild extends EventEmitter {
   stdout = new EventEmitter();
   /** Everything sent after the script itself. */
   said: string[] = [];
+  /** What it was told to do, with the length in front. */
+  orders: string[] = [];
   ended = false;
   killed = false;
   stdin = Object.assign(new EventEmitter(), {
     destroyed: false,
-    write: (text: string) => { if (text.length < 100) this.said.push(text); return true; },
+    write: (text: string | Buffer) => { if (typeof text === 'string') { if (text.length < 100) this.said.push(text); } else this.orders.push(text.toString('utf8')); return true; },
     end: () => { this.ended = true; },
     destroy: () => { this.stdin.destroyed = true; },
   });
@@ -170,4 +172,33 @@ it('starts nothing once stopped', async () => {
   const stopped = AbortSignal.abort();
   expect(await runAgentScript('click', {}, stopped)).toBe('');
   expect(spawn).not.toHaveBeenCalled();
+});
+
+it('sends what to do as data, and works for a step with helpers that were started before it', async () => {
+  const made: FakeChild[] = [];
+  spawn.mockImplementation(() => { const one = new FakeChild(); made.push(one); return one; });
+  prepareAgentHelpers();
+  prepareAgentHelpers();
+  expect(made).toHaveLength(2);
+  expect(made[0].orders).toEqual([]);
+  const first = runAgentScript('keys', { YAPYAP_AGENT_TEXT: 'é' }, new AbortController().signal);
+  // The one that waited gets the work, and another takes its place at once.
+  expect(made).toHaveLength(3);
+  const [order] = made[0].orders;
+  expect(JSON.parse(order.slice(10))).toEqual({ YAPYAP_AGENT_TEXT: 'é', YAPYAP_AGENT_MODE: 'keys' });
+  expect(Number(order.slice(0, 10))).toBe(Buffer.byteLength(order.slice(10)));
+  made[0].print('OK\n');
+  made[0].close();
+  expect(await first).toBe('OK');
+  // One that died while it waited is not used.
+  made[1].close();
+  void runAgentScript('keys', {}, new AbortController().signal);
+  expect(made[1].orders).toEqual([]);
+  expect(made[2].orders).toHaveLength(1);
+  made[2].close();
+  releaseAgentHelpers();
+  expect(made.slice(3).every((one) => one.ended)).toBe(true);
+  const before = made.length;
+  void runAgentScript('keys', {}, new AbortController().signal);
+  expect(made).toHaveLength(before + 1);
 });

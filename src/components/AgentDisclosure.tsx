@@ -7,8 +7,8 @@ import type { AgentDestinations } from '../../electron/desktopAssistantProtocol'
 export function AgentSummary({ id, destinations: { text, image, sees } }: { id: string; destinations: AgentDestinations }) {
   return (
     <p id={id} className="yy-assistant-summary">
-      Sees your screen while it works: sends what’s in your windows{sees && ' and screenshots'} to <strong>{text}</strong>
-      {image && !sees && <>, and sometimes screenshots to <strong>{image}</strong></>}. It clicks and types without asking for each step.
+      Sees your screen when you ask it something and while it works: sends what’s in the window in front{image && ', with a picture of it,'} to{' '}
+      <strong>{image ?? text}</strong>{image && !sees && <>, and what you say to <strong>{text}</strong></>}. It clicks and types without asking for each step.
     </p>
   );
 }
@@ -17,7 +17,7 @@ export function AgentDisclosure({ destinations: { text, image, sees } }: { desti
   return (
     <>
       <p>
-        While it works, Yap Yap sends this to <strong>{text}</strong>: your request, recent questions and answers, also
+        For every request and every step, Yap Yap sends this to <strong>{image ?? text}</strong>: your request, recent questions and answers, also
         from earlier days, the steps so far (with text it typed and your answers to its questions), what the microphone hears, the names of your open apps, and
         the title, text, buttons, other controls (with their internal names) and field contents of whichever window is in
         front. That can include parts scrolled out of view.
@@ -29,20 +29,20 @@ export function AgentDisclosure({ destinations: { text, image, sees } }: { desti
         It opens apps, clicks and types without asking. If it is about to delete, send or pay and you didn’t ask for that, it asks
         you first. An AI decides that and can be wrong.
       </p>
-      {image && sees && (
+      {image && (
         <p>
-          A <strong>screenshot of the window in front</strong> goes along with each step.
+          A <strong>picture of the window in front</strong> goes along each time.
         </p>
       )}
       {image && !sees && (
         <p>
-          If it finds few or no controls in a window, it sends <strong>all of that plus a screenshot of that window</strong>{' '}
-          to <strong>{image}</strong>.
+          Questions that have nothing to do with the screen, and the check of whether you asked for a step that matters, go to{' '}
+          <strong>{text}</strong>, with the names of what the step is about.
         </p>
       )}
       <p>
         The contents of password and card fields it recognises are left out
-        {image ? ', but a screenshot shows whatever is visible' : ''}.
+        {image ? ' and painted over in the picture. Everything else you can see there is in it' : ''}.
       </p>
     </>
   );

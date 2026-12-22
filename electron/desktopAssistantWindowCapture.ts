@@ -1,6 +1,6 @@
 // A picture of one window for agent mode, taken from that window alone, so nothing that overlaps it is ever captured.
 import { desktopCapturer, nativeImage } from 'electron';
-import type { AgentScreenshot } from './desktopAssistantAgentActions';
+import type { AgentRect, AgentScreenshot } from './desktopAssistantAgentActions';
 import { ASSISTANT_REGION_MAX_DATA_URL } from './desktopAssistantProtocol';
 import { windowFrame } from './win32';
 
@@ -36,6 +36,30 @@ export async function captureWindow(hwnd: string): Promise<AgentScreenshot | und
     const pngDataUrl = 'data:image/png;base64,' + exact[0].thumbnail.toPNG().toString('base64');
     if (pngDataUrl.length > ASSISTANT_REGION_MAX_DATA_URL) return undefined;
     return { pngDataUrl, width, height, window: frame };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The picture with these places of the screen painted over. Undefined when that did not work, so that nothing is shown by mistake. */
+export function coverAreas(shot: AgentScreenshot, areas: readonly AgentRect[]): AgentScreenshot | undefined {
+  try {
+    const image = nativeImage.createFromDataURL(shot.pngDataUrl);
+    const { width, height } = image.getSize();
+    const pixels = image.toBitmap();
+    if (!width || pixels.length !== width * height * 4) return undefined;
+    const { left, top, right, bottom } = shot.window;
+    const [across, down] = [width / (right - left), height / (bottom - top)];
+    for (const area of areas) {
+      const from = Math.max(0, Math.floor((area.left - left) * across) - 1);
+      const to = Math.min(width, Math.ceil((area.right - left) * across) + 1);
+      if (to <= from) continue;
+      for (let row = Math.max(0, Math.floor((area.top - top) * down) - 1); row < Math.min(height, Math.ceil((area.bottom - top) * down) + 1); row++) {
+        // Opaque grey: every fourth byte is how solid a pixel is.
+        for (let at = (row * width + from) * 4; at < (row * width + to) * 4; at++) pixels[at] = at % 4 === 3 ? 255 : 128;
+      }
+    }
+    return { ...shot, pngDataUrl: nativeImage.createFromBitmap(pixels, { width, height }).toDataURL() };
   } catch {
     return undefined;
   }
