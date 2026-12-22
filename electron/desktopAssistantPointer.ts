@@ -12,7 +12,7 @@ const EDGE = 1.7;
 const TIP = 3;
 const UNITS = 32;
 /** A little larger than the pointer of Windows. */
-const BASE_SIZE = 40;
+const BASE_SIZE = 34;
 
 /** Distance to the shape, negative inside it. */
 function distance(x: number, y: number): number {

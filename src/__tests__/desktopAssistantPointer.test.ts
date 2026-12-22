@@ -18,7 +18,7 @@ it('is black with a white edge around it, and nothing further out', () => {
 });
 
 it('has its hot spot on the tip', () => {
-  for (const size of [40, 60, 80, 160]) {
+  for (const size of [34, 43, 51, 60, 68, 136]) {
     const resource = pointerResource(size);
     const [x, y] = [resource.readUInt16LE(0), resource.readUInt16LE(2)];
     const pixels = pointerPixels(size);
@@ -45,7 +45,7 @@ describe.skipIf(process.platform !== 'win32')('showing it', () => {
     pointer.show(true);
     pointer.show(true);
     expect(api.replacePointer).toHaveBeenCalledTimes(6);
-    expect(api.replacePointer).toHaveBeenCalledWith(expect.any(Buffer), 60, 32512);
+    expect(api.replacePointer).toHaveBeenCalledWith(expect.any(Buffer), 51, 32512);
     expect(existsSync(marker)).toBe(true);
     pointer.show(false);
     pointer.show(false);
