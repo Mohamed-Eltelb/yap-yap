@@ -1107,3 +1107,23 @@ it('asks nothing about what only gets something out of the way', () => {
   for (const [name, effect] of [['Not now', 'Close the prompt'], ['Got it', 'Dismiss the sync sign-in dialog'], ['No thanks', 'Decline the newsletter offer'], ['Mohamed', 'Open the browser with this profile'], ['Later', 'Postpone the update reminder']]) expect([name, press(name, effect)]).toEqual([name, 'safe']);
   for (const [name, effect] of [['OK', 'Dismiss the dialog and delete the file'], ['Delete', 'Close the dialog'], ['No', 'Close without saving the message'], ['OK', 'Close the dialog and send the message'], ['OK', 'Close the unsaved document'], ['Yes', 'Sign in']]) expect([name, press(name, effect)]).toEqual([name, 'risky']);
 });
+
+describe('menu rows', () => {
+  const at = (name: string, left: number, top: number, more = {}) => ({ id: `e${left}-${top}`, stamp: 's', kind: 'Text', name, bounds: { left, top, right: left + 60, bottom: top + 20 }, ...more }) as AgentElement;
+  const list = [at('Neon', 0, 0), at('Medium', 65, 0), at('›', 300, 0), at('Helium', 0, 30), at('Medium', 65, 30), at('Medium', 500, 0)];
+
+  it('tells rows of the same name apart, and which ones open more', () => {
+    const seen = modelObservation(obs(list)).elements;
+    expect(seen.map((e) => e.beside)).toEqual([undefined, 'Neon', undefined, undefined, 'Helium', undefined]);
+    expect(seen.map((e) => Boolean(e.submenu))).toEqual([true, true, true, false, false, false]);
+  });
+
+  it('takes the control of that name instead of a point, unless it is there twice or is as large as a canvas', () => {
+    const shot = { pngDataUrl: 'data:image/png;base64,', width: 800, height: 600, window: { left: 0, top: 0, right: 800, bottom: 600 } };
+    const go = (english: string, action = 'click_at', elements = list) => parseAgentAction(JSON.stringify({ action, x: 5, y: 5, english, effect: 'Go', risky: false }), { ...obs(elements), screenshot: shot });
+    expect(go('helium')).toMatchObject({ action: { action: 'click', element: 'e0-30' } });
+    expect(go('Helium', 'hover')).toMatchObject({ action: { action: 'hover', element: 'e0-30' } });
+    expect(go('Medium')).toMatchObject({ action: { action: 'click_at', x: 5 } });
+    expect(go('Canvas', 'click_at', [at('Canvas', 0, 0, { bounds: { left: 0, top: 0, right: 700, bottom: 500 } })])).toMatchObject({ action: { action: 'click_at' } });
+  });
+});

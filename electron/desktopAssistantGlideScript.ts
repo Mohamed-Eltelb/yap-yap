@@ -45,6 +45,13 @@ function Write-YapYapMark([string]$mark) { }
 function Move-YapYapPointer([int]$x, [int]$y) {
   $from = [YapYapDesk]::Position()
   if ($null -eq $from) { return $false }
+  # Out of a menu row that has opened another menu: sideways first. A straight line would cross the rows in between, and
+  # each of them opens its own menu instead.
+  if ($script:yapYapSideways -and [Math]::Abs($from[1] - $y) -gt 3 -and [Math]::Abs($from[0] - $x) -gt 3) {
+    $script:yapYapSideways = $false
+    if (!(Move-YapYapPointer $x $from[1])) { return $false }
+    $from = $script:yapYapLeftAt
+  }
   $script:yapYapLeftAt = $from
   for ($step = 1; $step -le 20; $step++) {
     if (!(Test-YapYapPointer $script:yapYapLeftAt)) { return $false }

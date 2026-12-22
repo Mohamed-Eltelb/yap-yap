@@ -138,7 +138,7 @@ describe('steps and replies', () => {
     expect(t.driver.act).toHaveBeenCalledOnce();
     expect(t.host.showStep.mock.calls).toContainEqual(['Clicking Mute in Discord', TO, { goal: 'mute me' }]);
     expect(t.driver.observe).toHaveBeenCalledTimes(2);
-    expect(t.step().steps).toEqual([{ action: 'Clicking Mute in Discord', outcome: 'ok' }]);
+    expect(t.step().steps).toEqual([{ action: 'Clicking Mute in Discord', outcome: expect.stringMatching(/^ok/) }]);
     await t.decide({ action: 'done', message: 'You are muted.' });
     // The model wrote this, maybe from what it read on the screen.
     expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('You are muted.', true);

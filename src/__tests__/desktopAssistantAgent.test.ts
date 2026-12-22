@@ -3,7 +3,7 @@ import {
   AGENT_DECISION_MS,
   AGENT_MAX_MS,
   AGENT_MAX_STEPS,
-  runDesktopAssistantAgent, whatChanged,
+  runDesktopAssistantAgent, whatCame, whatChanged,
   type AgentActResult,
   type AgentDriver,
   type AgentHeard,
@@ -387,6 +387,51 @@ describe('a press that would undo an earlier one', () => {
   });
 });
 
+describe('menus', () => {
+  const at = (top: number, left = 0) => ({ left, top, right: left + 100, bottom: top + 20 });
+  const chip = (level: string) => el({ id: 'e1', kind: 'Button', name: `Model: Helium ${level}`, bounds: at(300) });
+  const row = el({ id: 'e2', kind: 'MenuItem', name: 'Helium Medium', submenu: true, bounds: at(100) });
+  const high = el({ id: 'e3', kind: 'RadioButton', name: 'High', bounds: at(100, 120) });
+  const menu = { ...page, elements: [chip('Medium'), row] };
+  const open = { ...page, elements: [chip('Medium'), row, high] };
+  const closed = { ...page, elements: [chip('High')] };
+  const press = (element: string, effect: string, more = {}) => JSON.stringify({ action: 'click', element, risky: false, english: 'Row', effect, ...more });
+  const looks = (...seen: AgentObservation[]) => { let i = 0; return { observe: vi.fn(async () => seen[Math.min(i++, seen.length - 1)]) }; };
+
+  it('points at a row whose own menu is wanted instead of choosing it, and ends when the screen shows the choice', async () => {
+    const t = setup([press('e2', 'Open the levels of Helium'), press('e3', 'Set the level to High', { then_say: undefined, finish: 'It is on High now.' })], { driver: looks(menu, open, closed) });
+    await expect(t.run()).resolves.toMatchObject({ outcome: 'done', message: 'It is on High now.', steps: 2 });
+    expect(t.driver.act.mock.calls.map(([action]) => [action.action, (action as { element?: string }).element])).toEqual([['hover', 'e2'], ['click', 'e3']]);
+    expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('Now there: “High”');
+    expect(t.hooks.ask).not.toHaveBeenCalled();
+  });
+
+  it('presses the row when that is what is wanted, or when pointing at it opened nothing', async () => {
+    const chosen = setup([press('e2', 'Choose the model Helium'), done('Done.')], { observation: menu });
+    await chosen.run();
+    expect(chosen.driver.act.mock.calls.map(([action]) => action.action)).toEqual(['click']);
+    const opened = press('e2', 'Open the levels of Helium');
+    const again = setup([opened, opened, done('Done.')], { observation: menu });
+    await again.run();
+    expect(again.driver.act.mock.calls.map(([action]) => action.action)).toEqual(['hover', 'click']);
+  });
+
+  it('neither presses nor asks about a point where nothing is', async () => {
+    const t = setup([RISKY, done('Not there.'), done('Not there.')], { driver: { nothingAt: (action) => action.action === 'click_at' } });
+    await t.run();
+    expect(t.driver.act).not.toHaveBeenCalled();
+    expect(t.hooks.ask).not.toHaveBeenCalled();
+    expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('nothing at that point');
+  });
+
+  it('tells what came and went, without private fields', () => {
+    expect(whatCame(menu, closed)).toBe('Now there: “Model: Helium High”. Gone: “Model: Helium Medium”, “Helium Medium”.');
+    expect(whatCame(menu, menu)).toBe('');
+    expect(whatCame(menu, { ...closed, window: { ...page.window, hwnd: '2' } })).toBe('');
+    expect(whatCame(page, { ...page, elements: [...page.elements, el({ id: 'e9', name: 'My PIN', secret: true })] })).toBe('');
+  });
+});
+
 describe('runDesktopAssistantAgent', () => {
   it("runs steps until done and returns the model's message", async () => {
     const t = setup([SAFE, done('Left the call.')]);
@@ -396,7 +441,7 @@ describe('runDesktopAssistantAgent', () => {
     expect(t.hooks.progress).toHaveBeenCalledWith(label);
     expect(t.hooks.progress).toHaveBeenCalledTimes(1);
     // The model is told what happened, in the same words the user saw.
-    expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: label, outcome: 'ok' }]);
+    expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: label, outcome: 'ok, to: Play the song.' }]);
     expect(t.hooks.decide.mock.calls[0][0]).toBe('do it');
   });
 

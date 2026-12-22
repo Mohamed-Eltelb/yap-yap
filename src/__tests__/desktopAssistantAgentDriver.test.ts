@@ -47,16 +47,16 @@ const seen = (elements: Raw[], more?: Raw): AgentObservation => parseAgentObserv
 
 // --- Observing ----------------------------------------------------------------------------------------------------------
 
-it('caps the observation at 150 elements, on-screen first, keeping the focused one', () => {
+it('caps the observation at 200 elements, on-screen first, keeping the focused one', () => {
   const many = Array.from({ length: 2000 }, (_, i) => raw(i + 1, { ...(i < 100 ? { offscreen: true } : {}) }));
   many[1999] = raw(2000, { offscreen: true, focused: true });
   const { elements } = seen(many);
-  expect(elements).toHaveLength(150);
+  expect(elements).toHaveLength(200);
   expect(elements.filter((e) => e.focused).map((e) => e.name)).toEqual(['Item 2000']);
   // The first hundred are off screen, so the visible ones after them win.
   expect(elements.some((e) => e.name === 'Item 1')).toBe(false);
   expect(elements.some((e) => e.name === 'Item 101')).toBe(true);
-  expect(new Set(elements.map((e) => e.id)).size).toBe(150);
+  expect(new Set(elements.map((e) => e.id)).size).toBe(200);
 });
 
 it('reads the text of a window, but not next to a private field, and without card numbers', async () => {
@@ -91,8 +91,11 @@ it('never reads a secret value', () => {
     raw(4, { kind: 'Edit', name: 'City', editable: true, value: 'Cairo' }),
   ]);
   expect(elements.map((e) => [e.secret, e.value])).toEqual([[true, undefined], [true, undefined], [true, undefined], [undefined, 'Cairo']]);
-  // In the script the text is read in two places only, both for what is not a password field.
-  expect(AGENT_SCRIPT.match(/Get-Text \$node/g)).toHaveLength(2);
+  // In the script the text is read in three places only, all for what is not a password field.
+  expect(AGENT_SCRIPT.match(/Get-Text \$node/g)).toHaveLength(3);
+  const typing = AGENT_SCRIPT.slice(AGENT_SCRIPT.indexOf('function Invoke-Type'), AGENT_SCRIPT.indexOf('$first = Get-JudgedFocus $wanted'));
+  expect(typing).toMatch(/\$node = Find-Target\s+if \(\$node\.Password\) \{ Stop-With 'SECRET' \}[\s\S]+Get-Text \$node/);
+  expect(typing.match(/\$node = /g)).toHaveLength(1);
   expect(AGENT_SCRIPT).toMatch(/if \(\$node\.Password\) \{ \$item\.password = \$true \}\s+elseif \([^\n]+\) \{\s+[^\n]+\s+\$value = Get-Text \$node/);
   expect(AGENT_SCRIPT).toMatch(/if \(!\$node -or \$node\.Password -or \(Get-Mark \(Get-Text \$node/);
   expect(AGENT_SCRIPT).not.toContain('ValuePattern]::ValueProperty');
@@ -189,6 +192,40 @@ it('maps screenshot coordinates to physical pixels', async () => {
   expect((await at(480, 270, { left: -1920, top: -1080, right: 0, bottom: 0 }))[1].YAPYAP_AGENT_POINT).toBe('-960,-540');
   // The last pixel stays inside the window.
   expect((await at(959.9, 539.9))[1].YAPYAP_AGENT_POINT).toBe('2019,1129');
+});
+
+it('points at a control or a place, and lets the mouse rest there until the next step', async () => {
+  vi.useFakeTimers();
+  try {
+    const letThrough = vi.fn();
+    const { driver, runScript } = setup('OK 1060,590', { letThrough });
+    const o = { ...seen([search]), screenshot: shot };
+    expect(await driver.act({ action: 'hover', x: 480, y: 270 }, o, signal)).toEqual({ ok: true });
+    expect(runScript.mock.calls[0][0]).toBe('hover');
+    expect(runScript.mock.calls[0][1]).toMatchObject({ YAPYAP_AGENT_POINT: '1060,590', YAPYAP_AGENT_FRAME: '100,50,2020,1130' });
+    expect(runScript.mock.calls[0][1]).not.toHaveProperty('YAPYAP_AGENT_SIDEWAYS');
+    expect(letThrough.mock.calls).toEqual([[true]]);
+    await driver.act({ action: 'click', element: o.elements[0].id }, o, signal);
+    expect(runScript.mock.calls[1][1]).toMatchObject({ YAPYAP_AGENT_SIDEWAYS: '1' });
+    expect(letThrough).toHaveBeenLastCalledWith(false);
+    await driver.act({ action: 'click', element: o.elements[0].id }, o, signal);
+    expect(runScript.mock.calls[2][1]).not.toHaveProperty('YAPYAP_AGENT_SIDEWAYS');
+    // Nothing follows: the panel can be clicked again after a while.
+    await driver.act({ action: 'hover', element: o.elements[0].id }, o, signal);
+    expect(letThrough).toHaveBeenLastCalledWith(true);
+    vi.advanceTimersByTime(10_000);
+    expect(letThrough).toHaveBeenLastCalledWith(false);
+  } finally { vi.useRealTimers(); }
+});
+
+it('notices a point where the picture shows nothing', () => {
+  const nothing = (action: object, isBlank = () => true) => setup('OK', { isBlank }).driver.nothingAt!({ x: 480, y: 270, ...action } as never, { ...seen([]), screenshot: shot });
+  expect(nothing({ action: 'click_at', english: 'High', effect: 'Set the effort to High' })).toBe(true);
+  expect(nothing({ action: 'hover', english: 'Model row' })).toBe(true);
+  expect(nothing({ action: 'click_at', english: 'High' }, () => false)).toBe(false);
+  // What is empty can be meant.
+  for (const english of ['Canvas', 'Empty square on the board', 'Blank area outside the menu']) expect(nothing({ action: 'click_at', english })).toBe(false);
+  expect(nothing({ action: 'click', element: 'e1' })).toBe(false);
 });
 
 it('refuses a stale screenshot', async () => {

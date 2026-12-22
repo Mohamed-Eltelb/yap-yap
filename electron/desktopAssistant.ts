@@ -31,7 +31,7 @@ import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win3
 import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask, hasCondition, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentView } from './desktopAssistantAgentTask';
-import { captureCloser, captureWindow, changeWatch, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
+import { captureCloser, captureWindow, changeWatch, coverAreas, isBlank, patchDifference } from './desktopAssistantWindowCapture';
 
 const errors = {
   busy: 'Finish the current dictation or microphone test, then try again.',
@@ -179,7 +179,7 @@ export function createDesktopAssistant(deps: {
     },
     createDriver: destinations => deps.agentDriver ?? createWindowsAgentDriver({
       ownWindow: hwnd => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && nativeWindowId(window.getNativeWindowHandle()) === hwnd),
-      captureWindow, captureCloser, patchDifference, changeWatch, coverAreas,
+      captureWindow, captureCloser, patchDifference, isBlank, changeWatch, coverAreas,
       supportsImages: () => Boolean(destinations.image),
       pauseEscape: paused => deps.pauseEscape?.(paused),
       letThrough: on => { mouseAtWork = on; blocks.letThrough(on); syncMouse(); },

@@ -18,7 +18,7 @@ import {
   type AgentRect,
   type AgentScreenshot,
 } from './desktopAssistantAgentActions';
-import { AGENT_BOOTSTRAP, AGENT_CODE_EDITORS, AGENT_NO_TYPING, AGENT_SCRIPT } from './desktopAssistantAgentScript';
+import { AGENT_BOOTSTRAP, AGENT_CODE_EDITORS, AGENT_NO_TYPING, AGENT_SCRIPT, NEAR_TEXTS } from './desktopAssistantAgentScript';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
 import { foregroundWindow, appWindowShown, releaseMouseButton } from './win32';
 
@@ -35,6 +35,8 @@ export type WindowsAgentDriverDeps = {
   coverAreas(shot: AgentScreenshot, areas: readonly AgentRect[]): AgentScreenshot | undefined;
   /** How much the picture changed around a screenshot point, 0-255; undefined when it cannot be compared. */
   patchDifference(before: AgentScreenshot, after: AgentScreenshot, x: number, y: number): number | undefined;
+  /** Whether the picture shows nothing at all around this point. */
+  isBlank?(shot: AgentScreenshot, x: number, y: number): boolean;
   changeWatch(before: AgentScreenshot, different: number): (now: AgentScreenshot) => { x: number; y: number }[];
   supportsImages(): boolean;
   pauseEscape(paused: boolean): void;
@@ -52,7 +54,7 @@ export type WindowsAgentDriverDeps = {
   release?: (button: 'left' | 'right') => void;
 };
 
-const MAX_ELEMENTS = 150;
+const MAX_ELEMENTS = 150 + NEAR_TEXTS;
 const MAX_WINDOWS = 30;
 const MAX_OUTPUT_CHARS = 4_000_000;
 /** Windows allows 32,767 characters in one environment variable. */
@@ -135,6 +137,7 @@ function parseElement(value: unknown): Parsed | undefined {
       ...(!secret && raw.valueCut === true ? { valueCut: true as const } : {}),
       ...(!secret && mark && markFormat.test(mark) ? { valueMark: mark } : {}),
       ...(typeof raw.on === 'boolean' ? { on: raw.on } : {}),
+      ...(raw.submenu === true ? { submenu: true as const } : {}),
       ...(raw.disabled === true ? { disabled: true as const } : {}),
       ...(raw.focused === true ? { focused: true as const } : {}),
       ...(editable ? { editable: true as const } : {}),
@@ -415,7 +418,10 @@ function looksLikeApp(name: string, window: AgentObservation['window']): boolean
 
 /** How many lines and clicks of a drawing lie on top in a window, so that exactly these can be undone, also in a later task. */
 const drawn = new Map<string, number>();
-const USES_MOUSE: ReadonlySet<string> = new Set<AgentAction['action']>(['open_app', 'click', 'click_at', 'draw', 'scroll', 'zoom']);
+const USES_MOUSE: ReadonlySet<string> = new Set<AgentAction['action']>(['open_app', 'click', 'click_at', 'hover', 'draw', 'scroll', 'zoom']);
+/** After pointing at something, the mouse rests there until the next step. Yap Yap's own windows stay out of its way that long, at most. */
+const REST_MS = 10_000;
+const ON_EMPTY = /\b(?:empty|blank|canvas|background|outside|area|space|board|square|cell|tile|map|page|document|paint|fill|draw\w*|dismiss|close)\b/i;
 /** So many steps of an own picture can be undone by hand. */
 const MAX_OWN_UNDO = 3;
 
@@ -428,6 +434,9 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   let leftAt = deps.cursor();
   /** The last input that Windows knows of, right after a step of ours. Anything newer comes from the user. */
   let ours = deps.input?.()?.last;
+  /** The last step only pointed at something, so a menu that opened next to it may still hang on the mouse. */
+  let pointing = false;
+  let resting: ReturnType<typeof setTimeout> | undefined;
   /** How often the last step pressed the mouse, also when it was not finished. */
   let presses = 0;
   /** A window that has just come up, and may not have drawn anything yet. */
@@ -435,7 +444,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
 
   const runAction = async (mode: string, observation: AgentObservation, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>): Promise<AgentActResult> => {
     if (!leftAt) return WORDS.MOVED;
-    const all = { YAPYAP_AGENT_WINDOW: observation.window.hwnd, YAPYAP_AGENT_CURSOR: `${leftAt.x},${leftAt.y}`, ...env };
+    const all = { YAPYAP_AGENT_WINDOW: observation.window.hwnd, YAPYAP_AGENT_CURSOR: `${leftAt.x},${leftAt.y}`, ...(pointing ? { YAPYAP_AGENT_SIDEWAYS: '1' } : {}), ...env };
     if (Object.values(all).some((value) => value.length > MAX_ENV_CHARS || value.includes('\0'))) return no('failed', 'That is too long to send.');
     if (signal.aborted) return WORDS.CANCELLED;
     let output = '';
@@ -494,6 +503,17 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     const env = { [action.action === 'draw' ? 'YAPYAP_AGENT_STROKES' : 'YAPYAP_AGENT_POINT']: to, YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(',') };
     const result = await runAction(action.action, observation, env, signal, compare);
     return !result.ok && looksSame === false && !signal.aborted ? no('stale', 'The window looks different now, so nothing was clicked.') : result;
+  };
+
+  const hoverOver = (action: Extract<AgentAction, { action: 'hover' }>, observation: AgentObservation, targetEnv: Record<string, string>, signal: AbortSignal) => {
+    if (action.element !== undefined) return runAction('hover', observation, targetEnv, signal);
+    const [shot, { x = -1, y = -1 }] = [observation.screenshot, action];
+    if (!shot || x < 0 || y < 0 || x >= shot.width || y >= shot.height) return no('failed', 'There is no screenshot of that place.');
+    const { left, top, right, bottom } = shot.window;
+    return runAction('hover', observation, {
+      YAPYAP_AGENT_POINT: `${Math.min(right - 1, Math.round(left + (x * (right - left)) / shot.width))},${Math.min(bottom - 1, Math.round(top + (y * (bottom - top)) / shot.height))}`,
+      YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(','),
+    }, signal);
   };
 
   /** What ended the last waits, and how often in a row. A clock that only ticks must not keep waking the model. */
@@ -634,6 +654,8 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         }
         return { ok: true };
       }
+      case 'hover':
+        return hoverOver(action, observation, targetEnv, signal);
       case 'click_at':
         return clickAt(action, observation, signal);
       case 'draw': {
@@ -745,14 +767,32 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     },
     async act(action, observation, signal) {
       const mouse = USES_MOUSE.has(action.action);
+      const rested = resting !== undefined;
+      clearTimeout(resting);
+      resting = undefined;
+      let rests = false;
       try {
         if (mouse) deps.letThrough?.(true);
-        return await act(action, observation, signal);
+        const acted = await act(action, observation, signal);
+        rests = acted.ok && (action.action === 'hover' || (pointing && !mouse));
+        return acted;
       } catch {
         return no('failed', 'Something went wrong, so it may not have worked.');
       } finally {
-        if (mouse) deps.letThrough?.(false);
+        pointing = rests;
+        if (rests && action.action === 'hover') resting = setTimeout(() => { resting = undefined; deps.letThrough?.(false); }, REST_MS);
+        else if (mouse || rested) deps.letThrough?.(false);
       }
+    },
+    nothingAt(action, observation) {
+      const shot = observation.screenshot;
+      if ((action.action !== 'click_at' && action.action !== 'hover') || !shot || action.x === undefined || action.y === undefined) return false;
+      // An empty page to write on, a canvas or a board is empty and still meant.
+      if (ON_EMPTY.test(`${action.english ?? ''} ${action.effect ?? ''}`)) return false;
+      const { left, top, right, bottom } = shot.window;
+      const [x, y] = [left + (action.x * (right - left)) / shot.width, top + (action.y * (bottom - top)) / shot.height];
+      if (observation.elements.some((e) => e.editable && x >= e.bounds.left && x < e.bounds.right && y >= e.bounds.top && y < e.bounds.bottom)) return false;
+      return deps.isBlank?.(shot, action.x, action.y) === true;
     },
     userMovedMouse() {
       const now = deps.cursor();

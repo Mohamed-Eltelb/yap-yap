@@ -11,6 +11,8 @@ it('turns a call into the action that is checked and carried out', () => {
   expect(reply(call('answer', { message: 'Yes, you are muted.' }))).toEqual({ action: 'done', message: 'Yes, you are muted.' });
   expect(reply(call('click', { element: 'e1', english: 'Mute', effect: 'Mute', risky: false, goal: 'Mute' }))).toEqual({ action: 'click', element: 'e1', english: 'Mute', effect: 'Mute', risky: false, goal: 'Mute' });
   expect(reply(call('click_at', { x: 500, y: 250, english: 'Play', effect: 'Play', risky: false }))).toMatchObject({ action: 'click_at', x: 640, y: 320 });
+  expect(reply(call('hover', { x: 500, y: 250, english: 'Row' }))).toMatchObject({ action: 'hover', x: 640, y: 320 });
+  expect(reply(call('hover', { element: 'e2', x: 500, y: 250, english: 'Row' }))).toEqual({ action: 'hover', element: 'e2', english: 'Row' });
   expect(reply(call('press_keys', { combo: 'ctrl+z', effect: 'Undo', risky: false }))).toEqual({ action: 'keys', combo: 'ctrl+z', effect: 'Undo', risky: false });
   expect(reply(call('answer', { message: 'Here.', notes: [{ text: 'This one', element_id: 'e3' }] })).notes).toEqual([{ text: 'This one', element: 'e3' }]);
   expect(reply(call('hand_over'))).toEqual({ action: 'hand_over' });

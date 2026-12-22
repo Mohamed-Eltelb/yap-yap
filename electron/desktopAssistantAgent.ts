@@ -6,12 +6,13 @@ import {
   AGENT_READ_CHARS,
   agentActionVerdict,
   describeAgentAction,
+  hasSubmenu,
   parseAgentAction,
   type AgentAction,
   type AgentElement,
   type AgentObservation,
   type AgentRiskReason,
-  seenText, typeTargets,
+  seenText, typeTargets, visibleElementName,
 } from './desktopAssistantAgentActions';
 import { agentQuestion, askedName, askedReply, askedStep, withEdit, type AskedQuestion } from './desktopAssistantAgentAsked';
 
@@ -30,6 +31,8 @@ export type AgentDriver = {
   observe(signal: AbortSignal): Promise<AgentObservation | undefined>;
   /** Gets the whole observation so it can check the target's and the focused element's stamps before sending input. */
   act(action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult>;
+  /** Whether the picture shows nothing at all where this step points. */
+  nothingAt?(action: AgentAction, observation: AgentObservation): boolean;
   userMovedMouse(): boolean;
   resetMouse(): void;
   /** The window in front right now. */
@@ -195,6 +198,9 @@ function refusesCookies(action: AgentAction, seen: AgentObservation): boolean {
   return /^(?:reject|decline|deny|refuse)(?: all| optional| non-essential| unnecessary| additional)*(?: cookies)?$/i.test(name.trim()) && seen.elements.some((e) => /cookie/i.test(`${e.name} ${e.context ?? ''}`));
 }
 
+/** What a press on a menu row is for when its own menu is wanted, and not the row. */
+const OPENS = /^(?:opens?|shows?|expands?|reveals?|displays?|views?|brings? up)\b/i;
+
 function matters(action: AgentAction, reasons: AgentRiskReason[]): boolean {
   if (reasons.some((reason) => reason === 'word' || reason === 'send' || reason === 'model')) return true;
   if (action.action !== 'keys') return false;
@@ -288,6 +294,27 @@ function takePlanned(reply: string, seen: AgentObservation): { reply: string; pl
   } catch {
     return { reply, planned: [] };
   }
+}
+
+/** A choice was made in a menu, and the button of that menu reads differently now: "Model: Helium Medium" became "Model: Helium High". */
+function showsChoice(choice: AgentElement, past: AgentObservation, now: AgentObservation): boolean {
+  if (!['RadioButton', 'MenuItem', 'ListItem'].includes(choice.kind) || !choice.name.trim() || now.elements.some((e) => e.kind === choice.kind && e.name === choice.name)) return false;
+  const [before, after] = [past, now].map((seen) => seen.elements.filter((e) => !e.secret && ['Button', 'ComboBox', 'MenuItem'].includes(e.kind)).map((e) => e.name));
+  return after.some((name) => name.length > choice.name.length && name.endsWith(` ${choice.name}`) && !before.includes(name)
+    && before.some((old) => !after.includes(old) && old.startsWith(name.slice(0, -choice.name.length))));
+}
+
+/** What came and went in the window through a press, by name. Models press once more when all they read is that a press was made. */
+export function whatCame(past: AgentObservation, now: AgentObservation): string {
+  if (past.window.hwnd !== now.window.hwnd) return '';
+  // Of a long list only a part is read, and which texts are in it depends on where the mouse is.
+  const part = Math.max(past.elements.length, now.elements.length) >= 150;
+  const names = (seen: AgentObservation) => [...new Set(seen.elements.filter((e) => !e.secret && (!part || e.kind !== 'Text')).map(visibleElementName).filter((name) => /[\p{L}\p{N}]/u.test(name)))];
+  const [before, after] = [names(past), names(now)];
+  const told = (some: string[]) => some.slice(0, 4).map((name) => `“${oneLine(name, 40)}”`).join(', ') + (some.length > 4 ? ` and ${some.length - 4} more` : '');
+  const came = after.filter((name) => !before.includes(name));
+  const went = before.filter((name) => !after.includes(name));
+  return [came.length ? `Now there: ${told(came)}.` : '', went.length ? `Gone: ${told(went)}.` : ''].filter(Boolean).join(' ');
 }
 
 /** What replacing a text changed, so that a long one does not look the same before and after. */
@@ -514,13 +541,17 @@ export async function runDesktopAssistantAgent(
     /** How often the model wanted to press something that would have done the opposite of what it said. */
     let soAlready = 0;
     /** The last press, when the model said that it completes the task. */
-    let finishing: { pressed: AgentElement; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined } | undefined;
+    let finishing: { pressed: AgentElement; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined ; seen: AgentObservation} | undefined;
     /** The window that the task works in. */
     let home: { hwnd: string; process: string; app: string } | undefined;
     /** A step of the task has just worked, so the window that is in front now is the one it leads to. */
     let stepped = false;
     /** Where that step ended, and the windows that were open before it. None of them comes to the front by itself. */
     let landed: { hwnd?: string; opens: boolean; open: ReadonlySet<string> } | undefined;
+    /** The window as it was before the last press, and what that was for. */
+    let pastPress: { seen: AgentObservation; effect?: string } | undefined;
+    /** The row that was pointed at instead of being pressed. */
+    let pointedAt: string | undefined;
     let comebacks = 0;
     /** Closer looks and readings since the last step that did something. */
     let glances = 0;
@@ -548,6 +579,13 @@ export async function runDesktopAssistantAgent(
       }
       const current = observation;
       if (closer) { current.closer = closer; closer = undefined; }
+
+      if (pastPress && history.at(-1)?.outcome === 'ok') {
+        const changed = whatCame(pastPress.seen, current);
+        const effect = oneLine(pastPress.effect, 100);
+        history.push({ ...history.pop()!, outcome: `ok${effect ? `, to: ${effect.replace(/\.$/, '')}` : ''}.${changed ? ` ${changed}` : ''}` });
+      }
+      pastPress = undefined;
 
       const front = current.window;
       const appOf = (hwnd: string) => current.windows.find((w) => w.hwnd === hwnd)?.app ?? front.process;
@@ -587,9 +625,9 @@ export async function runDesktopAssistantAgent(
 
       // The screen proves it, so nobody has to ask the model whether the press worked. Without a proof the model looks.
       if (finishing) {
-        const { pressed: past, message, hwnd, heard } = finishing;
+        const { pressed: past, message, hwnd, heard, seen: finishedFrom } = finishing;
         finishing = undefined;
-        if (current.window.hwnd === hwnd && heard === hooks.heard?.() && current.elements.some((e) => isSwitchedOver(past, e))) return result('done', message);
+        if (current.window.hwnd === hwnd && heard === hooks.heard?.() && (current.elements.some((e) => isSwitchedOver(past, e)) || showsChoice(past, finishedFrom, current))) return result('done', message);
       }
 
       // What was planned ahead was planned for that window, and for what the user had said by then.
@@ -631,7 +669,16 @@ export async function runDesktopAssistantAgent(
       const glued = parsed.action.action === 'type' && /^[\p{L}\p{N}]/u.test(parsed.action.text) ? /[\p{L}\p{N},;:]+$/u.exec(behind)?.[0].slice(-30) : undefined;
       badReplies = 0;
       observation = undefined; // every step after this one starts from a fresh look
-      const action = parsed.action;
+      let action = parsed.action;
+      // Models press a row to open the menu beside it, which chooses the row and closes everything. If pointing at it opens nothing, the next press goes through.
+      if (action.action === 'click') {
+        const row = current.elements.find((e) => e.id === (action as { element: string }).element);
+        const place = row && `${row.name} ${row.bounds.top}`;
+        if (row && place !== pointedAt && OPENS.test(action.effect?.trim() ?? '') && hasSubmenu(row, current.elements)) {
+          pointedAt = place;
+          action = { action: 'hover', element: row.id, english: action.english, effect: action.effect, ...(action.goal ? { goal: action.goal } : {}) };
+        }
+      }
       if (action.goal) hooks.goal?.(action.goal);
 
       if (action.action === 'hand_over') {
@@ -687,6 +734,15 @@ export async function runDesktopAssistantAgent(
         if (!(await sleep(Math.min(5, Math.max(0, action.seconds)) * 1000))) return endedResult();
         steps++;
         remember(label, 'ok');
+        continue;
+      }
+
+      // Before it asks the user about an empty place, or presses there.
+      if (driver.nothingAt?.(action, current)) {
+        planned = [];
+        steps++;
+        remember(label, 'failed: the picture shows nothing at that point, so nothing was done there. Look again where it is. When its text is in the list, use that id.');
+        if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
         continue;
       }
 
@@ -790,7 +846,7 @@ export async function runDesktopAssistantAgent(
       }
       // It would draw the same thing over and over. What is there now stays.
       if (action.action === 'take_back' && !action.lines && ++redraws > MAX_REDRAWS) return result('failed', SAY.repeatedFailure);
-      const same = `${current.window.hwnd} ${describeAgentAction(action, current, 'approval')} ${'element' in action ? action.element : ''}${'x' in action ? `${Math.round(action.x / 10)},${Math.round(action.y / 10)}` : ''}`;
+      const same = `${current.window.hwnd} ${describeAgentAction(action, current, 'approval')} ${'element' in action ? action.element : ''}${'x' in action ? `${Math.round(action.x! / 10)},${Math.round(action.y! / 10)}` : ''}`;
       if ((failedSteps.get(same) ?? 0) >= MAX_SAME_FAILURE) {
         planned = [];
         steps++;
@@ -828,7 +884,7 @@ export async function runDesktopAssistantAgent(
         else failures = changes = glances = 0;
         stepped = true;
         if (!current.own) home ??= { hwnd: front.hwnd, process: front.process, app: appOf(front.hwnd) };
-        landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'scroll', 'zoom', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
+        landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'hover', 'scroll', 'zoom', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
         if (action.action !== 'wait_for_change' && action.action !== 'take_back' && !PASSIVE.has(action.action)) failedSteps.clear();
         already = undefined;
         if (action.action === 'type') edited = replaced ? { from: replaced, to: action.text } : behind.trim() ? { from: behind, to: behind + action.text } : undefined;
@@ -836,6 +892,7 @@ export async function runDesktopAssistantAgent(
         if (action.action === 'zoom' && !action.keep && !said.some((words) => ASKS_FOR_ZOOM.test(words))) {
           zoomed = { seen: current, by: (zoomed?.seen.window.hwnd === current.window.hwnd ? zoomed.by : 0) + (action.direction === 'in' ? 1 : -1) * AGENT_ZOOM_STEPS };
         }
+        if (['click', 'click_at', 'keys', 'hover'].includes(action.action)) pastPress = { seen: current, effect: action.effect };
         if (action.action === 'try_words') playing.add(current.window.hwnd);
         if (action.action === 'click' || action.action === 'click_at' || action.action === 'keys') {
           before = [...before, { seen: current, ...(action.action === 'click' ? { name: current.elements.find((e) => e.id === action.element)?.name } : {}) }].slice(-MAX_BEFORE);
@@ -843,9 +900,10 @@ export async function runDesktopAssistantAgent(
           pressedAfter = hooks.heard?.();
           const target = action.action === 'click' ? current.elements.find((e) => e.id === action.element) : undefined;
           const message = action.action === 'click' ? oneLine(action.finish, MAX_MESSAGE_CHARS) : '';
-          if (target && message && !planned.length) finishing = { pressed: target, message, hwnd: current.window.hwnd, heard: plannedAfter };
+          if (target && message && !planned.length) finishing = { pressed: target, message, hwnd: current.window.hwnd, heard: plannedAfter, seen: current };
         }
-        if (outcome.note || glued) planned = [];
+        // What comes up under the mouse has to be seen first.
+        if (outcome.note || glued || action.action === 'hover') planned = [];
         // Waiting for a turn is no sign of being stuck. Only the time limit ends it. One line is enough for all of it, so that the words already used stay in what the model sees.
         if (action.action === 'wait_for_change') {
           if (history.at(-1)?.action === label) history.pop();

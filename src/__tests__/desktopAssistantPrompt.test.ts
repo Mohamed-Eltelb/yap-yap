@@ -241,7 +241,7 @@ describe('agent step request', () => {
   it('defines risky by what a step does, in any language, and keeps the user in charge', async () => {
     await step();
     const system = systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
-    expect(system).toMatch(/sends, posts, deletes, pays, buys, submits, signs in or out, leaves or ends a call, closes something unsaved, or changes a setting/);
+    expect(system).toMatch(/sends, posts, deletes, pays, buys, submits, signs in or out, leaves or ends a call, closes something unsaved, turns protection on or off, changes who can see or reach something, or changes any other setting/);
     expect(system).toContain('in any language');
     // Code judges the English name, so every press must carry it.
     expect(system).toMatch(/Every click, every click_at, and keys with enter or space must carry "english", "effect" and "risky"/);
@@ -309,7 +309,7 @@ describe('agent step request', () => {
     await step();
     const system = systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
     const lines = system.split('\n').filter((line) => line.startsWith('{"action"'));
-    expect(lines).toHaveLength(11);
+    expect(lines).toHaveLength(12);
     const shot: AgentObservation = {
       window: { hwnd: '1', title: 't', process: 'notepad' },
       elements: [{ id: 'element id', stamp: 's', kind: 'edit', name: 'Body', focused: true, editable: true, bounds: { left: 0, top: 0, right: 1, bottom: 1 } }],

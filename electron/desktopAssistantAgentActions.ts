@@ -13,6 +13,8 @@ export type AgentElement = {
   name: string;
   /** Only for a switch or checkbox: whether it is on. Its name can stay the same either way. */
   on?: boolean;
+  /** A row of a menu with a closed menu of its own beside it. */
+  submenu?: true;
   /** Greyed out. */
   disabled?: true;
   value?: string;
@@ -81,6 +83,8 @@ export type AgentAction = (
   /** `finish`: what to tell the user once the press has visibly switched the control over. Nothing else is left to do then. */
   | { action: 'click'; element: string; finish?: string }
   | { action: 'click_at'; x: number; y: number }
+  /** Moves the mouse onto something and leaves it there, without a press: a control of the list, or a point of the picture. */
+  | { action: 'hover'; element?: string; x?: number; y?: number }
   /** Each stroke is made with the button held. One of a single point is a click. */
   | { action: 'draw'; strokes: [number, number][][] }
   /** Undoes all that Yap Yap drew in the window in front, and nothing older. */
@@ -300,7 +304,9 @@ export function redactAgentValue(value: string): string {
 
 // --- Parsing ---------------------------------------------------------------------------------------------------------
 
-const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'take_back', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'zoom', 'wait', 'look_closer', 'read_window', 'done', 'ask_user', 'hand_over'];
+const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'hover', 'draw', 'take_back', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'zoom', 'wait', 'look_closer', 'read_window', 'done', 'ask_user', 'hand_over'];
+/** Pixels. In something taller, such as a canvas, the point itself matters. */
+const NAMED_HEIGHT = 90;
 /** One word, so that this can never write a message. */
 const SINGLE_WORD = /^[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}'’-]{0,38}[\p{L}\p{M}\p{N}])?$/u;
 const MAX_WORDS = 8;
@@ -415,6 +421,19 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
     return found.length ? { notes: found } : {};
   };
 
+  /** A point of the picture. */
+  const pointed = (action: 'click_at' | 'look_closer' | 'hover'): { action: AgentAction } | { error: string } => {
+    const [x, y, shot] = [field('x'), field('y'), observation?.screenshot];
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return { error: `${action} needs numbers "x" and "y"` };
+    if (!shot) return { error: `${action} needs a screenshot, and there is none this step` };
+    if (x < 0 || y < 0 || x >= shot.width || y >= shot.height) return { error: `${action} (${x}, ${y}) is outside the screenshot (${shot.width} x ${shot.height})` };
+    // Models see what they want and still miss it by several rows. When its name is in the list, that is exact.
+    const wanted = lineText(common.english).toLowerCase();
+    const named = action === 'look_closer' || !wanted ? [] : observation.elements.filter((e) => lineText(e.name).toLowerCase() === wanted && e.bounds.bottom - e.bounds.top <= NAMED_HEIGHT && e.bounds.right > e.bounds.left);
+    if (named.length === 1) return { action: { action: action === 'hover' ? 'hover' : 'click', element: named[0].id, ...common } };
+    return { action: { action, x, y, ...common } };
+  };
+
   switch (name) {
     case 'open_app': {
       const app = text('name', 'open_app', 100);
@@ -433,20 +452,15 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       const finish = lineText(field('finish'));
       return 'error' in target ? target : { action: { action: 'click', element: target.id, ...(finish ? { finish } : {}), ...common } };
     }
+    case 'hover':
+      if (field('element') !== undefined) {
+        const target = knownElement(field('element'), 'hover');
+        return 'error' in target ? target : { action: { action: 'hover', element: target.id, ...common } };
+      }
+      return pointed('hover');
     case 'look_closer':
-    case 'click_at': {
-      const x = field('x');
-      const y = field('y');
-      if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
-        return { error: `${name} needs numbers "x" and "y"` };
-      }
-      const shot = observation?.screenshot;
-      if (!shot) return { error: `${name} needs a screenshot, and there is none this step` };
-      if (x < 0 || y < 0 || x >= shot.width || y >= shot.height) {
-        return { error: `${name} (${x}, ${y}) is outside the screenshot (${shot.width} x ${shot.height})` };
-      }
-      return { action: { action: name, x, y, ...common } };
-    }
+    case 'click_at':
+      return pointed(name);
     case 'take_back': {
       const lines = field('lines');
       return { action: { action: name, ...(typeof lines === 'number' && lines >= 1 ? { lines: Math.floor(lines) } : {}), ...common } };
@@ -1061,6 +1075,22 @@ type ModelObservationShape = ReturnType<typeof buildModelObservation>;
 
 export const modelObservation = (observation: AgentObservation): ModelObservation => buildModelObservation(observation) as ModelObservation;
 
+/** Whether more choices open beside this row under the mouse: Windows says so, or an arrow stands at its end. */
+export const hasSubmenu = (e: AgentElement, elements: readonly AgentElement[]): boolean => e.submenu === true
+  || (e.kind === 'Text' && (ARROW.test(e.name) || elements.some((other) => ARROW.test(other.name) && other.bounds.left >= e.bounds.right && other.bounds.left - e.bounds.right < 500
+    && Math.abs(other.bounds.top + other.bounds.bottom - e.bounds.top - e.bounds.bottom) < e.bounds.bottom - e.bounds.top)));
+const ARROW = /^\s*[›❯▸▶►⯈]\s*$/;
+
+/** For names that are there several times, such as "Medium" in every row of a menu: what stands right in front of each. */
+function besideOf(e: AgentElement, elements: readonly AgentElement[]): string | undefined {
+  if (!e.name.trim() || !elements.some((other) => other !== e && other.name === e.name)) return undefined;
+  const height = e.bounds.bottom - e.bounds.top;
+  const gap = (other: AgentElement) => e.bounds.left - other.bounds.right;
+  const [nearest] = elements.filter((other) => other !== e && other.name !== e.name && !isSecret(other) && /[\p{L}\p{N}]/u.test(other.name) && height > 0
+    && Math.abs(other.bounds.top + other.bounds.bottom - e.bounds.top - e.bounds.bottom) < height && gap(other) > -4 && gap(other) < height * 3).sort((a, b) => gap(a) - gap(b));
+  return nearest && clean(nearest.name, NAME_CHARS);
+}
+
 function buildModelObservation(observation: AgentObservation) {
   return {
     window: {
@@ -1070,6 +1100,7 @@ function buildModelObservation(observation: AgentObservation) {
     },
     elements: observation.elements.map((e) => {
       const secret = isSecret(e);
+      const beside = besideOf(e, observation.elements);
       return {
         id: e.id,
         kind: clean(e.kind, NAME_CHARS),
@@ -1085,10 +1116,12 @@ function buildModelObservation(observation: AgentObservation) {
         ...(secret ? { secret: true as const } : {}),
         ...(e.automationId ? { automationId: clean(e.automationId, NAME_CHARS) } : {}),
         ...(e.context ? { context: clean(e.context, NAME_CHARS) } : {}),
+        ...(beside ? { beside } : {}),
+        ...(hasSubmenu(e, observation.elements) ? { submenu: 'more choices open beside it with hover' } : {}),
       };
     }) as {
       id: string; kind: string; name: string; on?: boolean; disabled?: true; value?: string; more?: string; focused?: true; editable?: true; multiline?: true;
-      secret?: true; automationId?: string; context?: string;
+      secret?: true; automationId?: string; context?: string; beside?: string; submenu?: string;
     }[],
     windows: observation.windows.map((w) => ({ id: w.id, app: clean(w.app, NAME_CHARS) })),
     ...(observation.own ? { possible: OWN_WINDOW_ACTIONS } : {}),
@@ -1179,6 +1212,10 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
     }
     case 'click_at':
       return `${v('Clicking', 'Click')} the screen at (${Math.round(action.x)}, ${Math.round(action.y)})${where}`;
+    case 'hover': {
+      const target = byId(action.element);
+      return `${v('Pointing at', 'Point at')} ${target?.length === 1 ? elementName(target[0]) : action.english ? label(action.english, NAME_CHARS) : 'the screen'}${where}`;
+    }
     case 'wait_for_change':
       return `${v('Waiting for a change', 'Wait for a change')}${where}`;
     case 'try_words':

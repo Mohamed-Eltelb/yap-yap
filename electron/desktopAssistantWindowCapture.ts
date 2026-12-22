@@ -116,6 +116,33 @@ export function changeWatch(before: AgentScreenshot, different: number): (now: A
   };
 }
 
+/** Half the side of the square that has to be empty, and how much its colors may differ. */
+const BLANK = 48;
+const BLANK_SPREAD = 6;
+/** Whether a picture shows one plain color all around a point: no text, no edge. */
+export function isBlank(shot: AgentScreenshot, x: number, y: number): boolean {
+  try {
+    const image = nativeImage.createFromDataURL(shot.pngDataUrl);
+    const { width, height } = image.getSize();
+    const pixels = image.toBitmap();
+    if (!width || pixels.length !== width * height * 4) return false;
+    const [low, high] = [[255, 255, 255], [0, 0, 0]];
+    for (let row = Math.max(0, Math.round(y) - BLANK); row < Math.min(height, Math.round(y) + BLANK); row++) {
+      for (let column = Math.max(0, Math.round(x) - BLANK); column < Math.min(width, Math.round(x) + BLANK); column++) {
+        for (let channel = 0; channel < 3; channel++) {
+          const value = pixels[(row * width + column) * 4 + channel];
+          if (value < low[channel]) low[channel] = value;
+          if (value > high[channel]) high[channel] = value;
+          if (high[channel] - low[channel] > BLANK_SPREAD) return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * How much the 64x64 patch around a point changed: the mean difference per colour channel, 0-255, of its most changed
  * 8x8 tile. A new label on a button touches few pixels, so a mean over the whole patch would hide it. Undefined when the

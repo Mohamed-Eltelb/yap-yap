@@ -76,7 +76,7 @@ public class FakeSelection {
   public FakeElement[] GetSelection() { World.Event("selection"); return World.Selected.ToArray(); }
 }
 public class FakeElement {
-  public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "", Text, Switch;
+  public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "", Text, Switch, Expand;
   public bool IsPassword, IsOffscreen, IsEnabled = true, IsKeyboardFocusable = true, HasValue, ReadOnly, HasText, Dialog, Invokable, Gone;
   public int NativeWindowHandle; public int[] Box = new int[] { 0, 0, 10, 10 };
   public FakeElement Parent, Source; public List<FakeElement> Children = new List<FakeElement>();
@@ -100,6 +100,7 @@ public class FakeElement {
     if (name == "HasText") return HasText;
     if (name == "HasSwitch") return Switch != null;
     if (name.EndsWith("ToggleStateProperty")) return Switch;
+    if (name.EndsWith("ExpandCollapseStateProperty")) return Expand;
     if (name.EndsWith("IsReadOnlyProperty")) return ReadOnly;
     return false;
   }
@@ -200,7 +201,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'SIDEWAYS') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -233,6 +234,11 @@ const on = (event: string, nth: number, action: string) => `[World]::On('${event
 const all = (...steps: string[]) => steps.join('; ');
 const CLICK = ['button:2', 'button:4'];
 const click = { mode: 'click', before: '$target = $next' };
+/** A search box with suggestions. Once it has the focus, Windows names the marked suggestion instead. */
+const SUGGESTS = "$target = $find = New-Fake 'find' @{ Kind = 'ComboBox'; Name = 'Find'; HasValue = $true; HasText = $true; Text = 'hello' }; $item = New-Fake 'item' @{ Kind = 'ListItem'; Name = 'Hello world' }";
+const MARKED = on('!focus:find', 1, '[World]::Focus = $item');
+/** A menu with a row, and beside the row its own menu, drawn outside of the first one. At its place the browser names the page behind. */
+const SUBMENU = "$menu = New-Fake 'menu' @{ Kind = 'Menu'; Name = 'Model'; Box = @(100, 280, 300, 400) }; $row = New-Fake 'row' @{ Kind = 'MenuItem'; Name = 'Helium'; Box = @(100, 300, 300, 340); Parent = $menu; Expand = 'Collapsed' }; $sub = New-Fake 'sub' @{ Kind = 'Menu'; Name = 'Helium'; Box = @(310, 280, 600, 400); Parent = $menu; IsOffscreen = $true }; $target = $high = New-Fake 'high' @{ Kind = 'RadioButton'; Name = 'High'; Box = @(400, 300, 500, 340); Parent = $sub; IsOffscreen = $true }; [World]::Under = $message";
 const keys = { mode: 'keys', env: { KEYS: '13' } };
 const clickAt = { mode: 'click_at', env: { POINT: '150,320' } };
 const scroll = { mode: 'scroll', env: { DIRECTION: 'up' } };
@@ -286,6 +292,28 @@ const cases: Case[] = [
   { name: 'a program with more rights', ...click, then: '[World]::Higher = $true', said: 'ADMIN', sent: [] },
   { name: 'positions that are not physical pixels', ...click, then: '[World]::Physical = $false', said: 'SCALED', sent: [] },
 
+  // Pointing
+  { name: 'a hover moves the mouse and presses nothing', mode: 'hover', before: '$target = $next', said: 'OK 150,320', sent: [] },
+  { name: 'a hover over a point of the picture', mode: 'hover', env: { POINT: '150,320' }, said: 'OK 150,320', sent: [] },
+  { name: 'a hover over a window that has moved', mode: 'hover', env: { POINT: '150,320' }, then: '[World]::FrameNow = "5,0,1000,800"', said: 'STALE', sent: [] },
+  { name: 'a hover over a control below another window', mode: 'hover', before: '$target = $next', then: '[World]::TopAtPoint = [IntPtr]::new(2)', said: 'COVERED', sent: [] },
+  { name: 'a hover and the user takes the mouse', mode: 'hover', before: '$target = $next', then: on('sleep', 5, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
+  // Out of a menu row: along the row first, and only then up or down.
+  { name: 'the way into a submenu', ...click, env: { SIDEWAYS: '1' }, then: on('move', 20, 'if ([World]::Cursor[1] -ne 600 -or [World]::Cursor[0] -ne 150) { [World]::Cursor = @(1, 1) }'), said: ['DOWN', 'UP', 'OK 150,320'], sent: CLICK },
+  { name: 'the straight way otherwise', ...click, then: on('move', 20, 'if ([World]::Cursor[1] -ne 320) { [World]::Cursor = @(1, 1) }'), said: ['DOWN', 'UP', 'OK 150,320'], sent: CLICK },
+  // A submenu that the browser calls off screen
+  { name: 'a choice in an open submenu', mode: 'click', before: SUBMENU, said: ['DOWN', 'UP', 'OK 450,320'], sent: CLICK },
+  { name: 'a choice in a submenu that is not open', mode: 'click', before: all(SUBMENU, '$menu.IsOffscreen = $true'), said: 'HIDDEN', sent: [] },
+  { name: 'something scrolled out of a submenu', mode: 'click', before: all(SUBMENU, '$high.Box = @(400, 500, 500, 540)'), said: 'HIDDEN', sent: [] },
+  { name: 'an open submenu is seen', mode: 'observe', before: SUBMENU, said: /^(?!.*"offscreen":true).*"name":"High"/, sent: [] },
+  { name: 'a row says that it has a submenu', mode: 'observe', before: SUBMENU, said: /"submenu":true/, sent: [] },
+  { name: 'File, Edit and View do not', mode: 'observe', before: "$bar = New-Fake 'bar' @{ Kind = 'MenuBar'; Box = @(0, 0, 1000, 30) }; $file = New-Fake 'file' @{ Kind = 'MenuItem'; Name = 'File'; Expand = 'Collapsed'; Parent = $bar }", said: /^(?!.*"submenu").*"name":"File"/, sent: [] },
+  { name: 'a page that only names what lies around the control', ...click, before: "$around = New-Fake 'around' @{ Kind = 'Group' }; $target = New-Fake 'inner' @{ Kind = 'Button'; Name = 'Inner'; Box = @(100, 300, 200, 340); Parent = $around }; [World]::Under = $around", said: ['DOWN', 'UP', 'OK 150,320'], sent: CLICK },
+  // Many buttons, and a menu that is nothing but text
+  { name: 'the texts by the mouse of a window full of buttons', mode: 'observe', before: "1..160 | ForEach-Object { [void](New-Fake ('b' + $_) @{ Kind = 'Button'; Name = ('Button ' + $_) }) }; 1..60 | ForEach-Object { [void](New-Fake ('t' + $_) @{ Kind = 'Text'; Name = ('Far ' + $_); IsKeyboardFocusable = $false }) }; [void](New-Fake 'row' @{ Kind = 'Text'; Name = 'Row by the mouse'; Box = @(480, 590, 560, 610); IsKeyboardFocusable = $false })", said: /"name":"Row by the mouse"/, sent: [] },
+  // A search box with suggestions
+  { name: 'a search box with suggestions is a field', mode: 'observe', before: "$find = New-Fake 'find' @{ Kind = 'ComboBox'; Name = 'Find'; HasValue = $true; HasText = $true; Text = 'old' }", said: /"editable":true[^}]*"name":"Find"|"name":"Find"[^}]*"editable":true/, sent: [] },
+  { name: 'a list to choose from is none', mode: 'observe', before: "$pick = New-Fake 'pick' @{ Kind = 'ComboBox'; Name = 'Pick'; HasValue = $true; Text = 'old' }", said: /^(?!.*"editable":true[^}]*"name":"Pick")(?!.*"name":"Pick"[^}]*"editable":true).*"name":"Pick"/, sent: [] },
   // The fallback for a covered control
   { name: 'a covered button is activated without the mouse', ...click, then: COVER, said: ['PRESSED', 'OK 150,320'], sent: ['invoke:Next'], tail: ['read:next', 'held', 'front', 'cursor'] },
   { name: 'a covered button that was renamed just before the fallback', ...click, then: all(COVER, on('point', 2, PAY)), said: 'STALE 150,320', sent: [] },
@@ -427,6 +455,9 @@ const cases: Case[] = [
   { name: 'replaces nothing when the text is another one by now', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: "$search.Text = 'hello, one more thing'", said: 'CHANGED', sent: [] },
   { name: 'the focus moved after all was selected', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: on('!combo:17,65', 1, '[World]::Focus = $message'), said: 'STALE', sent: ['combo:17,65'] },
   { name: 'replaces what the app shows as selected', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: all("[World]::Picked = ''", on('!combo:17,65', 1, "[World]::Picked = 'hello'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:new'] },
+  { name: 'replaces in a search box while a suggestion is marked', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: SUGGESTS, then: all("[World]::Picked = ''", MARKED, on('!combo:17,65', 1, "[World]::Picked = 'hello'")), said: ['TYPED', 'OK'], sent: ['focus:find', 'combo:17,65', 'text:new'] },
+  { name: 'types nothing when the marked item has the keys itself', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: SUGGESTS, then: all("[World]::Picked = ''", MARKED), said: 'UNSELECTED', sent: ['focus:find', 'combo:17,65', 'combo:17,36', 'combo:17,16,35', 'combo:35', 'combo:16,36'] },
+  { name: 'types nothing when the box does not tell what is selected', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: SUGGESTS, then: MARKED, said: 'UNSELECTED', sent: ['focus:find', 'combo:17,65'] },
   { name: 'selects in an older field without Ctrl+A', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: all("[World]::Picked = ''", on('!combo:17,16,35', 1, "[World]::Picked = 'hello'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'combo:17,36', 'combo:17,16,35', 'text:new'] },
   { name: 'types nothing when only a part can be selected', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: all("[World]::Picked = ''", on('!combo:16,36', 1, "[World]::Picked = 'llo'")), said: 'UNSELECTED', sent: ['combo:17,65', 'combo:17,36', 'combo:17,16,35', 'combo:35', 'combo:16,36'] },
   { name: 'types into an empty field that shows a hint', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: "$search.Text = 'Message Ana'", then: all("[World]::Picked = ''", on('!text:new', 1, "$search.Text = 'new'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'combo:17,36', 'combo:17,16,35', 'combo:35', 'combo:16,36', 'text:new'] },

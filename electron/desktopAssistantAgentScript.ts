@@ -31,6 +31,8 @@ export const AGENT_CODE_EDITORS: readonly string[] = [
   'eclipse', 'netbeans', 'netbeans64', 'qtcreator', 'rstudio', 'spyder', 'atom', 'pulsar', 'lapce', 'arduino ide',
 ];
 
+/** So many texts by the mouse are sent on top of the 150 controls. */
+export const NEAR_TEXTS = 50;
 /** Longer names are not sent whole, so the driver has to treat the element as unnamed. */
 const NAME_CAP = 2000;
 /** How much of a field's text is sent. The focused one can end up on a card, which has to show what Enter would send. */
@@ -248,7 +250,7 @@ $proxies = [Reflection.AssemblyName]::new(($auto.Assembly.FullName -replace '^UI
 $request = [Windows.Automation.CacheRequest]::new()
 foreach ($property in @(
   $auto::RuntimeIdProperty, $auto::ControlTypeProperty, $auto::NameProperty, $auto::AutomationIdProperty, $auto::ClassNameProperty,
-  $auto::IsPasswordProperty, $auto::IsEnabledProperty, $auto::IsOffscreenProperty, $auto::BoundingRectangleProperty,
+  [Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty, $auto::IsPasswordProperty, $auto::IsEnabledProperty, $auto::IsOffscreenProperty, $auto::BoundingRectangleProperty,
   $auto::IsKeyboardFocusableProperty, $auto::NativeWindowHandleProperty, $auto::IsDialogProperty, $auto::IsValuePatternAvailableProperty,
   $auto::IsTextPatternAvailableProperty,
   [Windows.Automation.ValuePattern]::IsReadOnlyProperty, [Windows.Automation.WindowPattern]::IsModalProperty,
@@ -335,6 +337,8 @@ function Get-Node($element) {
     ReadOnly = $element.GetCachedPropertyValue([Windows.Automation.ValuePattern]::IsReadOnlyProperty) -ne $false
     # 'On' or 'Off' for a switch. Its name often stays the same: Discord's "Mute" is called that while muted too.
     Switch = if ($element.GetCachedPropertyValue($auto::IsTogglePatternAvailableProperty) -eq $true) { [string]$element.GetCachedPropertyValue([Windows.Automation.TogglePattern]::ToggleStateProperty) } else { '' }
+    # A row of a menu that has a menu of its own, which is closed.
+    Closed = $kind -eq 'MenuItem' -and [string]$element.GetCachedPropertyValue([Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty) -eq 'Collapsed'
     Box = if ($box.IsEmpty) { @(0, 0, 0, 0) } else { @([int]$box.Left, [int]$box.Top, [int]$box.Right, [int]$box.Bottom) }
   }
   # Windows names a control without a label after its text, which here is the password. A label cannot be told from that.
@@ -347,6 +351,7 @@ function Read-Again($element) {
   $nodes.Clear()
   return (Get-Node ($element.GetUpdatedCache($request)))
 }
+function Test-Inside($box, $around) { return $box[0] -ge $around[0] -and $box[1] -ge $around[1] -and $box[2] -le $around[2] -and $box[3] -le $around[3] }
 function Get-Up($node) {
   if ($node.ContainsKey('Up')) { return $node.Up }
   # Asking for a parent is slow in windows with many controls. When observe came down from a control and one of its
@@ -357,6 +362,23 @@ function Get-Up($node) {
   $node.Up = if ($parent) { Get-Node $parent } else { $null }
   if ($from -and $node.Up -and $node.Up.Id -eq $from.Id) { $from.Agreed = $true }
   return $node.Up
+}
+# Browsers call the menu that opens beside a row of another menu "off screen", because it is drawn outside of that one, and
+# at its place they even name what lies behind it. It is open all the same: a closed one is not there at all.
+function Test-InSubmenu($node) {
+  $own = $null
+  $up = $node
+  for ($depth = 0; $up -and $depth -lt 16; $depth++) {
+    if ($up.Kind -eq 'Menu') {
+      if (!$up.Offscreen) { return $null -ne $own }
+      if (!$own) {
+        $own = $up
+        if (!(Test-Inside $node.Box $own.Box) -or !(Test-Inside $own.Box ([int[]]([YapYapAgent]::Frame($hwnd) -split ',')))) { return $false }
+      }
+    }
+    $up = Get-Up $up
+  }
+  return $false
 }
 # Name of the nearest dialog or window around the control, below the front window itself. $null when it cannot be told.
 # On the way it notes whether the control is the app's own: with a document around it, it belongs to a page, which can call
@@ -418,7 +440,10 @@ function Get-Focused {
   $nodes.Clear()
   $element = $auto.GetProperty('FocusedElement').GetValue($null)
   if (!$element) { return $null }
-  return (Get-Node $element) # it comes with the cached properties, because the request is active
+  $node = Get-Node $element # it comes with the cached properties, because the request is active
+  # The keys still go to the search box while one of its suggestions is marked, although Windows names the suggestion.
+  if ($script:searchBox -and $node.Kind -eq 'ListItem') { return (Read-Again $script:searchBox.Element) }
+  return $node
 }
 function Get-ProcessName([uint32]$process) {
   $file = [YapYapAgent]::PathOf($process)
@@ -426,6 +451,8 @@ function Get-ProcessName([uint32]$process) {
   try { return (Get-Process -Id $process).ProcessName } catch { return '' }
 }
 function Test-Editable($node) {
+  # A search box with suggestions. A list that only opens to choose from holds no text to put a cursor in.
+  if ($node.Kind -eq 'ComboBox') { return $node.Enabled -and $node.HasValue -and $node.HasText -and !$node.ReadOnly }
   if (!$node.Enabled -or @('Edit', 'Document', 'Group', 'Custom', 'Pane') -notcontains $node.Kind) { return $false }
   if ($node.HasValue) { return !$node.ReadOnly }
   if ($node.EditWindow) { return ($node.Style -band 0x800) -eq 0 }
@@ -556,6 +583,17 @@ function Show-Observation {
   $stack = [Collections.Generic.Stack[object]]::new()
   $later = [Collections.Generic.Queue[object]]::new()
   $stack.Push($top)
+  $frame = [int[]]([YapYapAgent]::Frame($hwnd) -split ',')
+  # An open menu goes first, or a large window uses up the time before it is reached. It holds the focus or the mouse.
+  $mouse = [YapYapDesk]::Position()
+  $under = $null
+  try { if ($mouse) { $under = Get-Node $auto::FromPoint([Windows.Point]::new($mouse[0], $mouse[1])) } } catch {}
+  foreach ($node in @($under, $focused)) {
+    $menu = $null
+    try { for ($depth = 0; $node -and $node.Id -ne $top.Id -and $depth -lt 12; $depth++) { if ($node.Kind -eq 'Menu') { $menu = $node }; $node = Get-Up $node } } catch {}
+    # The mouse can be over another window, and that one's menu is not for this list.
+    if ($menu -and [YapYapAgent]::RootAt([int](($menu.Box[0] + $menu.Box[2]) / 2), [int](($menu.Box[1] + $menu.Box[3]) / 2)) -eq $hwnd) { $menu.InMenu = !$menu.Offscreen; $stack.Push($menu) }
+  }
   while ($stack.Count -or $later.Count) {
     if ($seen.Count -ge 2000 -or (Test-Cancelled)) { $complete = $false; break }
     $node = if ($stack.Count) { $stack.Pop() } else { $later.Dequeue() }
@@ -578,6 +616,12 @@ function Show-Observation {
       for ($i = $children.Count - 1; $i -ge 0; $i--) {
         $child = Get-Node $children[$i]
         $child.From = $node
+        # Its place in the tree tells the same as Test-InSubmenu, without asking for the parents.
+        $child.InMenu = $node.InMenu -or ($child.Kind -eq 'Menu' -and !$child.Offscreen)
+        if ($child.Offscreen -and $child.Box[2] -gt $child.Box[0] -and $(if ($node.Popup) { Test-Inside $child.Box $node.Box } else { $child.Kind -eq 'Menu' -and $node.InMenu -and (Test-Inside $child.Box $frame) })) {
+          $child.Popup = $true
+          $child.Offscreen = $false
+        }
         if ($child.Offscreen) { $later.Enqueue($child) } else { $stack.Push($child) }
       }
     } catch { $complete = $false }
@@ -586,15 +630,33 @@ function Show-Observation {
   if ($focused) { $chosen.Add($focused) }
   # When not everything fits, the fields come first, so that the search box of a long list of files is there. In such a
   # list every name is a field too.
+  $away = {
+    if (!$mouse) { return 0 }
+    $box = $_.Box
+    [Math]::Max(0, [Math]::Max($box[0] - $mouse[0], $mouse[0] - $box[2])) + [Math]::Max(0, [Math]::Max($box[1] - $mouse[1], $mouse[1] - $box[3]))
+  }
   if ($front.Count -ge 150) {
     $fields = [Collections.Generic.List[object]]::new()
     $others = [Collections.Generic.List[object]]::new()
     foreach ($node in $front) { if ($node.AutomationId -notlike 'System.*' -and (Test-Editable $node)) { $fields.Add($node) } else { $others.Add($node) } }
-    $fields.AddRange($others)
+    # Then what lies by the mouse: a menu that has just opened comes last in many windows, and it is what matters now.
+    $near = @{}
+    if ($mouse) { foreach ($node in @($others | Sort-Object $away | Select-Object -First 40)) { $near[$node.Id] = $true; $fields.Add($node) } }
+    foreach ($node in $others) { if (!$near.ContainsKey($node.Id)) { $fields.Add($node) } }
     $front = $fields
   }
-  foreach ($group in @($front, $texts, $hidden)) {
-    foreach ($node in $group) { if ($chosen.Count -lt 150) { $chosen.Add($node) } else { $complete = $false } }
+  # The rows of many menus are nothing but text. In a window full of buttons they get places of their own, by the mouse first.
+  $besides = [Collections.Generic.List[object]]::new()
+  if ($mouse -and $front.Count + $texts.Count -ge 150) {
+    $near = @{}
+    foreach ($node in @($texts | Sort-Object $away | Select-Object -First ${NEAR_TEXTS})) { $near[$node.Id] = $true }
+    $rest = [Collections.Generic.List[object]]::new()
+    foreach ($node in $texts) { if ($near.ContainsKey($node.Id)) { $besides.Add($node) } else { $rest.Add($node) } }
+    $texts = $rest
+  }
+  foreach ($group in @($front, $besides, $texts, $hidden)) {
+    $most = if ([object]::ReferenceEquals($group, $besides)) { ${150 + NEAR_TEXTS} } else { 150 }
+    foreach ($node in $group) { if ($chosen.Count -lt $most) { $chosen.Add($node) } else { $complete = $false } }
   }
   $process = [YapYapAgent]::ProcessOf($hwnd)
   $app = Get-ProcessName $process
@@ -609,6 +671,8 @@ function Show-Observation {
       if ($null -eq $context -or $node.Name.Length -gt ${NAME_CAP} -or $context.Length -gt ${NAME_CAP} -or $title.Length -gt ${NAME_CAP}) { $item.cut = $true }
       if ($node.AutomationId.Length -gt ${NAME_CAP}) { $item.cutId = $true }
       if ($node.Offscreen) { $item.offscreen = $true }
+      # Not File, Edit and View at the top of a window: those open with a click.
+      if ($node.Closed) { $above = Get-Up $node; if (!$above -or $above.Kind -ne 'MenuBar') { $item.submenu = $true } }
       if ($focused -and $node.Id -eq $focused.Id) {
         $item.focused = $true
         if (Test-Frame $node) { $item.frame = $true }
@@ -717,7 +781,7 @@ function Find-Target {
 }
 # The middle of the part of the control that lies inside the window.
 function Get-Middle($node) {
-  if ($node.Offscreen) { Stop-With 'HIDDEN' }
+  if ($node.Offscreen -and !(Test-InSubmenu $node)) { Stop-With 'HIDDEN' }
   $frame = [int[]]([YapYapAgent]::Frame($hwnd) -split ',')
   $left = [Math]::Max($node.Box[0], $frame[0]); $top = [Math]::Max($node.Box[1], $frame[1])
   $right = [Math]::Min($node.Box[2], $frame[2]); $bottom = [Math]::Min($node.Box[3], $frame[3])
@@ -759,6 +823,7 @@ function Invoke-Click {
     if (!(Test-Same $now)) { return 'STALE' }
     $under = $null
     try { $under = $auto::FromPoint([Windows.Point]::new($x, $y)) } catch {}
+    $hit = if ($under) { $under.GetRuntimeId() -join ',' }
     $onTarget = $false
     for ($depth = 0; $under -and $depth -lt 8; $depth++) {
       if (($under.GetRuntimeId() -join ',') -ceq $id) { $onTarget = $true; break }
@@ -766,6 +831,17 @@ function Invoke-Click {
     }
     $word = Get-Refusal
     if ($word) { return $word }
+    # Some pages only name what holds the control, up to the page itself. That lies around it and not over it.
+    if (!$onTarget -and $hit -and $hit -cne $rootId) {
+      $around = $rawWalker.GetParent($element)
+      for ($depth = 0; $around -and $depth -lt 60; $depth++) {
+        $step = $around.GetRuntimeId() -join ','
+        if ($step -ceq $hit) { $onTarget = $true }
+        if ($onTarget -or $step -ceq $rootId) { break }
+        $around = $rawWalker.GetParent($around)
+      }
+    }
+    if (!$onTarget -and $now.Offscreen -and [YapYapAgent]::RootAt($x, $y) -eq $hwnd) { $onTarget = Test-InSubmenu $now }
     if (!$onTarget) { return 'covered' }
   }
   if ($said -ne 'covered') { Stop-With $(if ($said -eq 'clicked') { 'OK' } else { $said }) }
@@ -784,6 +860,28 @@ function Invoke-Click {
   # Said before, like DOWN: if this process is stopped in between, nobody may claim that nothing was pressed.
   Write-YapYapMark 'PRESSED'
   $pattern.$verb()
+  Stop-With 'OK'
+}
+
+# Moves the mouse there and leaves it, so that what only shows under the mouse comes up: a submenu, a tip, hidden buttons.
+function Invoke-Hover {
+  $node = $null
+  if ($env:YAPYAP_AGENT_TARGET) { $node = Find-Target; $x, $y = Get-Middle $node }
+  else { $x, $y = [int[]]($env:YAPYAP_AGENT_POINT -split ',') }
+  $check = {
+    if (!$node -and [YapYapAgent]::Frame($hwnd) -cne $env:YAPYAP_AGENT_FRAME) { return 'STALE' }
+    if ([YapYapAgent]::RootAt($x, $y) -ne $hwnd) { return $(if ($node) { 'COVERED' } else { 'STALE' }) }
+    return (Get-Refusal)
+  }
+  $word = & $check
+  if ($word) { Stop-With $word }
+  Assert-Pointer
+  $script:moving = $true
+  if (!(Move-YapYapPointer $x $y)) { Stop-With 'MOVED' }
+  Start-Sleep -Milliseconds 500
+  if (!(Test-YapYapPointer $script:yapYapLeftAt)) { Stop-With 'MOVED' }
+  $word = Get-Refusal
+  if ($word) { Stop-With $word }
   Stop-With 'OK'
 }
 
@@ -943,6 +1041,8 @@ function Invoke-Type {
       try { $node.Element.SetFocus() } catch { Stop-With 'NOFOCUS' }
       Start-Sleep -Milliseconds 80
       $entered = $true
+      # Select-FieldText proves it: the whole text of the box has to be selected then.
+      if ($node.Kind -eq 'ComboBox' -and (Test-Editable $node) -and $env:YAPYAP_AGENT_REPLACE -and (Get-Flat (Get-Text $node ${MARK_CAP}))) { $script:searchBox = $node }
     }
   }
   $first = Get-JudgedFocus $wanted
@@ -956,6 +1056,7 @@ function Invoke-Type {
       if ($env:YAPYAP_AGENT_REPLACE -cne 'none' -and (Get-Mark $held) -cne $env:YAPYAP_AGENT_REPLACE) { Stop-With 'CHANGED' }
       $old = Get-Flat $held
       if ($old -or $null -eq $held) { Select-FieldText $first $old }
+      if ($script:searchBox -and (!$old -or (Get-Picked $first) -cne $old)) { Stop-With 'UNSELECTED' }
     } elseif ($entered -and (Get-Flat $held)) {
       # A field that gets the focus this way can have its cursor before the text.
       Assert-Pointer
@@ -1209,6 +1310,7 @@ if ($mode -eq 'observe' -or $mode -eq 'read' -or $mode -eq 'windows') {
   # The user may still be letting go of the shortcut that started this.
   for ($i = 0; $i -lt 20 -and [YapYapAgent]::Held(); $i++) { Start-Sleep -Milliseconds 50 }
 }
+$script:yapYapSideways = $env:YAPYAP_AGENT_SIDEWAYS -ceq '1'
 try {
   # Neither of these needs to know what is in the window in front, which can be Yap Yap's own.
   if ($mode -ne 'windows' -and $mode -ne 'switch' -and $mode -ne 'open') {
@@ -1221,6 +1323,7 @@ try {
     'windows' { Show-Windows }
     'click' { Invoke-Click }
     'click_at' { Invoke-ClickAt }
+    'hover' { Invoke-Hover }
     'draw' { Invoke-Draw }
     'type' { Invoke-Type }
     'submit' { Invoke-Submit }
