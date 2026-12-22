@@ -629,6 +629,21 @@ describe('deleting one of several', () => {
     expect(t.hooks.ask.mock.calls[0][0]).toContain('Subscribe');
   });
 
+  it.each([
+    ['asks the AI again when it is only unsure about a question that was heard', ['unsure', 'unsure', 'asked'], 3, 0],
+    ['asks the user when the AI stays unsure', ['unsure', 'unsure', 'unsure'], 3, 1],
+    ['asks the user at once when the AI takes what was heard for an objection', ['not_asked'], 1, 1],
+  ] as const)('%s', async (_name, verdicts, checks, questions) => {
+    const replies: string[] = [...verdicts];
+    const asked = vi.fn(async () => { const verdict = replies.shift() ?? 'not_asked'; return JSON.stringify({ verdict, words: verdict === 'asked' ? 'Delete this file' : '' }); });
+    const heard = ['What are you doing?'];
+    const t = setup([JSON.stringify({ action: 'keys', combo: 'delete', risky: true, english: 'Delete', effect: 'Delete the file' }), done('ok')],
+      { task: 'Delete this file', driver: { observe: looks(picked('Hard.txt')) }, hooks: { asked, overheard: () => heard, ask: vi.fn(async () => '') } });
+    await t.run();
+    expect(asked).toHaveBeenCalledTimes(checks);
+    expect(t.hooks.ask).toHaveBeenCalledTimes(questions);
+  });
+
   it('deletes “this file” with a long name when the user had selected it', async () => {
     const t = setup([del, done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('New Text Document (4).txt')) }, hooks: { asked: vi.fn(async () => JSON.stringify({ verdict: 'asked', words: 'delete this file' })) } });
     await t.run();

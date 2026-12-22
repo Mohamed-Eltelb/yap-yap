@@ -116,7 +116,7 @@ export function DesktopAssistantBlocks({ api = window.yapBlocks }: { api?: Assis
 
   if (!scene) return null;
   return (
-    <main className="yy-blocks" ref={root} data-behind={scene.dark === false ? 'light' : 'dark'} aria-label="Yap Yap on your screen">
+    <main className="yy-blocks" ref={root} aria-label="Yap Yap on your screen">
       {scene.marks.map(({ id, box, pick, loop }) => (
         <div key={id} className="yy-blocks-item">
           {loop ? <Loop box={box} /> : (
@@ -128,11 +128,11 @@ export function DesktopAssistantBlocks({ api = window.yapBlocks }: { api?: Assis
         </div>
       ))}
       {scene.blocks.map(block => {
-        const { id, title, code, text, markdown } = block;
+        const { id, title, code, text, markdown, light } = block;
         const place = places[id];
         const sheet = needsSheet(block);
         return (
-          <section key={id} className="yy-blocks-item yy-blocks-text" data-sheet={sheet || undefined} data-block={id} data-hit data-placed={Boolean(place)}
+          <section key={id} className="yy-blocks-item yy-blocks-text" data-sheet={sheet || undefined} data-light={light} data-block={id} data-hit data-placed={Boolean(place)}
             style={place ? { left: place.left, top: place.top } : undefined}>
             <div className="yy-blocks-scroll">
               {title && <p className="yy-blocks-title" dir="auto">{sheet ? title : <span className="yy-blocks-ink">{title}</span>}</p>}

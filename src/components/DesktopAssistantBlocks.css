@@ -21,9 +21,10 @@ html.assistant-blocks-mode #splash { display: none; }
   font: 600 17px/31px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   user-select: none;
 }
-.yy-blocks[data-behind=light] { --yy-paper: #0a0a0a; --yy-ink: #ffffff; --yy-soft: #ffffff24; }
+.yy-blocks-text[data-light] { --yy-paper: #0a0a0a; --yy-ink: #ffffff; --yy-soft: #ffffff24; }
 .yy-blocks p { margin: 0; }
 .yy-blocks-text {
+  color: var(--yy-ink);
   position: absolute;
   box-sizing: border-box;
   width: max-content;

@@ -561,12 +561,16 @@ export async function runDesktopAssistantAgent(
     const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
     const other = [...heard.filter((h) => !h.continued).map((h) => h.text), ...(hooks.overheard?.() ?? [])];
     const known = askedStep(action, seen, own, [...chose, ...(guessed?.names ?? [])], [...allowed, ...also], theirs);
-    if (known && !answer && !allowed.length && !other.length && isPlainDelete(action, seen, own, theirs)) return true;
+    const plain = Boolean(known) && !answer && !allowed.length && isPlainDelete(action, seen, own, theirs);
+    if (plain && !other.length) return true;
     const step = known && { ...withEdit(known, edited, own), ...(followsDeletion(seen) && askedDialog(seen) ? { dialog: askedDialog(seen) } : {}) };
     // Nobody but the user can tell. After they were asked about it, their answer counts for the step as it was asked.
     if (!step && !answer) return false;
     const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: [...allowed, ...also], ...(chose.length ? { chose: chose.map(askedName) } : guessed ? { among: guessed.among } : {}), ...(answer ? { answer } : {}) };
-    const reply = await race((s) => hooks.asked(question, s), AGENT_CHECK_MS);
+    let reply = await race((s) => hooks.asked(question, s), AGENT_CHECK_MS);
+    // Only the words that were heard since then need weighing up here. One reading in nine is unsure about a harmless question,
+    // and none calls a real objection fine.
+    for (let again = 0; plain && again < 2 && reply.kind === 'ok' && /"unsure"/.test(String(reply.value)); again++) reply = await race((s) => hooks.asked(question, s), AGENT_CHECK_MS);
     return reply.kind === 'ok' && askedReply(reply.value, answer ? [...own, answer.reply] : own);
   };
 

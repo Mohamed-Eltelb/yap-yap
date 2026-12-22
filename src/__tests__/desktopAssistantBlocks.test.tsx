@@ -69,8 +69,13 @@ describe('calmPlaces', () => {
     return bitmap;
   };
   it('finds where something is to be seen, and whether it is dark there', () => {
-    expect(calmPlaces(picture(() => 20), 64, 32, 3)).toEqual({ busy: [], dark: true });
-    expect(calmPlaces(picture((x, y) => (x >= 16 && x < 32 && y < 8 && x % 2 ? 0 : 240)), 64, 32, 3)).toEqual({ busy: [{ x: 48, y: 0, width: 48, height: 24 }], dark: false });
+    const whole = { x: 0, y: 0, width: 192, height: 96 };
+    const night = calmPlaces(picture(() => 20), 64, 32, 3);
+    expect([night.busy, night.dark(whole)]).toEqual([[], true]);
+    expect(calmPlaces(picture((x, y) => (x >= 16 && x < 32 && y < 8 && x % 2 ? 0 : 240)), 64, 32, 3).busy).toEqual([{ x: 48, y: 0, width: 48, height: 24 }]);
+    // A white window on a dark desktop: only the window counts for the words in it.
+    const window = calmPlaces(picture(x => (x < 16 ? 240 : 20)), 64, 32, 3);
+    expect([window.dark(whole), window.dark({ x: 0, y: 0, width: 48, height: 96 })]).toEqual([true, false]);
   });
 });
 

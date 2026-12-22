@@ -5,8 +5,8 @@ import type { Rectangle } from 'electron';
 export type Calm = {
   /** Where something is to be seen, in DIP from the corner of the display. */
   busy: Rectangle[];
-  /** What is behind the text is dark, so that white stands out. */
-  dark: boolean;
+  /** Whether it is dark there, so that white stands out. */
+  dark(place: Rectangle): boolean;
 };
 
 /** Pixels of the small picture on each side of one cell. */
@@ -17,8 +17,8 @@ const DETAIL = 20;
 /** `bitmap`: four bytes for each pixel, blue first. `scale`: DIP for each pixel. */
 export function calmPlaces(bitmap: Uint8Array, width: number, height: number, scale: number): Calm {
   const busy: Rectangle[] = [];
-  let light = 0;
-  let cells = 0;
+  const columns = Math.floor(width / CELL);
+  const light: boolean[] = [];
   for (let top = 0; top + CELL <= height; top += CELL) {
     let from = -1;
     const close = (to: number) => {
@@ -39,11 +39,17 @@ export function calmPlaces(bitmap: Uint8Array, width: number, height: number, sc
           sum += bright;
         }
       }
-      cells++;
-      if (sum / (CELL * CELL) > 128) light++;
+      light.push(sum / (CELL * CELL) > 128);
       if (most - least > DETAIL) { if (from < 0) from = left; } else close(left);
     }
     close(left);
   }
-  return { busy, dark: light * 2 < cells };
+  const size = CELL * scale;
+  return { busy, dark: (place) => {
+    const there = light.filter((_, i) => {
+      const [x, y] = [((i % columns) + 0.5) * size, (Math.floor(i / columns) + 0.5) * size];
+      return x >= place.x && x < place.x + place.width && y >= place.y && y < place.y + place.height;
+    });
+    return there.filter(Boolean).length * 2 <= there.length;
+  } };
 }

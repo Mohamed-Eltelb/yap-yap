@@ -33,11 +33,13 @@ const FRAME_PAD = 6;
 const MAX_REGIONS = 60;
 /** The words must not wait long for a look at what is behind them. */
 const CALM_MS = 500;
+/** How far around something its background decides on the color of the words beside it. */
+const AROUND = 160;
 
 export function createDesktopAssistantBlocks(isDev: boolean, look: (display: Display) => Promise<Calm | undefined> = async () => undefined) {
   let window: BrowserWindow | undefined;
   const layers = new Map<string, Layer>();
-  let calm: Pick<ScreenScene, 'busy' | 'dark'> = {};
+  let calm: Pick<ScreenScene, 'busy'> = {};
   let looking: Promise<Calm | undefined> | undefined;
   let turn = 0;
   let ready = false;
@@ -198,7 +200,7 @@ export function createDesktopAssistantBlocks(isDev: boolean, look: (display: Dis
       name, content: next, hidden: false, checkedAt: 0, turn: 0,
       blocks: blocks.map(({ id = randomUUID(), title, code, text, markdown, near, onDismiss }) => {
         if (onDismiss) acts.set(id, onDismiss);
-        return { id, text, ...(title ? { title } : {}), ...(code ? { code } : {}), ...(markdown ? { markdown } : {}),
+        return { id, text, ...(before?.blocks.find(block => block.id === id)?.light ? { light: true as const } : {}), ...(title ? { title } : {}), ...(code ? { code } : {}), ...(markdown ? { markdown } : {}),
           ...(near ? { near: local(near, FRAME_PAD) } : {}), ...(next.within ? { within: local(next.within) } : {}) };
       }),
       marks: next.marks.map(({ box, pick, loop }) => {
@@ -227,7 +229,18 @@ export function createDesktopAssistantBlocks(isDev: boolean, look: (display: Dis
       // An answer that is still being written comes many times during one look.
       looking ??= Promise.race([look(display).catch(() => undefined), new Promise<undefined>(done => { setTimeout(() => done(undefined), CALM_MS); })]).finally(() => { looking = undefined; });
       void looking.then(seen => {
-        if (seen) calm = { dark: seen.dark, busy: seen.busy.map(box => local({ ...box, x: box.x + display.bounds.x, y: box.y + display.bounds.y })).filter(box => box.right > box.left && box.bottom > box.top) };
+        if (seen) {
+          const [dx, dy] = [area.x - display.bounds.x, area.y - display.bounds.y];
+          const light = ({ near, within }: ScreenBlock) => {
+            const place = near ? { left: near.left - AROUND, top: near.top - AROUND, right: near.right + AROUND, bottom: near.bottom + AROUND } : within ?? { left: 0, top: 0, right: area.width, bottom: area.height };
+            const [left, top, right, bottom] = near && within
+              ? [Math.max(place.left, within.left), Math.max(place.top, within.top), Math.min(place.right, within.right), Math.min(place.bottom, within.bottom)]
+              : [place.left, place.top, place.right, place.bottom];
+            return !seen.dark({ x: left + dx, y: top + dy, width: right - left, height: bottom - top });
+          };
+          layer.blocks = layer.blocks.map(({ light: _old, ...block }) => (light(block) ? { ...block, light: true } : block));
+        }
+        if (seen) calm = { busy: seen.busy.map(box => local({ ...box, x: box.x + display.bounds.x, y: box.y + display.bounds.y })).filter(box => box.right > box.left && box.bottom > box.top) };
         put();
       });
     });

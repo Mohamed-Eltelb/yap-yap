@@ -10,14 +10,16 @@ export type ScreenBlock = { id: string; title?: string; text: string;
   /** What it is about. */
   near?: HudHitRect;
   /** The window it belongs to, which it leaves only when there is no good place in it. Without this and `near` it goes above the assistant's bar. */
-  within?: HudHitRect };
+  within?: HudHitRect;
+  /** It is light behind it, so it is written on black. */
+  light?: true };
 /** `pick`: the user can click the frame to choose this one. It names the control for them. `loop`: drawn by hand around it. */
 export type ScreenMark = { id: string; box: HudHitRect; pick?: string; loop?: true };
 /**
  * `turn` comes back when the scene is on the screen. `avoid` holds the assistant's bar first. `busy`: where something is to
- * be seen, which is covered only when there is no better place. `dark`: what is behind the text.
+ * be seen, which is covered only when there is no better place.
  */
-export type ScreenScene = { turn: number; blocks: ScreenBlock[]; marks: ScreenMark[]; avoid: HudHitRect[]; busy?: HudHitRect[]; dark?: boolean };
+export type ScreenScene = { turn: number; blocks: ScreenBlock[]; marks: ScreenMark[]; avoid: HudHitRect[]; busy?: HudHitRect[] };
 
 export interface AssistantBlocksBridge {
   ready(): Promise<ScreenScene | null>;
