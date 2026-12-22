@@ -34,8 +34,9 @@ static class AgentAppCheck {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   static string log = "";
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
-  /** The program in front, by its name and the kind of window only, to say what took the front from the test. */
-  static string Front() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); var kind = new StringBuilder(80); GetClassName(GetForegroundWindow(), kind, 80); try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName + " (" + kind + ")"; } catch { return "nothing"; } }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  /** The program in front, by its name and the kind of window, with a title only for Windows' own, to say what took the front from the test. */
+  static string Front() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); var kind = new StringBuilder(80); GetClassName(GetForegroundWindow(), kind, 80); try { var name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; var title = new StringBuilder(80); if (name == "explorer") GetWindowText(GetForegroundWindow(), title, 80); return name + " (" + kind + (title.Length > 0 ? ", " + title.ToString().Replace("|", " ") : "") + ")"; } catch { return "nothing"; } }
   [STAThread] static void Main() {
     SetProcessDpiAwarenessContext(new IntPtr(-4));
     var form = new Form { Text = "Agent app check", StartPosition = FormStartPosition.Manual, KeyPreview = true };
@@ -277,10 +278,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     return { front: front === 'True', log, text: Buffer.from(text, 'base64').toString('utf8'), program };
   };
   /** Before any input from this test. The app checks the window in front for itself. */
-  const safe = async () => {
-    // Windows' own overlays (XamlExplorerHostIslandWindow) come to the front for a moment, whatever the test does.
-    for (let i = 0; i < 30 && /XamlExplorerHostIsland/.test((await tell('state')).program); i++) await sleep(100);
-    const { front, program } = await tell('state'); if (!front) throw new Error(`${program} is in front instead of the test window, so nothing was sent`); };
+  const safe = async () => { const { front, program } = await tell('state'); if (!front) throw new Error(`${program} is in front instead of the test window, so nothing was sent`); };
   const text = () => panel<string>('document.body?.innerText ?? ""');
   const shows = (words: string) => until(`the panel to show “${words}”`, async () => (await text()).includes(words));
   const say = (words: string) => t.owner(`window.__say = ${JSON.stringify(words)}; 1`);
