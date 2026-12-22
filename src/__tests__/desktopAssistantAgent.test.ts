@@ -432,6 +432,103 @@ describe('menus', () => {
   });
 });
 
+describe('deleting one of several', () => {
+  const row = (id: string, name: string, top: number, more: Partial<AgentElement> = {}) => el({ id, kind: 'ListItem', name, bounds: { left: 0, top, right: 100, bottom: top + 10 }, ...more });
+  const explorer = (elements: AgentElement[], more: Partial<AgentObservation> = {}): AgentObservation => ({ ...page, window: { hwnd: '1', title: 'Desktop', process: 'explorer' }, elements, ...more });
+  const list = explorer([row('e1', 'Hard.txt', 40), row('e2', 'Hard 2.txt', 20), row('e3', 'icons.js', 60)]);
+  const picked = (name: string) => explorer([row('e1', name, 40, { focused: true, selection: '1 this' })]);
+  const dialog = (text: string): AgentObservation => ({ ...page, window: { hwnd: '7', title: 'Delete File', process: 'explorer' }, elements: [el({ id: 'e1', kind: 'Text', name: text }), el({ id: 'e2', kind: 'Button', name: 'Yes' })] });
+  const which = JSON.stringify({ action: 'ask_user', question: 'Which file?', about: ['e1', 'e2'] });
+  const click = (element: string) => JSON.stringify({ action: 'click', element, risky: false, english: 'File', effect: 'Select the file' });
+  const del = JSON.stringify({ action: 'keys', combo: 'delete', risky: true, english: 'File', effect: 'Delete the file' });
+  const yes = JSON.stringify({ action: 'click', element: 'e2', risky: true, english: 'Yes', effect: 'Confirm the deletion' });
+  const looks = (...seen: AgentObservation[]) => { let i = 0; return vi.fn(async () => seen[Math.min(i++, seen.length - 1)]); };
+  const second = { ask: vi.fn(async () => 'The second one.'), meant: vi.fn(async () => '{"numbers":[2]}') };
+
+  it('counts the choices as the user sees them, and refuses the other one', async () => {
+    const t = setup([which, click('e2'), click('e1'), done('ok')], { task: 'Delete the hard file', driver: { observe: looks(list) }, hooks: second });
+    await t.run();
+    expect(second.meant.mock.calls.at(-1)).toEqual([{ request: 'Delete the hard file', question: 'Which file?', options: ['Hard 2.txt', 'Hard.txt'], answer: 'The second one.' }, expect.anything()]);
+    expect(t.driver.act.mock.calls.map(([action]) => action)).toMatchObject([{ action: 'click', element: 'e1' }]);
+    const steps = t.hooks.decide.mock.calls.at(-1)![1];
+    expect(steps[0]).toEqual({ action: 'asked: Which file? The choices, as they stand on the screen: 1. "Hard 2.txt", 2. "Hard.txt"', outcome: 'user: The second one. (they mean "Hard.txt")' });
+    expect(steps[1].outcome).toContain('They mean "Hard.txt"');
+  });
+
+  it('deletes it and confirms it without asking', async () => {
+    const t = setup([which, click('e1'), del, yes, done('Deleted.')], { task: 'Delete the hard file', driver: { observe: looks(list, list, picked('Hard.txt'), dialog('Move this file to the Recycle Bin?'), list) }, hooks: { ...second, ask: vi.fn(async () => 'The second one.'), asked: vi.fn(async (_question: AskedQuestion) => JSON.stringify({ verdict: 'asked', words: 'delete the hard file' })) } });
+    await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+    expect(t.driver.act.mock.calls.map(([action]) => action.action)).toEqual(['click', 'keys', 'click']);
+    expect(t.hooks.ask).toHaveBeenCalledTimes(1);
+    expect(t.hooks.asked).toHaveBeenCalledTimes(1);
+    expect(t.hooks.asked.mock.calls[0][0]).toMatchObject({ chose: ['Hard.txt'] });
+  });
+
+  it.each(['Permanently delete this file?', 'Delete these 3 items?'])('still checks “%s”', async (text) => {
+    const t = setup([del, yes, done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('Hard.txt'), dialog(text)) }, hooks: { asked: vi.fn(async (q: AskedQuestion) => (q.allowed.length ? NOT_ASKED : JSON.stringify({ verdict: 'asked', words: 'delete this file' }))) } });
+    await t.run();
+    expect(t.driver.act.mock.calls.map(([action]) => action.action)).toEqual(['keys']);
+    expect(t.hooks.ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not take a window that was there before for the confirmation', async () => {
+    {
+      const windows = [{ id: 'w1', hwnd: '7', app: 'explorer' }];
+      const t = setup([del, yes, done('ok')], { task: 'Delete this file', driver: { observe: looks({ ...picked('Hard.txt'), windows }, dialog('Sure?')) }, hooks: { asked: vi.fn(async (q: AskedQuestion) => (q.allowed.length ? NOT_ASKED : JSON.stringify({ verdict: 'asked', words: 'delete this file' }))) } });
+      await t.run();
+      expect(t.hooks.ask).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('asks which one before it touches either, and names both', async () => {
+    const t = setup([click('e1'), click('e1'), done('ok')], { task: 'Delete the hard file', driver: { observe: looks(list) }, hooks: { ask: vi.fn(async () => 'The second one.'), meant: vi.fn(async (q) => (q.answer === 'The second one.' ? '{"numbers":[2]}' : '{"numbers":[]}')) } });
+    await t.run();
+    expect(t.hooks.ask).toHaveBeenCalledTimes(1);
+    expect(t.hooks.ask.mock.calls[0][0]).toBe('Which one do you mean, “Hard 2.txt” or “Hard.txt”?');
+    expect((t.hooks.ask.mock.calls[0][2]!.action as { about?: string[] }).about).toEqual(['e2', 'e1']);
+    expect(t.driver.act).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps off the other one, also when the request itself said which', async () => {
+    const t = setup([click('e1'), click('e1'), done('ok')], { task: 'Delete the first hard file', driver: { observe: looks(list) }, hooks: { meant: vi.fn(async () => '{"numbers":[1]}') } });
+    await t.run();
+    expect(t.driver.act).not.toHaveBeenCalled();
+    expect(t.hooks.decide.mock.calls.at(-1)![1][0].outcome).toContain('They mean "Hard 2.txt"');
+  });
+
+  it.each([['Delete the first hard file', '{"numbers":[1]}', 'e2'], ['Delete hard.txt', '', 'e1'], ['Delete icons', '', 'e3']])('does not ask for “%s”', async (task, reply, id) => {
+    const meant = vi.fn(async () => reply);
+    const t = setup([click(id), done('ok')], { task, driver: { observe: looks(list) }, hooks: { meant } });
+    await t.run();
+    expect(t.hooks.ask).not.toHaveBeenCalled();
+    expect(meant).toHaveBeenCalledTimes(reply ? 1 : 0);
+    expect(t.driver.act).toHaveBeenCalledTimes(1);
+  });
+
+  it('presses Delete on the file instead of a button that does not say what it deletes', async () => {
+    const button = el({ id: 'e9', kind: 'Button', name: 'Löschen' });
+    const press = JSON.stringify({ action: 'click', element: 'e9', risky: true, english: 'Delete', effect: 'Delete the file' });
+    const run = async (seen: AgentObservation) => { const t = setup([press, done('ok')], { task: 'Delete icons', driver: { observe: looks(seen) }, hooks: { asked: vi.fn(async () => JSON.stringify({ verdict: 'asked', words: 'delete icons' })) } }); await t.run(); return t.driver.act.mock.calls.map(([action]) => action.action); };
+    const seen = picked('icons.js');
+    expect(await run({ ...seen, elements: [...seen.elements, button] })).toEqual(['keys']);
+    // In another app the key can mean something else.
+    expect(await run({ ...seen, window: { ...seen.window, process: 'chrome' }, elements: [...seen.elements, button] })).toEqual(['click']);
+  });
+
+  it('says so when a file would be gone for good, but not for OneDrive, which has its own recycle bin', async () => {
+    const run = async (text: string) => { const t = setup([del, yes, done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('Hard.txt'), dialog(text)) }, hooks: { asked: vi.fn(async (q: AskedQuestion) => (q.allowed.length ? NOT_ASKED : JSON.stringify({ verdict: 'asked', words: 'delete this file' }))) } }); await t.run(); return t.hooks.ask.mock.calls.map(([question]) => question); };
+    expect(await run('Are you sure you want to permanently delete this file?')).toEqual(['This deletes it for good, without the Recycle Bin. Shall I go on?']);
+    expect(await run('It will be permanently deleted from this PC. You can restore it from the OneDrive recycle bin.')).toEqual([]);
+  });
+
+  it('deletes “this file” with a long name when the user had selected it', async () => {
+    const t = setup([del, done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('New Text Document (4).txt')) }, hooks: { asked: vi.fn(async () => JSON.stringify({ verdict: 'asked', words: 'delete this file' })) } });
+    await t.run();
+    expect(t.hooks.ask).not.toHaveBeenCalled();
+    expect(t.driver.act).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('runDesktopAssistantAgent', () => {
   it("runs steps until done and returns the model's message", async () => {
     const t = setup([SAFE, done('Left the call.')]);

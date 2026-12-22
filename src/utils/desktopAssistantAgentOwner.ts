@@ -2,13 +2,13 @@
 // frozen copy of them for each task, so changing the settings never redirects a task that has started.
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type FoundOut, type StepAhead } from '../services/providers/engine';
+import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, whichDesktopAssistantMeant, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type FoundOut, type StepAhead } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 import { quietAssistantEars } from './desktopAssistantEars';
 import { takeMicrophoneLease } from './microphoneLease';
 
 type ImageModel = { target: DesktopAssistantImageTarget } | { reason: string };
-type Previous = readonly { question: string; answer: string }[];
+type Previous = readonly { said?: string; question: string; answer: string; task?: 'done' | 'dropped' }[];
 
 export type AgentOwnerOptions = {
   /** Tasks are possible here. Undefined off Windows, and then nothing here says a word. */
@@ -145,14 +145,17 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     if (!request.signal.aborted) reply(text);
   }
 
-  async function answerCheck(event: Extract<AssistantOwnerEvent, { kind: 'agent-check' }>) {
+  async function answerCheck(event: Extract<AssistantOwnerEvent, { kind: 'agent-check' | 'agent-meant' }>) {
     const frozen = tasks.get(event.task);
     const reply = (text?: string) => send({ phase: 'agent-reply', id: event.id, task: event.task, step: event.step, ...(text !== undefined ? { text } : {}) });
     if (!frozen) { reply(); return; }
     frozen.request?.abort();
     const request = frozen.request = new AbortController();
     let text: string | undefined;
-    try { text = await checkDesktopAssistantAsked(frozen.provider, event.question, request.signal); } catch { /* then the user is asked */ }
+    try {
+      text = event.kind === 'agent-meant' ? await whichDesktopAssistantMeant(frozen.provider, event.question, request.signal)
+        : await checkDesktopAssistantAsked(frozen.provider, event.question, request.signal);
+    } catch { /* then the user is asked */ }
     if (!request.signal.aborted) reply(text);
   }
 
@@ -188,7 +191,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       if (['start', 'pause', 'discard-speech'].includes(event.kind) || (event.kind === 'ask' && !event.sees)) dropGuess();
       if (event.kind === 'agent-step') void answerStep(event);
       else if (event.kind === 'think-ahead') thinkAhead(event);
-      else if (event.kind === 'agent-check') void answerCheck(event);
+      else if (event.kind === 'agent-check' || event.kind === 'agent-meant') void answerCheck(event);
       else if (event.kind === 'agent-end') forget(event.task);
       else if (event.kind === 'cancel') { dropGuess(); forgetAll(); }
     },

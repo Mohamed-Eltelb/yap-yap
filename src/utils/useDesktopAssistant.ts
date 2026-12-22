@@ -29,6 +29,9 @@ const RECENT = 3;
 /** For the end of a sentence that was spoken across two requests, and its transcript. */
 const ASSISTANT_REST_MS = 12_000;
 
+/** How the assistant itself says that a task ended without its goal. */
+const DROPPED = /^Stopped\b|, so I (?:stopped|cancelled)\b/;
+
 const COULD_NOT_START_TASK = 'I couldn’t start working on the screen for this request. Try asking again.';
 
 type ModelReply = Awaited<ReturnType<typeof processTranscriptWithLlm>>;
@@ -118,14 +121,14 @@ export function useDesktopAssistant(options: AssistantOptions) {
     /** `fromScreen` marks a task's last words, which can repeat what a page or a message says. */
     let history = loadAssistantMemory(latest.current.memoryRetention);
     /** What the models see of it. A task's older words are left out: they can hold text from the screen, see below. */
-    const previous = () => {
+    const previous = (forTask = false) => {
       const said = whenSaid(history);
       return history.map(({ question, answer, fromScreen }, i) =>
-        ({ ...(said[i] ? { said: said[i] } : {}), question, answer: fromScreen && i < history.length - RECENT ? 'I worked on this on the screen.' : answer }));
+        ({ ...(said[i] ? { said: said[i] } : {}), ...(!forTask ? {} : fromScreen ? { task: 'done' as const } : DROPPED.test(answer) ? { task: 'dropped' as const } : {}), question, answer: fromScreen && i < history.length - RECENT ? 'I worked on this on the screen.' : answer }));
     };
     /** What the screen says could steer a command, like a web page could, so one always waits for the user then. */
     const commandApproval = () => (history.slice(-RECENT).some(entry => entry.fromScreen) ? 'ask' : latest.current.commandApproval ?? 'ask');
-    const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current, previous);
+    const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current, () => previous(true));
     /** Hears what is said between the end of a request and the end of its task. */
     const ears = createDesktopAssistantEars(() => latest.current, text => {
       const task = agent.running();
@@ -341,7 +344,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         bridge?.ownerUpdate({ id: current.id, phase: 'transcribed-more', text: more });
       };
       if (current.more) { addWords(current.more); current.more = undefined; }
-      if (sees && agent.propose(current.id, previous())) return;
+      if (sees && agent.propose(current.id, previous(true))) return;
       // A model's answer to half a request is dropped when the user goes on speaking.
       let round = new AbortController();
       const again = Symbol('again');
@@ -402,7 +405,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
           return;
         }
         if (!result.searchedWeb) {
-          if (isDesktopAssistantTaskMarker(output) && agent.propose(current.id, previous())) { working = true; return; }
+          if (isDesktopAssistantTaskMarker(output) && agent.propose(current.id, previous(true))) { working = true; return; }
           if (output.trim() === desktopAssistantDrawMarker) {
             bridge?.ownerUpdate({ id: current.id, phase: 'mark-screen' });
             return;

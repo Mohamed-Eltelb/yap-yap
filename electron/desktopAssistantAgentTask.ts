@@ -264,6 +264,18 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         signal.addEventListener('abort', () => done(), { once: true });
         host.send({ kind: 'agent-check', id: turn.id, session: task.session, task: task.task, step: id, question });
       }),
+      meant: (question, signal) => new Promise(resolve => {
+        const turn = host.turn();
+        if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);
+        const id = randomUUID();
+        const done = (text?: string) => {
+          if (task.step?.id === id) task.step = undefined;
+          resolve(text);
+        };
+        task.step = { id, done };
+        signal.addEventListener('abort', () => done(), { once: true });
+        host.send({ kind: 'agent-meant', id: turn.id, session: task.session, task: task.task, step: id, question });
+      }),
       decide: (request, steps, observation, signal) => new Promise(resolve => {
         const turn = host.turn();
         if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);

@@ -1,6 +1,6 @@
 import type { DesktopAssistantDiagnostic, DesktopAssistantSettings } from './desktopAssistantActions';
 import type { AgentStep } from './desktopAssistantAgent';
-import type { AskedQuestion } from './desktopAssistantAgentAsked';
+import type { AskedQuestion, MeantQuestion } from './desktopAssistantAgentAsked';
 import type { ModelObservation } from './desktopAssistantAgentActions';
 import type { HudHitRect } from './hudBounds';
 import type { HighlightLayout } from './desktopAssistantHighlightGeometry';
@@ -79,6 +79,8 @@ export type AssistantOwnerEvent =
   | { kind: 'think-ahead'; id: string; session: string; look: string; request: string; observation: ModelObservation; pngDataUrl?: string }
   /** Ask the same provider whether the user's words asked for a step. The answer is an agent-reply too. */
   | { kind: 'agent-check'; id: string; session: string; task: string; step: string; question: AskedQuestion }
+  /** Which one the user's answer means. The answer is an agent-reply too. */
+  | { kind: 'agent-meant'; id: string; session: string; task: string; step: string; question: MeantQuestion }
   /** The task is over, however it ended: stop its request and forget its frozen provider. */
   | { kind: 'agent-end'; task: string };
 export type AssistantMicLevel = { id: string; level: number };

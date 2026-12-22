@@ -107,12 +107,13 @@ const appOf = (window: AgentObservation['window']) => window.process.trim().spli
 const wordsOf = (text: string) => spoken(text).split(' ').filter(Boolean);
 
 /** "Hard 2.txt" for "delete the Hard file": it holds what the user said and more, so it can be another file. */
-function longerThanSaid(name: string, said: readonly string[]): boolean {
+function longerThanSaid(name: string, said: readonly string[], selected = false): boolean {
   const heard = new Set(said.flatMap(wordsOf));
   const words = wordsOf(name.replace(/\.[\p{L}\p{N}]{1,5}$/u, ''));
   const more = words.filter((word) => !heard.has(word)).length;
   // A name full of words nobody said may be one that was written to talk the check into a yes.
-  return more > MAX_UNSAID_WORDS || (more > 0 && more < words.length);
+  // With "delete this", the one they had selected themselves needs no word of its name.
+  return (more > MAX_UNSAID_WORDS && !(selected && more === words.length)) || (more > 0 && more < words.length);
 }
 
 /** Everything that is typed somewhere in the window, the field with the focus first. */
@@ -161,7 +162,7 @@ const THROWS_AWAY = /\b(?:do ?n.?t|do not|without|not) sav|\bunsaved|\bdiscard/i
  * The step for the check, in code's words. Where code can't tell what is pressed, it says so in general words and adds the
  * model's. Undefined when the check would be blind to what matters, so the user has to be asked.
  */
-export function askedStep(action: AgentAction, observation: AgentObservation, said: readonly string[], chose: readonly string[] = [], allowed: readonly string[] = []): AskedStep | undefined {
+export function askedStep(action: AgentAction, observation: AgentObservation, said: readonly string[], chose: readonly string[] = [], allowed: readonly string[] = [], theirs: readonly string[] = []): AskedStep | undefined {
   const { window, elements } = observation;
   const on = elements.filter((e) => ('element' in action && e.id === action.element) || (action.action === 'keys' && e.focused));
   const names = [window.title, ...on.flatMap((e) => [e.name, e.context, ...(e.selectedNames ?? [])]), ...elements.filter((e) => e.editable).map((e) => e.name)];
@@ -189,7 +190,7 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
     else if (row && /(?:^|\+)delete$/i.test(action.combo) && row.selection !== '1 this') return undefined;
     else if (row) items = [row.name];
   }
-  if (items.length > MAX_ITEMS || items.some((name) => !name.trim() || isDisguised(judgedText(name), true) || (!chose.includes(name) && longerThanSaid(name, said)))) return undefined;
+  if (items.length > MAX_ITEMS || items.some((name) => !name.trim() || isDisguised(judgedText(name), true) || (!chose.includes(name) && longerThanSaid(name, said, theirs.includes(name))))) return undefined;
   const step = knownStep(action, observation) ?? {
     does: shown(describeAgentAction(action, observation, 'approval'), TEXT_CHARS),
     app: shown(appOf(observation.window), APP_CHARS),
@@ -206,8 +207,49 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
 /** A name from the screen, as the check gets it. */
 export const askedName = (name: string): string => shown(name, NAME_CHARS);
 
+/** Which one of several, for the AI that reads the user's answer. The options are texts from the screen. */
+export type MeantQuestion = { request: string; question: string; options: string[]; answer: string };
+
+/** The numbers in the reply, or none when it is anything but a plain list of them. */
+export function meantReply(reply: unknown, count: number): number[] {
+  const list = typeof reply === 'string' ? /^\s*(?:```(?:json)?\s*)?\{\s*"numbers"\s*:\s*\[([\d\s,]*)\]\s*\}\s*(?:```)?\s*$/.exec(reply)?.[1] : undefined;
+  const numbers = [...new Set((list?.match(/\d+/g) ?? []).map(Number))];
+  return numbers.every((n) => n >= 1 && n <= count) ? numbers : [];
+}
+
+/** It cannot be brought back then, which is more than "delete it" says. */
+const FOR_GOOD = /\bpermanent|\bforever\b|\bfor good\b|\bcan ?(?:no|')t be (?:undone|recovered|restored)|endg[uü]ltig|d[eé]finitiv|permanente|kal[ıi]c[ıi]|навсегда|نهائي/iu;
+
+/** What OneDrive throws away waits in its own recycle bin. */
+export const deletesForGood = ({ window, elements }: AgentObservation): boolean => {
+  const texts = elements.length > 40 ? '' : [window.title, ...elements.flatMap((e) => [e.name, e.context ?? ''])].join(' ');
+  return FOR_GOOD.test(texts) && !/onedrive/i.test(texts);
+};
+
+/** The files in the list that the request can mean as well as the one that is about to be pressed, that one included, from top to bottom. */
+export function similarFiles(action: AgentAction, { window, elements }: AgentObservation, said: readonly string[]): AgentElement[] {
+  if (action.action !== 'click' || !/^explorer(?:\.exe)?$/i.test(window.process)) return [];
+  const files = elements.filter((e) => e.kind === 'ListItem' && e.name.trim());
+  const target = files.find((e) => e.id === action.element);
+  if (!target) return [];
+  const heard = new Set(said.flatMap(wordsOf));
+  const common = wordsOf(target.name.replace(/\.[\p{L}\p{N}]{1,5}$/u, '')).filter((word) => heard.has(word));
+  // Said to its end, it is that file: "delete hard.txt".
+  if (!common.length || said.some((text) => judgedText(text).toLowerCase().includes(judgedText(target.name).toLowerCase()) && /\.[\p{L}\p{N}]{1,5}$/u.test(target.name))) return [];
+  const alike = files.filter((e) => { const words = new Set(wordsOf(e.name)); return common.every((word) => words.has(word)); });
+  return alike.length > 1 && new Set(alike.map((e) => e.name)).size === alike.length ? alike.sort((a, b) => a.bounds.top - b.bounds.top || a.bounds.left - b.bounds.left) : [];
+}
+
+/** Whether a small window that came up after a deletion only asks about that same deletion. */
+export function confirmsDeletion({ window, elements }: AgentObservation, said: readonly string[]): boolean {
+  if (elements.length > 40) return false;
+  const texts = [window.title, ...elements.flatMap((e) => [e.name, e.context ?? ''])].join(' ');
+  return (!deletesForGood({ window, elements } as AgentObservation) || said.some((text) => FOR_GOOD.test(text))) && (!SEVERAL.test(judgedText(texts)) || said.some((text) => SAID_SEVERAL.test(text)));
+}
+
 /** The question for a step nobody clearly asked for: "Shall I click Pay now in Chrome?" */
 export function agentQuestion(action: AgentAction, observation: AgentObservation): string {
+  if (action.action === 'click' && deletesForGood(observation)) return 'This deletes it for good, without the Recycle Bin. Shall I go on?';
   const effect = 'effect' in action && action.effect ? shown(action.effect, 120) : '';
   const nameless = action.action === 'click_at' || action.action === 'draw' || (action.action === 'click' && !observation.elements.find((e) => e.id === action.element)?.name.trim());
   const step = nameless && effect ? effect : describeAgentAction(action, observation, 'approval');

@@ -321,6 +321,11 @@ describe('what goes on the screen', () => {
     expect(t.host.listen.mock.calls[2][1].marks).toEqual([]);
     t.agent.answer('the first');
     await t.flush();
+    // Which one that is, is worked out first.
+    const { question, id, task, step } = t.of('agent-meant').at(-1)!;
+    expect(question).toMatchObject({ answer: 'the first', options: [expect.any(String), expect.any(String)] });
+    t.agent.reply({ phase: 'agent-reply', id, task, step, text: '{"numbers":[]}' });
+    await t.flush();
     expect(t.step().steps.at(-1)?.outcome).toBe('user: the first');
   });
 

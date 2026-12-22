@@ -1,3 +1,4 @@
+import { meantReply } from '../../electron/desktopAssistantAgentAsked';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentAction, AgentElement, AgentObservation } from '../../electron/desktopAssistantAgentActions';
 import { agentQuestion, askedReply, askedStep as stepFor } from '../../electron/desktopAssistantAgentAsked';
@@ -283,4 +284,9 @@ describe('checkDesktopAssistantAsked', () => {
     await expect(checkDesktopAssistantAsked(provider, question, AbortSignal.abort())).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+});
+
+describe('meantReply', () => {
+  it.each([['{"numbers":[2]}', [2]], ['{"numbers":[1, 2, 2]}', [1, 2]], ['{"numbers":[]}', []], ['{"numbers":[3]}', []], ['{"numbers":[0]}', []], ['the second', []], ['{"numbers":[1]} {"numbers":[2]}', []], [undefined, []]])('reads %s', (reply, wanted) =>
+    expect(meantReply(reply, 2)).toEqual(wanted));
 });

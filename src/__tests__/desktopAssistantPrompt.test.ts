@@ -386,3 +386,26 @@ describe('agent step request', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe('old work on the screen', () => {
+  const observation = { window: { title: 't', app: 'explorer' }, elements: [], windows: [] } as never;
+  const told = async (previous: Parameters<typeof nextDesktopAssistantAgentStep>[5], steps: { action: string; outcome: string }[]) => {
+    const mock = vi.fn(async (..._args: unknown[]) => new Response(JSON.stringify({ choices: [{ message: { content: '{"action":"wait","seconds":1}' }, finish_reason: 'stop' }] }), { headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', mock);
+    await nextDesktopAssistantAgentStep({ id: 'groq', name: 'Groq', apiKey: 'k', baseUrl: 'https://api.groq.com/openai/v1', llmModel: 'm', enabled: true } as never, 'Delete it', steps, observation, new AbortController().signal, previous);
+    const body = JSON.parse(String((mock.mock.calls[0][1] as RequestInit).body)) as { messages: { role: string; content: string }[] };
+    const { earlier = [], previous: recent = [] } = JSON.parse(body.messages.find((m) => m.role === 'user')!.content) as Record<string, { question: string; task?: string }[]>;
+    expect([...earlier, ...recent].every((entry) => !('task' in entry))).toBe(true);
+    return [...earlier, ...recent].map((entry) => entry.question);
+  };
+  const fact = { said: '2 days ago', question: 'My sister is Ana', answer: 'Got it.' };
+  const mute = { question: 'Mute Discord', answer: 'Stopped. Nothing else was done.', task: 'dropped' as const };
+  const close = { question: 'Close Notepad', answer: 'Closed.', task: 'done' as const };
+  const step = [{ action: 'x', outcome: 'ok' }];
+
+  it('is left out once it cannot matter any more, and what was talked about stays', async () => {
+    expect(await told([fact, mute, close, mute], [])).toEqual(['My sister is Ana', 'Close Notepad', 'Mute Discord']);
+    expect(await told([fact, mute, close, mute], step)).toEqual(['My sister is Ana']);
+    expect(await told([fact, mute, close], step)).toEqual(['My sister is Ana', 'Close Notepad']);
+  });
+});

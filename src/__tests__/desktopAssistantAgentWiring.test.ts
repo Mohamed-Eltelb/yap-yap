@@ -550,7 +550,8 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       expect(t.of('agent-end')).toEqual([]);
       t.say('the first one');
       await flush();
-      expect(t.of('agent-step').at(-1)).toMatchObject({ steps: [{ outcome: 'user: the first one' }] });
+      expect(t.of('agent-step')).toHaveLength(1);
+      expect(t.of('agent-meant')).toMatchObject([{ question: { answer: 'the first one' } }]);
     });
 
     it('takes “clear it” as a request unless there is something on the screen to clear', async () => {
