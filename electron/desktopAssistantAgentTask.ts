@@ -2,7 +2,7 @@
 // place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
 import { randomUUID } from 'node:crypto';
 import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentChoice, type AgentDriver, type AgentHeard, type AgentHooks } from './desktopAssistantAgent';
-import { modelObservation, visibleElementName, type AgentAction, type AgentElement, type AgentObservation, type AgentRect } from './desktopAssistantAgentActions';
+import { modelObservation, visibleElementName, type AgentAction, type AgentElement, type AgentObservation, type AgentRect, type AgentScreenshot } from './desktopAssistantAgentActions';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
 export const AGENT_CARD_MS = 45_000;
@@ -54,6 +54,10 @@ export type AgentTaskHost = {
   /** The mouse looks like Yap Yap's while that works with it, and like the user's own at any other time. */
   showPointer(own: boolean): void;
   createDriver(destinations: AgentDestinations): AgentDriver;
+  /** The window in front. */
+  front(): string;
+  /** The places where two pictures of a window differ, in pixels of the picture. */
+  differences(before: AgentScreenshot, now: AgentScreenshot): { x: number; y: number }[];
   /** The task did nothing, and its request is answered without one. */
   handBack(): void;
   pauseIdle(): void;
@@ -87,6 +91,39 @@ type Task = {
   continuedUntil: number;
   question?: { done(text?: string): void; speaking: boolean; late: boolean };
 };
+
+/** For this long after it was taken, a look at the screen from before the task counts as what is there. */
+const LOOK_AGE_MS = 3_000;
+/** A pause in a long sentence is no end, and every guess sends a picture, which holds up a slow connection. */
+const MAX_GUESSES = 2;
+
+type Ahead = {
+  turn: string;
+  look: string;
+  driver: AgentDriver;
+  abort: AbortController;
+  /** Taken when the user began to speak. The first step is worked out from it. */
+  first: Promise<AgentObservation | undefined>;
+  /** Taken when they went quiet. The task works with this one. */
+  second?: { at: number; seen: Promise<AgentObservation | undefined> };
+  guessed: string[];
+};
+
+/** Whether the second look shows the same as the first one: for a press (counters and clocks may go on), or in everything. */
+export function sameView(first: AgentObservation, second: AgentObservation, differences: AgentTaskHost['differences']): { press: boolean; exact: boolean } {
+  const controls = (seen: AgentObservation, name = (text: string) => text) =>
+    JSON.stringify([seen.window.hwnd, name(seen.window.title), ...seen.elements.map(e => [e.id, e.kind, name(e.name), e.on, e.focused, e.bounds])]);
+  const press = controls(first, text => text.replace(/\d+/g, '#')) === controls(second, text => text.replace(/\d+/g, '#'));
+  if (!press || controls(first) !== controls(second)) return { press, exact: false };
+  const [before, now] = [first.screenshot, second.screenshot];
+  if (!before || !now) return { press, exact: before === now };
+  // The cursor blinks in the field that has the focus.
+  const field = second.elements.find(e => e.focused && e.editable)?.bounds;
+  const { left, top, right, bottom } = now.window;
+  const [across, down] = [now.width / (right - left), now.height / (bottom - top)];
+  const inField = ({ x, y }: { x: number; y: number }) => Boolean(field) && x >= (field!.left - left) * across && x <= (field!.right - left) * across && y >= (field!.top - top) * down && y <= (field!.bottom - top) * down;
+  return { press, exact: differences(before, now).every(inField) };
+}
 
 function destinationsFrom(value: unknown): AgentDestinations | undefined {
   if (!value || typeof value !== 'object') return undefined;
@@ -165,6 +202,13 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   let setting: { on: boolean; destinations?: AgentDestinations } | undefined;
   let current: Task | undefined;
   let warmed = false;
+  /** What was done for a request that is still being spoken. */
+  let ahead: Ahead | undefined;
+
+  function dropAhead() {
+    ahead?.abort.abort();
+    ahead = undefined;
+  }
   const waiting = new Set<() => void>();
 
   /** The only way a task ends. A second call, or one for an older task, does nothing. */
@@ -194,6 +238,20 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       host.showStep(label, task.destinations, { goal: task.goal, ...(wanted ? { wanted } : {}) });
     };
     show('Looking at the window');
+
+    const early = ahead?.turn === task.id ? ahead : undefined;
+    ahead = undefined;
+    if (early) task.abort.signal.addEventListener('abort', () => early.abort.abort(), { once: true });
+    /** The look from before the task, when it still counts, and how much of it is as it was when the first step was worked out. */
+    let from: { observation: AgentObservation; press: boolean; exact: boolean } | undefined;
+    const lookedAhead = async (): Promise<AgentObservation | undefined> => {
+      if (!early?.second) return undefined;
+      const [first, second] = await Promise.all([early.first, early.second.seen]);
+      if (!second || second.own || host.front() !== second.window.hwnd || performance.now() - early.second.at > LOOK_AGE_MS) return undefined;
+      from = { observation: second, ...(first ? sameView(first, second, host.differences) : { press: false, exact: false }) };
+      return second;
+    };
+    let looked = false;
 
     let driver: AgentDriver | undefined;
     const hooks: AgentHooks = {
@@ -226,11 +284,13 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         // A picture only goes where the user was told pictures go.
         const { screenshot, ...withoutPicture } = observation;
         const picture = task.destinations.image ? screenshot : undefined;
+        const planned = early?.guessed.length && from?.press && from.observation === observation && !steps.length && !task.heard.length ? { look: early.look, exact: from.exact } : undefined;
         const ask = () => host.send({
           kind: 'agent-step', id: turn.id, session: task.session, task: task.task, step: id, request,
           steps: steps.map(({ action, outcome }) => ({ action, outcome })),
           observation: modelObservation(picture ? observation : withoutPicture),
           ...(picture ? { pngDataUrl: picture.pngDataUrl } : {}),
+          ...(planned && !task.heard.length ? { ahead: planned } : {}),
           ...(task.heard.length ? { heard: task.heard.map(({ text }) => text) } : {}),
         });
         // New words make the answer that is on its way out of date. Once only, or a video in the room would hold up every step.
@@ -288,7 +348,11 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     try {
       const used = driver = host.createDriver(task.destinations);
       const watched: AgentDriver = {
-        observe: signal => used.observe(signal),
+        observe: async signal => {
+          if (looked) return used.observe(signal);
+          looked = true;
+          return await lookedAhead() ?? used.observe(signal);
+        },
         userMovedMouse: () => used.userMovedMouse(),
         resetMouse: () => used.resetMouse(),
         act: async (action, observation, signal) => {
@@ -363,7 +427,8 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     /** Resolves once no task is left, which after a stop can take a moment. */
     settled: () => new Promise<void>(resolve => { if (current) waiting.add(resolve); else resolve(); }),
     /** Ends a task without a word, because the session itself is over. */
-    drop() { if (current) end(current); },
+    drop() { dropAhead(); if (current) end(current); },
+    dropAhead,
     /** The owner page is gone, and what it said with it. */
     forgetOwner() {
       setting = undefined;
@@ -420,6 +485,38 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       if (continued) task.continuedUntil = now + AGENT_CONTINUED_MS;
       task.heard = [...task.heard, { text, continued }].slice(-MAX_HEARD);
       task.step?.again?.();
+    },
+    /** The user began to speak. By the time they are done, the screen has been looked at. */
+    lookAhead(turn: string) {
+      if (current || !setting?.on || !setting.destinations?.image || ahead?.turn === turn) return;
+      dropAhead();
+      const driver = host.createDriver(setting.destinations);
+      const abort = new AbortController();
+      ahead = { turn, look: randomUUID(), driver, abort, first: driver.observe(abort.signal).catch(() => undefined), guessed: [] };
+    },
+    /** They paused. If that was the end, the task needs to know what is on the screen now. */
+    quiet(turn: string) {
+      const mine = ahead;
+      if (mine?.turn !== turn) return;
+      // One look at a time: a third one waits for the second.
+      const before = mine.second?.seen ?? mine.first;
+      const second: NonNullable<Ahead['second']> = { at: Infinity, seen: before.then(() => {
+        if (mine.abort.signal.aborted) return undefined;
+        second.at = performance.now();
+        return mine.driver.observe(mine.abort.signal);
+      }).catch(() => undefined) };
+      mine.second = second;
+    },
+    /** What they seem to have said. The first step is worked out for it, and nothing is done. */
+    async guess(turn: string, session: string, text: string) {
+      const mine = ahead;
+      if (mine?.turn !== turn || mine.guessed.includes(text) || mine.guessed.length >= MAX_GUESSES) return;
+      mine.guessed.push(text);
+      const seen = await mine.first;
+      // The task may have begun meanwhile. It asks for itself then.
+      if (ahead !== mine || mine.guessed.at(-1) !== text || !seen || seen.own) return;
+      const { screenshot, ...withoutPicture } = seen;
+      host.send({ kind: 'think-ahead', id: turn, session, look: mine.look, request: text, observation: modelObservation(screenshot ? seen : withoutPicture), ...(screenshot ? { pngDataUrl: screenshot.pngDataUrl } : {}) });
     },
     /** The user began to answer the question. */
     speech() { if (current?.question) current.question.speaking = true; },

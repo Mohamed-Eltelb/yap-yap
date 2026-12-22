@@ -5,7 +5,7 @@ import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/d
 import type { ModelObservation } from '../../electron/desktopAssistantAgentActions';
 import { createDefaultProviders } from '../services/providers/catalog';
 import type { ProviderConfig } from '../types/app';
-import { desktopAssistantAgentDestinations } from '../utils/desktopAssistantAgentOwner';
+import { desktopAssistantAgentDestinations, sameWords } from '../utils/desktopAssistantAgentOwner';
 import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS } from '../utils/useDesktopAssistant';
 
 const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), next: vi.fn(), check: vi.fn() }));
@@ -583,4 +583,58 @@ it('checks a step with the task’s own provider, and answers with nothing when 
   await check('c2');
   expect(mocks.check).toHaveBeenCalledWith(openai, question, expect.any(AbortSignal));
   expect(of('agent-reply')).toEqual([{ phase: 'agent-reply', id: 'a', task, step: 'c1', text: 'REPLY' }, { phase: 'agent-reply', id: 'a', task, step: 'c2' }]);
+});
+
+describe('a first step worked out before the sentence was over', () => {
+  const image = imageTarget('Gemini · eyes');
+  const press = '{"action":"click","element":"e1"}';
+  const think = (request: string, look = 'look-1') => act(async () => emit({ kind: 'think-ahead', id: 'a', session: 's', look, request, observation, pngDataUrl: 'data:image/png;base64,AAAA' }));
+  const run = async (guess: string, reply: string, ahead: object | undefined) => {
+    render(<Owner agent image={image} />);
+    mocks.next.mockResolvedValueOnce(reply).mockResolvedValue('{"action":"done","message":"fresh"}');
+    // The turn begins first: what is thought ahead belongs to it.
+    mocks.transcribe.mockImplementationOnce(async () => { await think(guess); return 'Mute me in the call.'; });
+    mocks.record.mockResolvedValueOnce({ cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), stop: async () => ({ blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true }) });
+    await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
+    const frame = mocks.record.mock.calls.at(-1)![2].onSpeechFrame;
+    frame(true); frame(true); frame(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
+    await act(async () => emit({ kind: 'ask', id: 'a', sees: true }));
+    await step(of('propose-task')[0].task, 'step-1', ahead ? { ahead } : {});
+    return of('agent-reply').at(-1)!.text;
+  };
+
+  it('is used at once when the words and the screen are the same', async () => {
+    expect(await run('mute me in the call', press, { look: 'look-1', exact: false })).toBe(press);
+    expect(mocks.next).toHaveBeenCalledOnce();
+    expect(of('quiet')).toHaveLength(1);
+  });
+
+  it.each<[string, string, string, object | undefined]>([
+    ['the user said more', 'Mute me', press, { look: 'look-1', exact: true }],
+    ['the user took it back', 'Mute me in the call, no', press, { look: 'look-1', exact: true }],
+    ['the screen changed', 'Mute me in the call.', press, undefined],
+    ['it was about another look', 'Mute me in the call.', press, { look: 'look-0', exact: true }],
+    ['it is an answer and the picture changed', 'Mute me in the call.', '{"action":"done","message":"You are not muted."}', { look: 'look-1', exact: false }],
+  ])('is thrown away when %s', async (_name, guess, reply, ahead) => {
+    expect(await run(guess, reply, ahead)).toContain('fresh');
+    expect(mocks.next).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<[string, string, boolean]>([
+    ['Mute me', 'mute me.', true], ['Write "hi" in this chat', 'Write hi, in this chat.', true], ['Don’t send it', "don't send it.", true], ['أغلق الصوت', 'أغلق الصوت.', true],
+    ['Am I muted?', 'Am I muted.', false], ['Set it to 1.5', 'Set it to 15', false], ["We're done", 'Were done', false], ['Mute me', "Don't mute me", false], ['Delete it', 'Delete it all', false], ['Send $5', 'Send $50', false],
+  ])('takes "%s" and "%s" for the same request: %s', (one, other, expected) => { expect(sameWords(one, other)).toBe(expected); });
+
+  it('is stopped with the session, and not begun when tasks are off', async () => {
+    const view = render(<Owner agent image={image} />);
+    mocks.next.mockImplementation(() => new Promise(() => {}));
+    await think('mute me');
+    const signal = mocks.next.mock.calls[0][4] as AbortSignal;
+    await act(async () => emit({ kind: 'cancel', id: 'a', session: 's' }));
+    expect(signal.aborted).toBe(true);
+    view.rerender(<Owner agent={false} image={image} />);
+    await think('mute me');
+    expect(mocks.next).toHaveBeenCalledOnce();
+  });
 });

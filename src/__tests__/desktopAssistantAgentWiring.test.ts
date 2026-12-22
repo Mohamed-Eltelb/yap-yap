@@ -166,6 +166,26 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
   });
   afterEach(() => { dispose?.(); dispose = undefined; vi.useRealTimers(); });
 
+  it('looks and thinks ahead while the user speaks, for what needs the screen and for nothing else', async () => {
+    const t = setup('on');
+    t.tell({ phase: 'agent-setting', on: true, destinations: { ...TO, image: 'Groq · eyes' } });
+    const speak = async (text: string) => {
+      const id = t.turnId();
+      t.tell({ phase: 'listening', id });
+      for (const msg of [{ phase: 'speech' }, { phase: 'quiet' }, { phase: 'guess', text }]) t.tell({ ...msg, id });
+      await flush();
+      return id;
+    };
+    const id = await speak('open sound settings');
+    expect(t.driver.observe).toHaveBeenCalled();
+    expect(t.of('think-ahead')).toEqual([]);
+    t.tell({ phase: 'guess', id, text: 'Mute me.' });
+    await flush();
+    expect(t.of('think-ahead')).toEqual([expect.objectContaining({ id, request: 'Mute me.' })]);
+    expect(t.driver.act).not.toHaveBeenCalled();
+    expect(t.state().phase).toBe('listening');
+  });
+
   it.each(['on', 'off'] as const)('asks the owner about what one click cannot do when the setting is %s, without dropping the speech', async setting => {
     // Only the first holds a second thing to do, which the owner must not drop.
     for (const [text, several] of [['click Search then type hello', true], ['click Send', undefined]] as const) {

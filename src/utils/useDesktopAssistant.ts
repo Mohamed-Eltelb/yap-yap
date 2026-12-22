@@ -17,6 +17,10 @@ export const ASSISTANT_QUIET_LEAD_IN_MS = 15_000;
 export const ASSISTANT_END_OF_SPEECH_MS = 950;
 /** With tasks on, the microphone stays open after a short pause, so a request that goes on is not cut off. */
 export const ASSISTANT_SHORT_PAUSE_MS = 550;
+/** A pause of this length may be the end. Yap Yap looks at the screen again. */
+const ASSISTANT_QUIET_MS = 120;
+/** After this long, words that end like a sentence are taken for all of it, and after the second time any words are. */
+const ASSISTANT_GUESS_MS = [200, 400] as const;
 const ASSISTANT_MIN_VOICED_FRAMES = 3;
 export const ASSISTANT_MAX_RECORDING_MS = 90_000;
 
@@ -63,6 +67,8 @@ interface Turn {
   more?: string;
   max?: ReturnType<typeof setTimeout>;
   idle?: ReturnType<typeof setTimeout>;
+  /** Watches for a pause while they speak. */
+  pauses?: ReturnType<typeof setInterval>;
   voicedFrames: number;
 }
 
@@ -118,7 +124,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
     const commandApproval = () => (history.slice(-RECENT).some(entry => entry.fromScreen) ? 'ask' : latest.current.commandApproval ?? 'ask');
     /** The user said "Not now" to the offer, so for the rest of this session the assistant answers in words. */
     let declined = false;
-    const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current);
+    const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current, previous);
     /** Hears what is said between the end of a request and the end of its task. */
     const ears = createDesktopAssistantEars(() => latest.current, text => {
       const task = agent.running();
@@ -130,12 +136,14 @@ export function useDesktopAssistant(options: AssistantOptions) {
       clearTimeout(current.idle);
       clearTimeout(current.max);
     };
+    const stopGuessing = (current: Turn) => { clearInterval(current.pauses); current.pauses = undefined; };
     const cancel = (keepEars = false) => {
       const current = turn;
       turn = undefined;
       if (!keepEars) void ears.stop();
       if (!current) return;
       current.abort.abort();
+      stopGuessing(current);
       clearTimers(current);
       current.recorder?.cancel();
       current.live?.abort();
@@ -166,6 +174,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
           dictionaryWords: latest.current.dictionaryWords,
         }, current.abort.signal)).text.trim();
         if (turn !== current || current.abort.signal.aborted) return;
+        stopGuessing(current);
         if (!text) bridge?.ownerUpdate({ id: current.id, phase: 'empty-turn' });
         else if (text.length > 1000) bridge?.ownerUpdate({ id: current.id, phase: 'too-long' });
         else {
@@ -217,6 +226,19 @@ export function useDesktopAssistant(options: AssistantOptions) {
         if (remaining <= 0) void finish(current, picked);
         else current.idle = setTimeout(finishAfterPause, remaining);
       };
+      let quiet = false;
+      let guessed = '';
+      /** The answer is worked out while it is not clear yet whether they are done. It counts only when they were. */
+      const watchPauses = () => {
+        if (turn !== current) { stopGuessing(current); return; }
+        const pause = performance.now() - lastVoice;
+        if (pause < ASSISTANT_QUIET_MS) { quiet = false; return; }
+        if (!quiet) { quiet = true; bridge?.ownerUpdate({ id, phase: 'quiet' }); }
+        const text = pause >= ASSISTANT_GUESS_MS[0] ? live?.soFar?.().slice(0, 1001) ?? '' : '';
+        if (!text || text.length > 1000 || text === guessed || (pause < ASSISTANT_GUESS_MS[1] && !/[.?!؟。！？।]["'”’»)]*$/u.test(text))) return;
+        guessed = text;
+        bridge?.ownerUpdate({ id, phase: 'guess', text });
+      };
       const onSpeechFrame = (voiced: boolean) => {
         if (turn !== current || current.phase !== 'listening') return;
         speaking = voiced;
@@ -227,6 +249,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         lastVoice = now;
         if (++current.voicedFrames === ASSISTANT_MIN_VOICED_FRAMES) {
           if (latest.current.agent !== undefined) bridge?.ownerUpdate({ id, phase: 'speech' });
+          if (latest.current.agent) current.pauses = setInterval(watchPauses, 50);
           current.idle = setTimeout(finishAfterPause, pauseMs());
           current.max = setTimeout(() => void finish(current, picked), ASSISTANT_MAX_RECORDING_MS);
         }

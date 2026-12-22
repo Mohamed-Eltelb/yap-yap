@@ -412,6 +412,21 @@ describe('elevenlabs live adapter', () => {
     await expect(p2).rejects.toThrow('Insufficient audio activity');
   });
 
+  it('tells what it has understood so far', () => {
+    const stub = createElectronSocketStub();
+    vi.stubGlobal('window', { yapyap: { isElectron: true, platform: 'win32', apiWebSocket: stub.apiWebSocket } });
+    const session = startElevenLabsLive(makeElevenLabs(), {})!;
+    const says = (message_type: string, text: string) => stub.emit({ type: 'message', data: JSON.stringify({ message_type, text }) });
+    stub.emit({ type: 'open' });
+    expect(session.soFar!()).toBe('');
+    says('partial_transcript', 'Mute my');
+    says('partial_transcript', 'Mute my mic.');
+    expect(session.soFar!()).toBe('Mute my mic.');
+    says('committed_transcript', 'Mute my mic.');
+    says('partial_transcript', 'And');
+    expect(session.soFar!()).toBe('Mute my mic. And');
+  });
+
   it('resolves finish immediately when committed text already arrived with no remaining audio', async () => {
     const stub = createElectronSocketStub();
     vi.stubGlobal('window', {

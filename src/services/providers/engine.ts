@@ -2274,11 +2274,13 @@ const withoutTools = new Set<string>();
 /** A whole picture, laid out by the text model: the first step, with all others after it. */
 /** The last whole picture, so that a part of it can be changed, also in a later request. */
 let lastDrawing: { app: string; what: string; change?: string; plan: string; canvas: DrawingCanvas; size: string } | undefined;
+/** A step worked out before the user has finished speaking. `used`: to be called when it is really taken. */
+export type StepAhead = { used?(): void };
 /** What the last step of a picture says in the history. */
 const DRAWING_DONE = 'The picture is finished';
 const drawingIn = (app: string, picture: AssistantPicture | undefined) => (picture && lastDrawing?.app === app && lastDrawing.size === `${picture.across} ${picture.down}` ? lastDrawing : undefined);
 
-async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, picture: AssistantPicture | undefined, pngDataUrl: string, { elements, window }: Pick<ModelObservation, 'elements' | 'window'>, task: unknown, signal: AbortSignal): Promise<string> {
+async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, picture: AssistantPicture | undefined, pngDataUrl: string, { elements, window }: Pick<ModelObservation, 'elements' | 'window'>, task: unknown, signal: AbortSignal, ahead?: StepAhead): Promise<string> {
   const size = `${picture?.across} ${picture?.down}`;
   const found = call.name === 'draw_picture' ? await assistantDrawing(call, picture, pngDataUrl).catch(() => undefined) : undefined;
   const before = drawingIn(window.process, picture);
@@ -2295,7 +2297,9 @@ async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, pic
     for (let attempt = 0; attempt < 2 && !actions; attempt++) {
       const plan = await callLlm(planner, DRAWING_PROMPT, user, false, signal, 'error');
       actions = drawingActions(plan, wanted.canvas, controls);
-      if (actions) lastDrawing = { app: window.process, what: wanted.what, ...(last ? { change } : {}), plan, canvas: wanted.canvas, size };
+      const made = { app: window.process, what: wanted.what, ...(last ? { change } : {}), plan, canvas: wanted.canvas, size };
+      if (actions && ahead) ahead.used = () => { lastDrawing = made; };
+      else if (actions) lastDrawing = made;
     }
     // The model that looks at it next only knows from the steps that nothing is left to do.
     const end = actions?.at(-1);
@@ -2308,7 +2312,7 @@ async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, pic
 }
 
 /** The next step of a model that sees the screen and works it through tools. Undefined when this model does not take tools. */
-async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssistantImageTarget, input: { steps: readonly unknown[]; observation: Omit<ModelObservation, 'screenshot'> } & Record<string, unknown>, pngDataUrl: string | undefined, size: { width: number; height: number } | undefined, signal: AbortSignal): Promise<string | undefined> {
+async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssistantImageTarget, input: { steps: readonly unknown[]; observation: Omit<ModelObservation, 'screenshot'> } & Record<string, unknown>, pngDataUrl: string | undefined, size: { width: number; height: number } | undefined, signal: AbortSignal, ahead?: StepAhead): Promise<string | undefined> {
   const { provider } = target;
   const id = `${target.base} ${target.model}`;
   if (withoutTools.has(id)) return undefined;
@@ -2342,7 +2346,7 @@ async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssista
       if (response.ok) {
         const calls = assistantToolCalls(format, await response.json());
         signal.throwIfAborted();
-        if (calls[0]?.name === 'draw_picture' || calls[0]?.name === 'change_picture') return await planDrawing(planner, calls[0], picture, pngDataUrl ?? '', input.observation, input.task, signal);
+        if (calls[0]?.name === 'draw_picture' || calls[0]?.name === 'change_picture') return await planDrawing(planner, calls[0], picture, pngDataUrl ?? '', input.observation, input.request, signal, ahead);
         const reply = assistantToolReply(calls, picture);
         if (reply) return reply;
       } else {
@@ -2371,6 +2375,7 @@ export async function nextDesktopAssistantAgentStep(
   heard: readonly string[] = [],
   /** The model that sees. It works with tools, also for a step without a picture. */
   sees?: DesktopAssistantImageTarget,
+  ahead?: StepAhead,
 ): Promise<string> {
   signal.throwIfAborted();
   // Earlier answers and the screen are data, so they travel in the user message and never in the system prompt.
@@ -2378,7 +2383,7 @@ export async function nextDesktopAssistantAgentStep(
   if (sees) {
     const { screenshot, ...seen } = observation;
     const stop = AbortSignal.any([signal, AbortSignal.timeout(AGENT_STEP_TIMEOUT_MS)]);
-    const reply = await nextStepWithTools(provider, sees, { request: task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop);
+    const reply = await nextStepWithTools(provider, sees, { request: task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop, ahead);
     stop.throwIfAborted();
     if (reply !== undefined) return reply;
   }

@@ -2,7 +2,7 @@
 // frozen copy of them for each task, so changing the settings never redirects a task that has started.
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type StepAhead } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 import { quietAssistantEars } from './desktopAssistantEars';
 import { takeMicrophoneLease } from './microphoneLease';
@@ -75,8 +75,26 @@ type Frozen = {
   request?: AbortController;
 };
 
-export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUpdate) => void, options: () => AgentOwnerOptions) {
+/**
+ * The same request. Live text and the final one differ in capitals and punctuation, which must not matter. What changes the
+ * meaning does: "1.5" and "15", "we're" and "were", and a question, for which nothing may be pressed.
+ */
+export const sameWords = (one: string, other: string) => {
+  const plain = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[‘’]/g, "'")
+    .replace(/(?<![\p{L}\p{N}])[^\p{L}\p{M}\p{N}\s]+|[^\p{L}\p{M}\p{N}\s]+(?![\p{L}\p{N}])/gu, ' ').replace(/\s+/g, ' ').trim();
+  const asks = (text: string) => /[?؟？]/u.test(text);
+  return asks(one) === asks(other) && plain(one) === plain(other);
+};
+/** A reply that speaks to the user needs a screen that is exactly as it was. What it presses is compared before the press. */
+const speaks = (reply: string) => { try { return ['done', 'ask_user', 'hand_over'].includes((JSON.parse(reply) as { action?: string }).action ?? ''); } catch { return true; } };
+
+/** The first step for words that may still go on. It is used only when they were all of the request. */
+type Guess = StepAhead & { look: string; request: string; to: string; abort: AbortController; reply: Promise<string | undefined> };
+
+export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUpdate) => void, options: () => AgentOwnerOptions, previous: () => Previous = () => []) {
   const tasks = new Map<string, Frozen>();
+  let guess: Guess | undefined;
+  const dropGuess = () => { guess?.abort.abort(); guess = undefined; };
   /** What main was told last: OFF, or the destinations. */
   let said: string | undefined;
   let confirming: { task: string; nonce: string } | undefined;
@@ -89,6 +107,31 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
   }
   const forgetAll = () => { for (const task of [...tasks.keys()]) forget(task); };
 
+  function thinkAhead(event: Extract<AssistantOwnerEvent, { kind: 'think-ahead' }>) {
+    dropGuess();
+    const { agent, answerProvider, imageModel } = options();
+    const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
+    if (!agent || !answerProvider || !destinations || !imageModel || !('target' in imageModel)) return;
+    const { target } = imageModel;
+    const abort = new AbortController();
+    const made: Guess = guess = { look: event.look, request: event.request, to: JSON.stringify(destinations), abort, reply: Promise.resolve(undefined) };
+    made.reply = nextDesktopAssistantAgentStep(answerProvider, event.request, [], event.observation, abort.signal, previous(),
+      event.pngDataUrl ? { target, pngDataUrl: event.pngDataUrl } : undefined, [], target, made).catch(() => undefined);
+  }
+
+  /** The reply that is on its way already, when it is for this request and this screen. */
+  async function plannedReply(event: Extract<AssistantOwnerEvent, { kind: 'agent-step' }>, frozen: Frozen, signal: AbortSignal): Promise<string | undefined> {
+    const made = guess;
+    guess = undefined;
+    if (!made) return undefined;
+    if (made.look !== event.ahead?.look || made.to !== JSON.stringify(frozen.destinations) || !sameWords(made.request, event.request)) { made.abort.abort(); return undefined; }
+    signal.addEventListener('abort', () => made.abort.abort(), { once: true });
+    const reply = await made.reply;
+    if (reply === undefined || (!event.ahead.exact && speaks(reply))) return undefined;
+    made.used?.();
+    return reply;
+  }
+
   async function answerStep(event: Extract<AssistantOwnerEvent, { kind: 'agent-step' }>) {
     const reply = (text?: string) => send({ phase: 'agent-reply', id: event.id, task: event.task, step: event.step, ...(text !== undefined ? { text } : {}) });
     const frozen = tasks.get(event.task);
@@ -97,7 +140,9 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     const request = frozen.request = new AbortController();
     let text: string | undefined;
     try {
-      text = await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
+      text = await plannedReply(event, frozen, request.signal);
+      request.signal.throwIfAborted();
+      text ??= await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
         event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl } : undefined, event.heard, frozen.image);
     } catch { /* main says that there was no answer */ }
     if (!request.signal.aborted) reply(text);
@@ -121,7 +166,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       if (agent === undefined && said === undefined) return;
       if (agent !== true) {
         // Stops this page's own request at once, without waiting for main.
-        if (said !== undefined && said !== OFF) forgetAll();
+        if (said !== undefined && said !== OFF) { dropGuess(); forgetAll(); }
         if (said !== OFF) send({ phase: 'agent-setting', on: false });
         said = OFF;
         return;
@@ -156,10 +201,13 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       return true;
     },
     onEvent(event: AssistantOwnerEvent) {
+      // The words it was for went somewhere else, or were none.
+      if (['start', 'pause', 'discard-speech'].includes(event.kind) || (event.kind === 'ask' && !event.sees)) dropGuess();
       if (event.kind === 'agent-step') void answerStep(event);
+      else if (event.kind === 'think-ahead') thinkAhead(event);
       else if (event.kind === 'agent-check') void answerCheck(event);
       else if (event.kind === 'agent-end') forget(event.task);
-      else if (event.kind === 'cancel') forgetAll();
+      else if (event.kind === 'cancel') { dropGuess(); forgetAll(); }
       else if (event.kind === 'enable-agent' && tasks.has(event.task) && options().agent !== undefined) {
         confirming = { task: event.task, nonce: event.nonce };
         if (options().agent) this.settingChanged();
@@ -168,6 +216,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     },
     /** This page no longer owns the assistant. */
     stop() {
+      dropGuess();
       forgetAll();
       if (said !== undefined && said !== OFF) send({ phase: 'agent-setting', on: false });
     },

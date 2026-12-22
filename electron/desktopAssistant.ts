@@ -29,7 +29,7 @@ import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } 
 import { nativeWindowId } from './windowFocus';
 import { cursorPosition, foregroundWindow, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
-import { agentInputSettled, createWindowsAgentDriver, releaseAgentHelpers } from './desktopAssistantAgentDriver';
+import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask, isClearWord, type AgentView } from './desktopAssistantAgentTask';
 import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
 import { captureWindow, changeWatch, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
@@ -55,6 +55,9 @@ const DESKTOP_ASSISTANT_ANSWER_MAX = 3_500;
 const WAITING = 'Waiting for your answer';
 /** How long a mark the user asked for stays, unless they remove it. The window may scroll under it. */
 const HIGHLIGHT_MS = 20_000;
+const YES_TO_OFFER = /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i;
+/** Requests that begin with a look at the screen, where a model can see. */
+const looksFirst = (kind: string) => ['ask', 'open-app', 'highlight', 'click', 'click-unavailable'].includes(kind);
 /** Main-process cap on started commands for one spoken question. */
 const DESKTOP_ASSISTANT_COMMAND_STEPS = 4;
 type CommandTurn = {
@@ -171,6 +174,12 @@ export function createDesktopAssistant(deps: {
       if (passive && overlay.isFocused()) overlay.blur();
     },
     showPointer: own => pointer.show(own),
+    front: foregroundWindow,
+    differences: (before, now) => {
+      const watch = changeWatch(before, MAX_PATCH_DIFFERENCE);
+      watch(now); // It tells what has come to rest, so it has to see it twice.
+      return watch(now);
+    },
     createDriver: destinations => deps.agentDriver ?? createWindowsAgentDriver({
       ownWindow: hwnd => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && nativeWindowId(window.getNativeWindowHandle()) === hwnd),
       captureWindow, patchDifference, changeWatch, coverAreas,
@@ -1136,7 +1145,16 @@ export function createDesktopAssistant(deps: {
     }
     if (!state || !started) return;
     if (msg.id !== state.id) return;
-    if (msg.phase === 'speech') { if (state.phase === 'listening') agentTask.speech(); return; }
+    if (msg.phase === 'speech' || msg.phase === 'quiet' || msg.phase === 'guess') {
+      if (msg.phase === 'speech' && state.phase === 'listening') agentTask.speech();
+      // An answer to a question, or a question about a marked area, needs no look at the screen.
+      if (!session || working || attachment || agentTask.active() || !agentTask.sees() || (state.phase !== 'listening' && state.phase !== 'thinking') || turnRequest) return;
+      if (msg.phase === 'speech') agentTask.lookAhead(state.id);
+      else if (msg.phase === 'quiet') agentTask.quiet(state.id);
+      else if (typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim() && looksFirst(desktopAssistantRequest(msg.text).kind)
+        && !isClearWord(msg.text, !blocks.visible()) && !(offered && YES_TO_OFFER.test(msg.text.trim()))) void agentTask.guess(state.id, session, msg.text.trim());
+      return;
+    }
     const id = state.id;
     if (regionAnswerId === id && msg.phase !== 'region-answered') return;
     if (msg.phase === 'image-target') {
@@ -1211,7 +1229,7 @@ export function createDesktopAssistant(deps: {
       turnRequest = msg.text.trim();
       turnApproval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
       commandTurn = { id, session, request: turnRequest, attempts: new Set(), steps: [] };
-      if (offered?.id === id && /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i.test(msg.text.trim())) {
+      if (offered?.id === id && YES_TO_OFFER.test(msg.text.trim())) {
         acceptOffer(id, offered.token);
         return;
       }
@@ -1228,7 +1246,8 @@ export function createDesktopAssistant(deps: {
       // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
       const request = desktopAssistantRequest(msg.text);
       // It looks first, and works from what it sees. Only what never needs the screen has a shorter way.
-      if (agentTask.sees() && ['ask', 'open-app', 'highlight', 'click', 'click-unavailable'].includes(request.kind)) { askOwner(id, { sees: true }); return; }
+      if (agentTask.sees() && looksFirst(request.kind)) { askOwner(id, { sees: true }); return; }
+      agentTask.dropAhead();
       // What one click cannot do may be a task. The owner answers with a task, or with the offer to turn tasks on.
       const tasks = agentTask.known();
       const asTask = request.kind === 'click-unavailable' && 'task' in request && tasks;

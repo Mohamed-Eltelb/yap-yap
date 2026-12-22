@@ -12,5 +12,7 @@ export interface LiveTranscription {
   finish(): Promise<string>; // resolves trimmed final transcript
   /** Audio the provider has not finalized yet, in milliseconds. Read before finish(). */
   pendingAudioMs?(): number;
+  /** What it has understood until now, while the user is still speaking. Not every provider says so. */
+  soFar?(): string;
   abort(): void; // idempotent, closes the socket
 }

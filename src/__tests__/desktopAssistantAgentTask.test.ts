@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentActResult, AgentDriver } from '../../electron/desktopAssistantAgent';
 import type { AgentObservation } from '../../electron/desktopAssistantAgentActions';
-import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, type AgentTaskHost, type AgentView } from '../../electron/desktopAssistantAgentTask';
+import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, type AgentTaskHost, type AgentView, sameView } from '../../electron/desktopAssistantAgentTask';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent } from '../../electron/desktopAssistantProtocol';
 
 const TO: AgentDestinations = { text: 'Groq · model-a' };
@@ -48,6 +48,8 @@ function setup() {
     setPassive: vi.fn((passive: boolean) => { log.push(passive ? 'passive' : 'focusable'); }),
     showPointer: vi.fn((_own: boolean) => {}),
     createDriver: vi.fn((_to: AgentDestinations): AgentDriver => driver),
+    front: vi.fn(() => '999'),
+    differences: vi.fn((): { x: number; y: number }[] => []),
     handBack: vi.fn(),
     pauseIdle: vi.fn(),
     resumeIdle: vi.fn(),
@@ -598,4 +600,90 @@ it('has its own pointer only while it works with the mouse', async () => {
   again.agent.stop();
   await again.flush();
   expect(again.host.showPointer.mock.calls.at(-1)?.[0]).toBe(false);
+});
+
+describe('while the user is still speaking', () => {
+  const shot = () => ({ pngDataUrl: 'data:image/png;base64,AAAA', width: 100, height: 100, window: { left: 0, top: 0, right: 100, bottom: 100 } });
+  const seen = (more: Partial<AgentObservation> = {}): AgentObservation => ({ ...observation(), screenshot: shot(), ...more });
+  /** Speaks, pauses, and says all of it: the looks give `first` and `second`. */
+  const spoken = async (first: AgentObservation | undefined, second: AgentObservation | undefined, between?: (t: ReturnType<typeof setup>) => void | Promise<void>) => {
+    const t = setup();
+    t.setting(true, WITH_IMAGE);
+    t.driver.observe.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    t.agent.lookAhead('turn-1');
+    t.agent.quiet('turn-1');
+    await t.agent.guess('turn-1', 'session-1', 'mute me');
+    await t.flush();
+    await between?.(t);
+    t.propose('task-1', WITH_IMAGE);
+    await t.flush();
+    return t;
+  };
+
+  it('has the first step worked out, and shows and presses nothing', async () => {
+    const t = setup();
+    t.setting(true, WITH_IMAGE);
+    t.driver.observe.mockResolvedValue(seen());
+    t.agent.lookAhead('turn-1');
+    await t.agent.guess('turn-1', 'session-1', 'mute me');
+    expect(t.of('think-ahead')).toEqual([expect.objectContaining({ request: 'mute me', pngDataUrl: shot().pngDataUrl })]);
+    expect(t.host.showStep).not.toHaveBeenCalled();
+    expect(t.host.showPointer).not.toHaveBeenCalled();
+    expect(t.driver.act).not.toHaveBeenCalled();
+    expect(t.agent.active()).toBe(false);
+  });
+
+  it('begins with the look from the pause, and says that nothing changed', async () => {
+    const t = await spoken(seen(), seen());
+    expect(t.driver.observe).toHaveBeenCalledTimes(2);
+    expect(t.step().ahead).toEqual({ look: t.of('think-ahead')[0].look, exact: true });
+  });
+
+  it.each<[string, AgentObservation, { exact: boolean } | undefined]>([
+    ['a switch was turned over', seen({ elements: observation().elements.map(e => ({ ...e, on: true })) }), undefined],
+    ['a control is new', seen({ elements: [...observation().elements, { ...observation().elements[0], id: 'e99' }] }), undefined],
+    ['only a counter went on', seen({ window: { ...observation().window, title: '(2) General - Discord' } }), undefined],
+  ])('does not use it when %s', async (_name, second, expected) => {
+    expect((await spoken(seen(), second)).step().ahead).toEqual(expected);
+  });
+
+  it('allows only a press when a number in a name or the picture is different', async () => {
+    const at = (minute: number) => seen({ elements: observation().elements.map((e, i) => (i ? e : { ...e, name: `Call 0:${minute}` })) });
+    expect((await spoken(at(12), at(13))).step().ahead).toMatchObject({ exact: false });
+    expect(sameView(seen(), seen(), () => [{ x: 50, y: 50 }])).toEqual({ press: true, exact: false });
+  });
+
+  it('looks again when another window is in front, or the look is too old', async () => {
+    const other = await spoken(seen(), seen(), t => { t.host.front.mockReturnValue('5'); });
+    expect(other.driver.observe).toHaveBeenCalledTimes(3);
+    expect(other.step()).not.toHaveProperty('ahead');
+    const old = await spoken(seen(), seen(), async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    expect(old.driver.observe).toHaveBeenCalledTimes(3);
+  });
+
+  it('sends nothing without the setting or a model that sees, for an older turn, or once it was dropped', async () => {
+    for (const prepare of [(t: ReturnType<typeof setup>) => t.setting(false), (t: ReturnType<typeof setup>) => t.setting(true)]) {
+      const t = setup();
+      prepare(t);
+      t.agent.lookAhead('turn-1');
+      await t.agent.guess('turn-1', 'session-1', 'mute me');
+      t.nothingLookedAt();
+    }
+    const t = setup();
+    t.setting(true, WITH_IMAGE);
+    t.agent.lookAhead('turn-1');
+    await t.agent.guess('turn-0', 'session-1', 'mute me');
+    const late = t.agent.guess('turn-1', 'session-1', 'mute me');
+    t.agent.drop();
+    await late;
+    expect(t.of('think-ahead')).toEqual([]);
+  });
+
+  it('asks for at most two guesses in one sentence', async () => {
+    const t = setup();
+    t.setting(true, WITH_IMAGE);
+    t.agent.lookAhead('turn-1');
+    for (const text of ['a', 'a', 'a b', 'a b c', 'a b c d']) await t.agent.guess('turn-1', 'session-1', text);
+    expect(t.of('think-ahead').map(event => event.request)).toEqual(['a', 'a b']);
+  });
 });

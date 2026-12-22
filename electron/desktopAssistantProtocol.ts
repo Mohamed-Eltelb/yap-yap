@@ -73,7 +73,11 @@ export type AssistantOwnerEvent =
   /** Ask the task's frozen provider for the next action. `step` comes back with the reply. */
   | { kind: 'agent-step'; id: string; session: string; task: string; step: string; request: string; steps: AgentStep[]; observation: ModelObservation; pngDataUrl?: string;
       /** Picked up by the microphone while the task works. */
-      heard?: string[] }
+      heard?: string[];
+      /** A think-ahead was about this window, which has not changed in a way that matters to a press. `exact`: nor in any other. */
+      ahead?: { look: string; exact: boolean } }
+  /** The user has gone quiet and may be done: work out the first step for these words. It counts only when they were all of them. */
+  | { kind: 'think-ahead'; id: string; session: string; look: string; request: string; observation: ModelObservation; pngDataUrl?: string }
   /** Ask the same provider whether the user's words asked for a step. The answer is an agent-reply too. */
   | { kind: 'agent-check'; id: string; session: string; task: string; step: string; question: AskedQuestion }
   /** The task is over, however it ended: stop its request and forget its frozen provider. */
@@ -85,6 +89,10 @@ export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
   /** The user really began to speak, not only a click or a cough. Sent only where tasks are possible. */
   | { phase: 'speech'; id: string }
+  /** The user has paused, and may be done. */
+  | { phase: 'quiet'; id: string }
+  /** What they seem to have said until this pause. Nothing is done because of it. */
+  | { phase: 'guess'; id: string; text: string }
   | ({ phase: 'level' } & AssistantMicLevel)
   | { phase: 'answered' | 'answer-preview' | 'region-answered'; id: string; text: string }
   | { phase: 'image-target'; id: string; destination?: string; reason?: string }

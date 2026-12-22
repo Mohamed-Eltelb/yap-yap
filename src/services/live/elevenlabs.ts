@@ -124,6 +124,7 @@ export function startElevenLabsLive(
   let socket: QueuedSocket | undefined;
   let bufferedChunks: Int16Array[] = [];
   const transcripts: string[] = [];
+  let partial = '';
   let uncommittedSamples = 0;
   let pendingCommits = 0;
   let paused = false;
@@ -244,7 +245,13 @@ export function startElevenLabsLive(
         return;
       }
 
+      if (payload.message_type === 'partial_transcript') {
+        partial = typeof payload.text === 'string' ? payload.text.trim() : '';
+        return;
+      }
+
       if (payload.message_type === 'committed_transcript') {
+        partial = '';
         const part = typeof payload.text === 'string' ? payload.text.trim() : '';
         if (part) {
           transcripts.push(part);
@@ -348,6 +355,8 @@ export function startElevenLabsLive(
       const buffered = bufferedChunks.reduce((total, chunk) => total + chunk.length, 0);
       return ((uncommittedSamples + buffered) / ELEVENLABS_SAMPLE_RATE) * 1000;
     },
+
+    soFar: () => [...transcripts, partial].join(' ').trim(),
 
     finish() {
       if (finishPromise) return finishPromise;
