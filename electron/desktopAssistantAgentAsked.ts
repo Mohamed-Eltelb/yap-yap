@@ -36,6 +36,8 @@ export type AskedQuestion = {
   answer?: { question: string; reply: string };
   /** Names of things on the screen that the user clicked when asked which one they meant. Screen text, so never quoted as their words. */
   chose?: string[];
+  /** The files that fit their words as well, as they stand on the screen, when nobody asked the user which one. */
+  among?: string[];
 };
 
 // --- The step ----------------------------------------------------------------------------------------------------------
@@ -218,7 +220,13 @@ export function meantReply(reply: unknown, count: number): number[] {
 }
 
 /** It cannot be brought back then, which is more than "delete it" says. */
-const FOR_GOOD = /\bpermanent|\bforever\b|\bfor good\b|\bcan ?(?:no|')t be (?:undone|recovered|restored)|endg[uü]ltig|d[eé]finitiv|permanente|kal[ıi]c[ıi]|навсегда|نهائي/iu;
+const FOR_GOOD = /\bpermanent|\bforever\b|\bfor good\b|\bcan ?(?:no|')t be (?:undone|recovered|restored)|endg[uü]ltig|\btrwale|完全に|永久|彻底|徹底|영구|d[eé]finitiv|permanente|kal[ıi]c[ıi]|навсегда|نهائي/iu;
+
+const ABOUT_DELETING = /delet|eras|\bremov|trash|recycl|lösch|supprim|borrar|elimin|exclu|\bsil|usu[nw]|удал|حذف|مسح|削除|删除|刪除|삭제/iu;
+
+/** Whether a file would be gone although the user only asked to delete it. They count on the Recycle Bin. */
+export const losesFile = (observation: AgentObservation, said: readonly string[]): boolean =>
+  /^explorer(?:\.exe)?$/i.test(observation.window.process) && deletesForGood(observation) && ABOUT_DELETING.test(askedDialog(observation)) && !said.some((text) => FOR_GOOD.test(text));
 
 /** What OneDrive throws away waits in its own recycle bin. */
 export const deletesForGood = ({ window, elements }: AgentObservation): boolean => {
@@ -240,16 +248,26 @@ export function similarFiles(action: AgentAction, { window, elements }: AgentObs
   return alike.length > 1 && new Set(alike.map((e) => e.name)).size === alike.length ? alike.sort((a, b) => a.bounds.top - b.bounds.top || a.bounds.left - b.bounds.left) : [];
 }
 
-/** Whether a small window that came up after a deletion only asks about that same deletion. */
-export function confirmsDeletion({ window, elements }: AgentObservation, said: readonly string[]): boolean {
-  if (elements.length > 40) return false;
+/** What a small window says, for the check: a question about deleting can be in its text and not in its title. */
+export const askedDialog = ({ window, elements }: AgentObservation): string =>
+  (elements.length > 40 ? '' : shown([...new Set([window.title, ...elements.flatMap((e) => (e.editable ? [] : [e.context ?? '', e.name]))].filter((text) => text.trim()))].join(' | '), TEXT_CHARS));
+
+/**
+ * Whether this is the question of Windows itself about the files that were just deleted, and the press says yes to it. Only
+ * that needs no check: any other window that comes up after a deletion can want money or send something.
+ */
+export function confirmsDeletion(pressed: AgentElement | undefined, { window, elements }: AgentObservation, said: readonly string[], names: readonly string[]): boolean {
+  if (elements.length > 40 || !/^explorer(?:\.exe)?$/i.test(window.process) || !pressed || !/^(?:yes|ok|delete|move|move to (?:the )?recycle bin)$/i.test(judgedText(pressed.name))) return false;
   const texts = [window.title, ...elements.flatMap((e) => [e.name, e.context ?? ''])].join(' ');
-  return (!deletesForGood({ window, elements } as AgentObservation) || said.some((text) => FOR_GOOD.test(text))) && (!SEVERAL.test(judgedText(texts)) || said.some((text) => SAID_SEVERAL.test(text)));
+  const plain = judgedText(texts).toLowerCase();
+  return /recycle bin/.test(plain) && ((names.length > 0 && names.every((name) => plain.includes(judgedText(name).toLowerCase().replace(/\.[\p{L}\p{N}]{1,5}$/u, ''))))
+    // Without a name in it, "this file" is the one that was just deleted.
+    || !/["“”‘]|[^\s.]\.[a-z][a-z0-9]{1,4}\b/.test(plain)) && (!deletesForGood({ window, elements } as AgentObservation) || said.some((text) => FOR_GOOD.test(text))) && (!SEVERAL.test(judgedText(texts)) || said.some((text) => SAID_SEVERAL.test(text)));
 }
 
 /** The question for a step nobody clearly asked for: "Shall I click Pay now in Chrome?" */
 export function agentQuestion(action: AgentAction, observation: AgentObservation): string {
-  if (action.action === 'click' && deletesForGood(observation)) return 'This deletes it for good, without the Recycle Bin. Shall I go on?';
+  if (action.action === 'click' && deletesForGood(observation) && ABOUT_DELETING.test(askedDialog(observation))) return 'This deletes it for good. Shall I go on?';
   const effect = 'effect' in action && action.effect ? shown(action.effect, 120) : '';
   const nameless = action.action === 'click_at' || action.action === 'draw' || (action.action === 'click' && !observation.elements.find((e) => e.id === action.element)?.name.trim());
   const step = nameless && effect ? effect : describeAgentAction(action, observation, 'approval');

@@ -332,9 +332,17 @@ describe('a press that would undo an earlier one', () => {
 
   it('switches back when the user says so meanwhile', async () => {
     let heard: readonly AgentHeard[] = SILENCE;
-    const t = discord([press('e1'), async () => { heard = [{ text: 'no, unmute me', continued: false }]; return press('e2', 'Unmute'); }, press('e2', 'Unmute'), done('ok')], { heard: () => heard, asked: vi.fn(async () => NOT_ASKED) });
-    await t.run();
-    expect(t.presses).toEqual(['e1', 'e2']);
+    const run = async (answer: string | undefined) => {
+      heard = SILENCE;
+      const ask = vi.fn(async () => answer);
+      const t = discord([press('e1'), async () => { heard = [{ text: 'no, unmute me', continued: false }]; return press('e2', 'Unmute'); }, press('e2', 'Unmute'), done('ok')], { heard: () => heard, ask, asked: vi.fn(async (q: AskedQuestion) => (q.answer ? JSON.stringify({ verdict: 'asked', words: 'yes' }) : NOT_ASKED)) });
+      await t.run();
+      expect(ask).toHaveBeenCalledTimes(1);
+      return t.presses;
+    };
+    expect(await run('yes')).toEqual(['e1', 'e2']);
+    // It can as well have been a video in the room.
+    expect(await run(undefined)).toEqual(['e1']);
   });
 
   it.each([['e1', 'Mute the microphone'], ['e2', 'Mute the microphone'], ['e2', 'Mutes the microphone']])('presses nothing to mute someone who is muted: %s', async (element, effect) => {
@@ -456,7 +464,7 @@ describe('deleting one of several', () => {
   });
 
   it('deletes it and confirms it without asking', async () => {
-    const t = setup([which, click('e1'), del, yes, done('Deleted.')], { task: 'Delete the hard file', driver: { observe: looks(list, list, picked('Hard.txt'), dialog('Move this file to the Recycle Bin?'), list) }, hooks: { ...second, ask: vi.fn(async () => 'The second one.'), asked: vi.fn(async (_question: AskedQuestion) => JSON.stringify({ verdict: 'asked', words: 'delete the hard file' })) } });
+    const t = setup([which, click('e1'), del, yes, done('Deleted.')], { task: 'Delete the hard file', driver: { observe: looks(list, list, picked('Hard.txt'), dialog('Move this file to the Recycle Bin? Hard.txt'), list) }, hooks: { ...second, ask: vi.fn(async () => 'The second one.'), asked: vi.fn(async (_question: AskedQuestion) => JSON.stringify({ verdict: 'asked', words: 'delete the hard file' })) } });
     await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
     expect(t.driver.act.mock.calls.map(([action]) => action.action)).toEqual(['click', 'keys', 'click']);
     expect(t.hooks.ask).toHaveBeenCalledTimes(1);
@@ -517,8 +525,59 @@ describe('deleting one of several', () => {
 
   it('says so when a file would be gone for good, but not for OneDrive, which has its own recycle bin', async () => {
     const run = async (text: string) => { const t = setup([del, yes, done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('Hard.txt'), dialog(text)) }, hooks: { asked: vi.fn(async (q: AskedQuestion) => (q.allowed.length ? NOT_ASKED : JSON.stringify({ verdict: 'asked', words: 'delete this file' }))) } }); await t.run(); return t.hooks.ask.mock.calls.map(([question]) => question); };
-    expect(await run('Are you sure you want to permanently delete this file?')).toEqual(['This deletes it for good, without the Recycle Bin. Shall I go on?']);
+    expect(await run('Are you sure you want to permanently delete this file?')).toEqual(['This deletes it for good. Shall I go on?']);
     expect(await run('It will be permanently deleted from this PC. You can restore it from the OneDrive recycle bin.')).toEqual([]);
+  });
+
+  const judge = () => vi.fn(async (q: AskedQuestion) => (q.allowed.length ? NOT_ASKED : JSON.stringify({ verdict: 'asked', words: 'delete this message' })));
+  it.each([['chat', 'Get Pro for $49', 'Pay now'], ['chat', 'Post this to everyone', 'Publish'], ['explorer', 'Buy space for the Recycle Bin, Hello', 'Pay now'], ['explorer', 'Move "Other.txt" to the Recycle Bin?', 'Yes'],
+    ['explorer', 'Czy na pewno chcesz trwale usunąć plik Hello?', 'Tak'], ['explorer', 'このファイルを完全に削除しますか? Hello', 'はい']])('checks what comes up after a deletion in %s: %s', async (process, text, name) => {
+    const seen = { ...picked('Hello'), window: { hwnd: '1', title: 'x', process } };
+    const up: AgentObservation = { ...page, window: { hwnd: '7', title: 'x', process }, elements: [el({ id: 'e1', kind: 'Text', name: text }), el({ id: 'e2', kind: 'Button', name })] };
+    const t = setup([del, yes, done('ok')], { task: 'Delete this message', driver: { observe: looks(seen, up) }, hooks: { asked: judge() } });
+    await t.run();
+    expect(t.driver.act).toHaveBeenCalledTimes(1);
+    expect(t.hooks.ask).toHaveBeenCalledTimes(1);
+    // The check is told what the window says.
+    if (t.hooks.asked.mock.calls.length > 1) expect(t.hooks.asked.mock.calls.at(-1)![0].step.dialog).toContain(text);
+    // Gone for good instead of in the Recycle Bin: that is for the user to say, and no AI is asked.
+    else expect(t.hooks.ask.mock.calls[0][0]).toContain('for good');
+  });
+
+  it('tells the check that the AI chose the file, never that the user did', async () => {
+    const asked = vi.fn(async (_question: AskedQuestion) => JSON.stringify({ verdict: 'unsure', words: '' }));
+    const t = setup([click('e2'), del, done('ok')], { task: 'Delete the hard file', driver: { observe: looks(list, picked('Hard 2.txt')) }, hooks: { meant: vi.fn(async () => '{"numbers":[1]}'), asked } });
+    await t.run();
+    expect(asked.mock.calls[0][0]).toMatchObject({ among: ['Hard 2.txt', 'Hard.txt'] });
+    expect(asked.mock.calls[0][0].chose).toBeUndefined();
+    expect(t.hooks.ask).toHaveBeenCalledTimes(1);
+    expect(t.driver.act).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks about a button in other letters only when its translation is risky', async () => {
+    const run = async (name: string, meaning: string | undefined, action: object = { action: 'click', element: 'e2' }) => {
+      const translate = vi.fn(async () => meaning);
+      const seen: AgentObservation = { ...page, elements: [el({ id: 'e2', kind: 'Button', name, bounds: { left: 100, top: 100, right: 200, bottom: 130 } })], screenshot: { pngDataUrl: '', width: 800, height: 600, window: { left: 0, top: 0, right: 800, bottom: 600 } } };
+      const t = setup([JSON.stringify({ ...action, risky: false, english: 'Open', effect: 'Open it' }), done('ok')], { task: 'open it', driver: { observe: looks(seen) }, hooks: { translate, asked: vi.fn(async () => NOT_ASKED) } });
+      await t.run();
+      return [t.driver.act.mock.calls.length, t.hooks.ask.mock.calls.length, translate.mock.calls.length];
+    };
+    expect(await run('حذف الحساب', 'Delete account')).toEqual([0, 1, 1]);
+    expect(await run('الإعدادات', 'Settings')).toEqual([1, 0, 1]);
+    expect(await run('حذف الحساب', undefined)).toEqual([0, 1, 1]);
+    expect(await run('Settings', undefined)).toEqual([1, 0, 0]);
+    const point = { action: 'click_at', x: 150, y: 115 };
+    expect(await run('حذف الحساب', 'Delete account', point)).toEqual([0, 1, 1]);
+    expect(await run('Delete account', undefined, point)).toEqual([0, 1, 0]);
+    expect(await run('Settings', undefined, point)).toEqual([1, 0, 0]);
+  });
+
+  it('speaks of deleting for good only when something is deleted', async () => {
+    const subscribe = JSON.stringify({ action: 'click', element: 'e2', risky: true, english: 'Subscribe', effect: 'Subscribe' });
+    const seen: AgentObservation = { ...page, elements: [el({ id: 'e1', kind: 'Text', name: 'This permanently changes your plan to $49 a month' }), el({ id: 'e2', kind: 'Button', name: 'Subscribe' })] };
+    const t = setup([subscribe, done('ok')], { task: 'hi', driver: { observe: looks(seen) }, hooks: { asked: vi.fn(async () => NOT_ASKED) } });
+    await t.run();
+    expect(t.hooks.ask.mock.calls[0][0]).toContain('Subscribe');
   });
 
   it('deletes “this file” with a long name when the user had selected it', async () => {

@@ -1,4 +1,5 @@
 // The life of one agent task: its questions, and the one place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
+import type { AskedQuestion, MeantQuestion } from './desktopAssistantAgentAsked';
 import { randomUUID } from 'node:crypto';
 import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentChoice, type AgentDriver, type AgentHeard, type AgentHooks } from './desktopAssistantAgent';
 import { modelObservation, visibleElementName, type AgentAction, type AgentElement, type AgentObservation, type AgentRect, type AgentScreenshot } from './desktopAssistantAgentActions';
@@ -247,35 +248,27 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     let looked = false;
 
     let driver: AgentDriver | undefined;
+    /** One short question for the AI about the step that is waiting. */
+    const ask = (what: { kind: 'agent-check'; question: AskedQuestion } | { kind: 'agent-meant'; question: MeantQuestion } | { kind: 'agent-label'; label: string }, signal: AbortSignal) => new Promise<string | undefined>(resolve => {
+      const turn = host.turn();
+      if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);
+      const id = randomUUID();
+      const done = (text?: string) => {
+        if (task.step?.id === id) task.step = undefined;
+        resolve(text);
+      };
+      task.step = { id, done };
+      signal.addEventListener('abort', () => done(), { once: true });
+      host.send({ ...what, id: turn.id, session: task.session, task: task.task, step: id });
+    });
     const hooks: AgentHooks = {
       now: () => performance.now(),
       progress: show,
       goal: goal => { task.goal = goal; },
       heard: () => task.heard,
-      asked: (question, signal) => new Promise(resolve => {
-        const turn = host.turn();
-        if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);
-        const id = randomUUID();
-        const done = (text?: string) => {
-          if (task.step?.id === id) task.step = undefined;
-          resolve(text);
-        };
-        task.step = { id, done };
-        signal.addEventListener('abort', () => done(), { once: true });
-        host.send({ kind: 'agent-check', id: turn.id, session: task.session, task: task.task, step: id, question });
-      }),
-      meant: (question, signal) => new Promise(resolve => {
-        const turn = host.turn();
-        if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);
-        const id = randomUUID();
-        const done = (text?: string) => {
-          if (task.step?.id === id) task.step = undefined;
-          resolve(text);
-        };
-        task.step = { id, done };
-        signal.addEventListener('abort', () => done(), { once: true });
-        host.send({ kind: 'agent-meant', id: turn.id, session: task.session, task: task.task, step: id, question });
-      }),
+      asked: (question, signal) => ask({ kind: 'agent-check', question }, signal),
+      meant: (question, signal) => ask({ kind: 'agent-meant', question }, signal),
+      translate: (label, signal) => ask({ kind: 'agent-label', label }, signal),
       decide: (request, steps, observation, signal) => new Promise(resolve => {
         const turn = host.turn();
         if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);

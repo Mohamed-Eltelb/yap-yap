@@ -307,6 +307,9 @@ export function redactAgentValue(value: string): string {
 const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'hover', 'draw', 'take_back', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'zoom', 'wait', 'look_closer', 'read_window', 'done', 'ask_user', 'hand_over'];
 /** Pixels. In something taller, such as a canvas, the point itself matters. */
 const NAMED_HEIGHT = 90;
+/** How far off a point may be. A window has one Close button, and every banner in it has its own without a name. */
+const NAMED_NEAR = 160;
+const NAMED_NEAR_WINDOW = 24;
 /** One word, so that this can never write a message. */
 const SINGLE_WORD = /^[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}'’-]{0,38}[\p{L}\p{M}\p{N}])?$/u;
 const MAX_WORDS = 8;
@@ -323,6 +326,25 @@ const LINE_BREAK_OR_TAB = /[\r\n\u2028\u2029\u0085\u000b\u000c\t]/;
 const OTHER_CONTROLS = /[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f]/;
 
 type Fields = Record<string, unknown>;
+
+/** A point of the picture as a point of the screen, where the bounds of the elements are. */
+const onScreen = ({ width, height, window }: AgentScreenshot, x: number, y: number) =>
+  ({ x: window.left + (x * (window.right - window.left)) / width, y: window.top + (y * (window.bottom - window.top)) / height });
+const distanceTo = ({ bounds }: AgentElement, { x, y }: { x: number; y: number }) =>
+  Math.hypot(Math.max(bounds.left - x, 0, x - bounds.right), Math.max(bounds.top - y, 0, y - bounds.bottom));
+
+/** The control that a press goes to, also one at a point of the picture. */
+export function agentPressTarget(action: AgentAction, observation: AgentObservation): AgentElement | undefined {
+  if (action.action !== 'click_at') return agentActionPresses(action) ? pressedElement(action, observation) : undefined;
+  if (!observation.screenshot) return undefined;
+  const point = onScreen(observation.screenshot, action.x, action.y);
+  const size = ({ bounds }: AgentElement) => (bounds.right - bounds.left) * (bounds.bottom - bounds.top);
+  return observation.elements.filter((e) => e.name.trim() && !e.editable && !isAgentWholeArea(e) && e.bounds.bottom - e.bounds.top <= NAMED_HEIGHT && distanceTo(e, point) === 0).sort((a, b) => size(a) - size(b))[0];
+}
+
+/** A name that the lists of risky words cannot judge, because it is not in Latin letters: "حذف الحساب". */
+export const isForeignLabel = (element: AgentElement): boolean => !PLAIN_KINDS.has(judgedText(element.kind).toLowerCase()) && hasForeignLetter(judgedText(element.name));
+export const isRiskyLabel = (text: string): boolean => wordsRisky(judgedText(text)) || statedWordsRisky(judgedText(text));
 
 export function parseAgentAction(reply: string, observation: AgentObservation): { action: AgentAction } | { error: string } {
   try {
@@ -430,7 +452,8 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
     // Models see what they want and still miss it by several rows. When its name is in the list, that is exact.
     const wanted = lineText(common.english).toLowerCase();
     const named = action === 'look_closer' || !wanted ? [] : observation.elements.filter((e) => lineText(e.name).toLowerCase() === wanted && e.bounds.bottom - e.bounds.top <= NAMED_HEIGHT && e.bounds.right > e.bounds.left);
-    if (named.length === 1) return { action: { action: action === 'hover' ? 'hover' : 'click', element: named[0].id, ...common } };
+    const near = /^(?:close|minimi[sz]e|maximi[sz]e|restore)$/.test(wanted) ? NAMED_NEAR_WINDOW : NAMED_NEAR;
+    if (named.length === 1 && distanceTo(named[0], onScreen(shot, x, y)) <= near) return { action: { action: action === 'hover' ? 'hover' : 'click', element: named[0].id, ...common } };
     return { action: { action, x, y, ...common } };
   };
 

@@ -5,6 +5,9 @@ import {
   AGENT_ZOOM_STEPS, AGENT_ENTER_REFUSED,
   AGENT_READ_CHARS,
   agentActionVerdict,
+  agentPressTarget,
+  isForeignLabel,
+  isRiskyLabel,
   describeAgentAction,
   hasSubmenu,
   parseAgentAction,
@@ -14,7 +17,7 @@ import {
   type AgentRiskReason,
   seenText, typeTargets, visibleElementName,
 } from './desktopAssistantAgentActions';
-import { agentQuestion, askedName, askedReply, askedStep, confirmsDeletion, meantReply, similarFiles, withEdit, type AskedQuestion, type MeantQuestion } from './desktopAssistantAgentAsked';
+import { agentQuestion, askedDialog, askedName, askedReply, askedStep, confirmsDeletion, losesFile, meantReply, similarFiles, withEdit, type AskedQuestion, type MeantQuestion } from './desktopAssistantAgentAsked';
 
 /** What had already happened when a step did not finish. */
 export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'opened' | 'unknown';
@@ -57,6 +60,8 @@ export type AgentHooks = {
   asked(question: AskedQuestion, signal: AbortSignal): Promise<string | undefined>;
   /** Which of the things on the screen the user's answer means, as the AI's raw reply. */
   meant?(question: MeantQuestion, signal: AbortSignal): Promise<string | undefined>;
+  /** What the label of a control means in English. The label is all it is told. */
+  translate?(label: string, signal: AbortSignal): Promise<string | undefined>;
   /** Asks the user in words and resolves with theirs. `about` is the step in question, so that its place can be shown. */
   ask(question: string, signal: AbortSignal, about?: { action: AgentAction; observation: AgentObservation }): Promise<string | AgentChoice | undefined>;
   /** `wanted`: the user has to do something. */
@@ -519,21 +524,41 @@ export async function runDesktopAssistantAgent(
 
   /** What the user clicked when asked which one. It says what they mean, and permits nothing by itself. */
   const chose: string[] = [];
+  /** Which of several files the AI takes their words for, and all that fit. It steers the next press, and is never taken for the user's choice. */
+  let guessed: { names: string[]; among: string[] } | undefined;
   /** The others they could have meant, until they say something new. Models go for the first one all the same. */
   let others: { names: string[]; heard: readonly AgentHeard[] | undefined } | undefined;
   /** What was selected when they asked: with "delete this", that is what they mean. */
   let theirs: string[] | undefined;
   /** The deletion that was just done, because its confirmation belongs to it. */
-  let deleted: { process: string; windows: Set<string>; step: number } | undefined;
+  let deleted: { process: string; windows: Set<string>; step: number; names: string[] } | undefined;
+  /** A window that came up right after it. */
+  const followsDeletion = (seen: AgentObservation) => deleted !== undefined && steps - deleted.step <= 2 && seen.window.process === deleted.process && !deleted.windows.has(seen.window.hwnd);
+  /** What labels in other letters mean, by a translation that knows nothing but the label. */
+  const meanings = new Map<string, string>();
+  const isRiskyThere = async (action: AgentAction, seen: AgentObservation): Promise<boolean> => {
+    const target = agentPressTarget(action, seen);
+    if (!target) return false;
+    // A press at a point says nothing about what is there.
+    if (action.action === 'click_at' && isRiskyLabel(target.name)) return true;
+    if (!isForeignLabel(target) || !hooks.translate) return false;
+    let meaning = meanings.get(target.name);
+    if (meaning === undefined) {
+      const reply = await race((s) => hooks.translate!(askedName(target.name), s), AGENT_CHECK_MS);
+      meaning = reply.kind === 'ok' && typeof reply.value === 'string' ? reply.value.trim() : '';
+      if (meaning) meanings.set(target.name, meaning);
+    }
+    return !/\p{Script=Latin}{2}/u.test(meaning) || isRiskyLabel(meaning);
+  };
   const isAsked = async (action: AgentAction, seen: AgentObservation, answer?: AskedQuestion['answer'], also: string[] = []): Promise<boolean> => {
     const heard = hooks.heard?.() ?? [];
     const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
     const other = heard.filter((h) => !h.continued).map((h) => h.text);
-    const known = askedStep(action, seen, own, chose, [...allowed, ...also], theirs);
-    const step = known && withEdit(known, edited, own);
+    const known = askedStep(action, seen, own, [...chose, ...(guessed?.names ?? [])], [...allowed, ...also], theirs);
+    const step = known && { ...withEdit(known, edited, own), ...(followsDeletion(seen) && askedDialog(seen) ? { dialog: askedDialog(seen) } : {}) };
     // Nobody but the user can tell. After they were asked about it, their answer counts for the step as it was asked.
     if (!step && !answer) return false;
-    const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: [...allowed, ...also], ...(chose.length ? { chose: chose.map(askedName) } : {}), ...(answer ? { answer } : {}) };
+    const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: [...allowed, ...also], ...(chose.length ? { chose: chose.map(askedName) } : guessed ? { among: guessed.among } : {}), ...(answer ? { answer } : {}) };
     const reply = await race((s) => hooks.asked(question, s), AGENT_CHECK_MS);
     return reply.kind === 'ok' && askedReply(reply.value, answer ? [...own, answer.reply] : own);
   };
@@ -707,7 +732,7 @@ export async function runDesktopAssistantAgent(
         }
       }
       // Models take the first one that fits. Which of several files it is, only the user knows.
-      const alike = chose.length || !hooks.meant ? [] : similarFiles(action, current, [task, ...said]);
+      const alike = chose.length || guessed || !hooks.meant ? [] : similarFiles(action, current, [task, ...said]);
       if (alike.length) {
         planned = [];
         const names = alike.map((e) => askedName(e.name));
@@ -715,8 +740,8 @@ export async function runDesktopAssistantAgent(
         if (reply.kind === 'aborted') return endedResult();
         const picked = reply.kind === 'ok' ? meantReply(reply.value, names.length) : [];
         if (picked.length) {
-          chose.push(...picked.map((n) => alike[n - 1].name));
-          others = { names: alike.map((e) => e.name).filter((name) => !chose.includes(name)), heard: hooks.heard?.() };
+          guessed = { names: picked.map((n) => alike[n - 1].name), among: names };
+          others = { names: alike.map((e) => e.name).filter((name) => !guessed!.names.includes(name)), heard: hooks.heard?.() };
         } else action = { action: 'ask_user', question: names.length > 4 ? 'Which of these do you mean?' : `Which one do you mean, ${names.slice(0, -1).map((name) => `“${name}”`).join(', ')} or “${names.at(-1)}”?`, about: alike.slice(0, 8).map((e) => e.id) };
       }
       if ('goal' in action && action.goal) hooks.goal?.(action.goal);
@@ -806,7 +831,7 @@ export async function runDesktopAssistantAgent(
       if (wrongOne) {
         planned = [];
         steps++;
-        remember(label, `failed: not done, because the user does not mean ${JSON.stringify(askedName(wrongOne))}. They mean ${chose.map((name) => JSON.stringify(askedName(name))).join(' and ')}. Click that one.`);
+        remember(label, `failed: not done, because the user does not mean ${JSON.stringify(askedName(wrongOne))}. They mean ${(chose.length ? chose : guessed?.names ?? []).map((name) => JSON.stringify(askedName(name))).join(' and ')}. Click that one.`);
         if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
         continue;
       }
@@ -843,6 +868,7 @@ export async function runDesktopAssistantAgent(
           continue;
         }
       }
+      let unclear = false;
       if (undoes) {
         planned = [];
         if (!warned.has(undoes)) {
@@ -852,22 +878,28 @@ export async function runDesktopAssistantAgent(
           continue;
         }
         // It insists. That is right for "mute me for a minute", or when the user has said something since.
-        const wanted = hooks.heard?.() !== pressedAfter || await isAsked(action, current, undefined, pressed);
+        const wanted = await isAsked(action, current, undefined, pressed);
         if (end.signal.aborted) return endedResult();
-        if (!wanted) return result('done', SAY.alreadyDone);
+        // What was said since can be the user, a video or a caller. Only the user knows.
+        if (!wanted && hooks.heard?.() === pressedAfter) return result('done', SAY.alreadyDone);
+        unclear = !wanted;
         warned.delete(undoes);
         before = [];
       }
       // The words of a game are for the assistant to find. Who asks for a game has asked for its moves.
       if (action.action === 'try_words' && asksForGame([task, ...said], current)) playing.add(current.window.hwnd);
-      const sure = risk === 'risky' && matters(action, reasons) && !refusesCookies(action, current) && !(action.action === 'try_words' && playing.has(current.window.hwnd));
+      let sure = unclear || risk === 'risky' && matters(action, reasons) && !refusesCookies(action, current) && !(action.action === 'try_words' && playing.has(current.window.hwnd));
       // "Move this file to the Recycle Bin?" comes up because of what they asked for, so they are not asked the same thing again.
-      const confirms = deleted !== undefined && steps - deleted.step <= 2 && current.window.process === deleted.process && !deleted.windows.has(current.window.hwnd)
-        && confirmsDeletion(current, [task, ...said]);
+      if (followsDeletion(current) && agentPressTarget(action, current) && risk === 'risky' && losesFile(current, [task, ...said]) && !/^(?:no|cancel)$/i.test(agentPressTarget(action, current)!.name.trim())) unclear = sure = true;
+      const confirms = !unclear && followsDeletion(current) && confirmsDeletion(agentPressTarget(action, current), current, [task, ...said], deleted!.names);
+      if (!sure && !playing.has(current.window.hwnd)) {
+        sure = await isRiskyThere(action, current);
+        if (end.signal.aborted) return endedResult();
+      }
       if (sure && !confirms) {
         hooks.progress(label);
         const heardBefore = hooks.heard?.();
-        let yes = await isAsked(action, current);
+        let yes = !unclear && await isAsked(action, current);
         // "No, wait" came during the check. Once more is enough, or a video in the room would hold it up for good.
         if (yes && hooks.heard?.() !== heardBefore) yes = await isAsked(action, current);
         if (end.signal.aborted) return endedResult();
@@ -957,7 +989,7 @@ export async function runDesktopAssistantAgent(
         already = undefined;
         if (action.action === 'type') edited = replaced ? { from: replaced, to: action.text } : behind.trim() ? { from: behind, to: behind + action.text } : undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
-        if (sure && deletes(action, current)) deleted = { process: current.window.process, windows: new Set([current.window.hwnd, ...current.windows.map((w) => w.hwnd)]), step: steps };
+        if (sure && deletes(action, current)) deleted = { process: current.window.process, windows: new Set([current.window.hwnd, ...current.windows.map((w) => w.hwnd)]), step: steps, names: actsOn(action, current) };
         if (action.action === 'zoom' && !action.keep && !said.some((words) => ASKS_FOR_ZOOM.test(words))) {
           zoomed = { seen: current, by: (zoomed?.seen.window.hwnd === current.window.hwnd ? zoomed.by : 0) + (action.direction === 'in' ? 1 : -1) * AGENT_ZOOM_STEPS };
         }

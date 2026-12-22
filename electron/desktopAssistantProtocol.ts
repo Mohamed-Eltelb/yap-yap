@@ -81,6 +81,8 @@ export type AssistantOwnerEvent =
   | { kind: 'agent-check'; id: string; session: string; task: string; step: string; question: AskedQuestion }
   /** Which one the user's answer means. The answer is an agent-reply too. */
   | { kind: 'agent-meant'; id: string; session: string; task: string; step: string; question: MeantQuestion }
+  /** What a label in other letters means in English. The answer is an agent-reply too. */
+  | { kind: 'agent-label'; id: string; session: string; task: string; step: string; label: string }
   /** The task is over, however it ended: stop its request and forget its frozen provider. */
   | { kind: 'agent-end'; task: string };
 export type AssistantMicLevel = { id: string; level: number };

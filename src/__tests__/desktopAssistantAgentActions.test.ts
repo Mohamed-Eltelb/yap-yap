@@ -1124,6 +1124,14 @@ describe('menu rows', () => {
     expect(go('helium')).toMatchObject({ action: { action: 'click', element: 'e0-30' } });
     expect(go('Helium', 'hover')).toMatchObject({ action: { action: 'hover', element: 'e0-30' } });
     expect(go('Medium')).toMatchObject({ action: { action: 'click_at', x: 5 } });
+    // The X of a banner is not the Close button of the window, however the model calls it. Nor is a control at the other end.
+    expect(go('Close', 'click_at', [at('Close', 60, 0)])).toMatchObject({ action: { action: 'click_at', x: 5 } });
+    expect(go('Close', 'click_at', [at('Close', 10, 0)])).toMatchObject({ action: { action: 'click', element: 'e10-0' } });
+    expect(go('Save', 'click_at', [at('Save', 400, 300)])).toMatchObject({ action: { action: 'click_at', x: 5 } });
+    // The picture can be smaller than the window, and the window anywhere.
+    const scaled = { ...shot, width: 400, height: 300, window: { left: 1000, top: 0, right: 1800, bottom: 600 } };
+    const far = (left: number) => parseAgentAction(JSON.stringify({ action: 'click_at', x: 200, y: 50, english: 'Save', effect: 'Go', risky: false }), { ...obs([at('Save', left, 100)]), screenshot: scaled });
+    expect([far(1450), far(450)]).toMatchObject([{ action: { action: 'click' } }, { action: { action: 'click_at' } }]);
     expect(go('Canvas', 'click_at', [at('Canvas', 0, 0, { bounds: { left: 0, top: 0, right: 700, bottom: 500 } })])).toMatchObject({ action: { action: 'click_at' } });
   });
 });
