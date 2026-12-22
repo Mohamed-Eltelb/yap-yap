@@ -11,6 +11,7 @@ import {
   agentEnterField,
   agentSelectedItem,
   isSecretAgentField,
+  readableText,
   type AgentAction,
   type AgentElement,
   type AgentObservation,
@@ -28,6 +29,8 @@ type RunScript = (mode: string, env: Record<string, string>, signal: AbortSignal
 export type WindowsAgentDriverDeps = {
   ownWindow(hwnd: string): boolean;
   captureWindow(hwnd: string): Promise<AgentScreenshot | undefined>;
+  /** The part around a place of the window, as sharp as the screen shows it. `x` and `y` go from 0 to 1. */
+  captureCloser?(hwnd: string, x: number, y: number): Promise<string | undefined>;
   /** The picture with these places of the screen painted over. */
   coverAreas(shot: AgentScreenshot, areas: readonly AgentRect[]): AgentScreenshot | undefined;
   /** How much the picture changed around a screenshot point, 0-255; undefined when it cannot be compared. */
@@ -218,7 +221,7 @@ export function parseAgentObservation(output: string): AgentObservation | undefi
 function timeLimit(mode: string, env: Record<string, string>): number {
   // Windows scans a script it has not seen before, which took up to 10 seconds. Every mode sends the same script and a task
   // starts by looking, so only looking and warming up pay for that, and they send no input.
-  if (mode === 'observe' || mode === 'windows' || mode === 'warm') return 30_000;
+  if (mode === 'observe' || mode === 'read' || mode === 'windows' || mode === 'warm') return 30_000;
   if (mode === 'open') return 20_000; // Windows Search takes a while to come up and to find something
   if (mode === 'draw') return 15_000 + (env.YAPYAP_AGENT_STROKES?.length ?? 0) * 4; // about 25 ms for each point, and what lies between them
   if (mode !== 'type') return 10_000;
@@ -424,6 +427,8 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   let presses = 0;
   /** A window that has just come up, and may not have drawn anything yet. */
   let justOpened = '';
+  /** The window that was looked at last and has no private field, so that all of it may be shown. */
+  let nothingPrivate = '';
 
   const runAction = async (mode: string, observation: AgentObservation, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>): Promise<AgentActResult> => {
     if (!leftAt) return WORDS.MOVED;
@@ -671,6 +676,21 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
           if (paused) deps.pauseEscape(false);
         }
       }
+      case 'look_closer': {
+        const { hwnd } = observation.window;
+        const shot = observation.screenshot;
+        const closer = shot && nothingPrivate === hwnd && deps.supportsImages() ? await deps.captureCloser?.(hwnd, action.x / shot.width, action.y / shot.height) : undefined;
+        if (signal.aborted) return WORDS.CANCELLED;
+        return closer ? { ok: true, closer } : no('failed', 'A closer picture could not be taken. Go by the one you have.');
+      }
+      case 'read_window': {
+        if (observation.elements.some((e) => e.secret)) return no('failed', 'There is a private field in this window, so its text is not read as a whole. Go by the picture and the list.');
+        const output = await run('read', { YAPYAP_AGENT_WINDOW: observation.window.hwnd }, signal).catch(() => '');
+        if (signal.aborted) return WORDS.CANCELLED;
+        const text = parseOutput(output)?.text;
+        const read = typeof text === 'string' ? readableText(text) : '';
+        return read ? { ok: true, read } : no('failed', 'Its text cannot be read. Go by the picture, and scroll.');
+      }
       case 'scroll':
         return runAction('scroll', observation, { ...targetEnv, YAPYAP_AGENT_DIRECTION: action.direction }, signal);
       default:
@@ -708,6 +728,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       const taken = await (early ? capture : look());
       if (signal.aborted) return undefined;
       justOpened = '';
+      nothingPrivate = secrets?.length === 0 ? hwnd : '';
       const screenshot = !taken || !secrets ? undefined : secrets.length ? deps.coverAreas(taken, secrets) : taken;
       if (screenshot && foreground() === hwnd) observation.screenshot = screenshot;
       return observation;

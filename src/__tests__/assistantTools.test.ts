@@ -54,7 +54,7 @@ it('offers only the tools that can work', () => {
   expect(assistantToolsFor({ elements: [] }, true, true).find(({ name }) => name === 'type_text')!.parameters.properties).not.toHaveProperty('element');
   expect(names({ elements: [1] }, false, true)).not.toContain('click_at');
   expect(names({ elements: [1] }, true, false)).not.toContain('hand_over');
-  expect(names({ elements: [], possible: [] }, false, true)).toEqual(['answer', 'open_app', 'switch_to', 'ask_user', 'hand_over']);
+  expect(names({ elements: [], possible: [] }, false, true)).toEqual(['answer', 'look_up', 'open_app', 'switch_to', 'ask_user', 'hand_over']);
 });
 
 it.each([
@@ -103,6 +103,33 @@ it('tries again after a break in the connection', async () => {
   expect(JSON.parse(await step('a'))).toEqual({ action: 'scroll', direction: 'up' });
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls[0][1]).toMatchObject({ redirect: 'error', credentials: 'omit' });
+});
+
+it('looks things up by itself, keeps what it found, and sends nothing private', async () => {
+  const uses = (question: string) => ({ choices: [{ message: { tool_calls: [{ function: { name: 'look_up', arguments: JSON.stringify({ question }) } }] } }] });
+  const replies = [uses('How do I mute in Discord?'), { choices: [{ message: { content: 'Ctrl+Shift+M' } }] }, uses('Who is sam@example.com?'), scrolled];
+  const fetch = vi.fn(async (_url: string, _init: { body: string }) => answered(replies.shift()!));
+  vi.stubGlobal('fetch', fetch);
+  const found: { question: string; answer: string }[] = [];
+  const reply = await nextDesktopAssistantAgentStep(target('l').provider, 'mute me', [], observation, new AbortController().signal, [], undefined, [], target('l'), undefined, found);
+  expect(JSON.parse(reply)).toEqual({ action: 'scroll', direction: 'up' });
+  expect(found[0]).toEqual({ question: 'How do I mute in Discord?', answer: 'Ctrl+Shift+M' });
+  // The search gets the question only, and never the one with an address in it.
+  const sent = fetch.mock.calls.map(([, init]) => init.body);
+  expect(sent).toHaveLength(4);
+  expect(sent[1]).not.toContain('mute me');
+  expect(sent.join()).not.toContain('sam@example.com');
+  expect(JSON.parse(JSON.parse(sent[2]).messages[1].content[0].text).found).toEqual([found[0]]);
+});
+
+it('does something after three looks to the side', async () => {
+  const again = { choices: [{ message: { tool_calls: [{ function: { name: 'look_up', arguments: '{"question":"Why?"}' } }] } }] };
+  const known = { choices: [{ message: { content: 'So.' } }] };
+  const replies = [again, known, again, known, again, known, scrolled];
+  const fetch = vi.fn(async (_url: string, _init: { body: string }) => answered(replies.shift()!));
+  vi.stubGlobal('fetch', fetch);
+  expect(JSON.parse(await step('m'))).toEqual({ action: 'scroll', direction: 'up' });
+  expect(fetch.mock.calls.map(([, init]) => init.body.includes('"name":"look_up"'))).toEqual([true, false, true, false, true, false, false]);
 });
 
 it('changes a picture by taking it back and drawing the whole of it again', async () => {

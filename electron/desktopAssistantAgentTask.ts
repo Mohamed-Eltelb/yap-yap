@@ -289,7 +289,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
           kind: 'agent-step', id: turn.id, session: task.session, task: task.task, step: id, request,
           steps: steps.map(({ action, outcome }) => ({ action, outcome })),
           observation: modelObservation(picture ? observation : withoutPicture),
-          ...(picture ? { pngDataUrl: picture.pngDataUrl } : {}),
+          ...(picture ? { pngDataUrl: picture.pngDataUrl, ...(observation.closer ? { closerPngDataUrl: observation.closer } : {}) } : {}),
           ...(planned && !task.heard.length ? { ahead: planned } : {}),
           ...(task.heard.length ? { heard: task.heard.map(({ text }) => text) } : {}),
         });

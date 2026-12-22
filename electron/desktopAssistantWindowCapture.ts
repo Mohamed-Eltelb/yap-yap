@@ -10,11 +10,30 @@ const TILE = 8;
 
 /** The window as it looks now, with its edges in physical pixels. Undefined when it cannot be matched to the screen. */
 export async function captureWindow(hwnd: string): Promise<AgentScreenshot | undefined> {
+  const taken = await thumbnailOf(hwnd, MAX_SIDE);
+  const pngDataUrl = taken && 'data:image/png;base64,' + taken.image.toPNG().toString('base64');
+  return pngDataUrl && pngDataUrl.length <= ASSISTANT_REGION_MAX_DATA_URL ? { pngDataUrl, width: taken.width, height: taken.height, window: taken.frame } : undefined;
+}
+
+/** How much of the longer side of the window a closer look shows. */
+const CLOSER_PART = 0.3;
+/** The part around a place of the window, in as many pixels as the screen has. `x` and `y` go from 0 to 1. */
+export async function captureCloser(hwnd: string, x: number, y: number): Promise<string | undefined> {
+  const taken = await thumbnailOf(hwnd, Infinity);
+  if (!taken) return undefined;
+  const { image, width, height } = taken;
+  const side = Math.min(width, height, Math.round(Math.max(width, height) * CLOSER_PART));
+  const from = (at: number, size: number) => Math.round(Math.min(Math.max(at * size - side / 2, 0), size - side));
+  const pngDataUrl = 'data:image/png;base64,' + image.crop({ x: from(x, width), y: from(y, height), width: side, height: side }).toPNG().toString('base64');
+  return pngDataUrl.length <= ASSISTANT_REGION_MAX_DATA_URL ? pngDataUrl : undefined;
+}
+
+async function thumbnailOf(hwnd: string, longest: number) {
   try {
     const frame = windowFrame(hwnd);
     if (!frame) return undefined;
     const size = { width: frame.right - frame.left, height: frame.bottom - frame.top };
-    const scale = Math.min(1, MAX_SIDE / Math.max(size.width, size.height));
+    const scale = Math.min(1, longest / Math.max(size.width, size.height));
     const sources = await desktopCapturer.getSources({
       types: ['window'],
       thumbnailSize: { width: Math.round(size.width * scale), height: Math.round(size.height * scale) },
@@ -33,9 +52,7 @@ export async function captureWindow(hwnd: string): Promise<AgentScreenshot | und
     // The window may have moved while it was captured.
     const after = windowFrame(hwnd);
     if (!after || after.left !== frame.left || after.top !== frame.top || after.right !== frame.right || after.bottom !== frame.bottom) return undefined;
-    const pngDataUrl = 'data:image/png;base64,' + exact[0].thumbnail.toPNG().toString('base64');
-    if (pngDataUrl.length > ASSISTANT_REGION_MAX_DATA_URL) return undefined;
-    return { pngDataUrl, width, height, window: frame };
+    return { image: exact[0].thumbnail, width, height, frame };
   } catch {
     return undefined;
   }

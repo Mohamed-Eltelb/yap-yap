@@ -59,6 +59,30 @@ it('caps the observation at 150 elements, on-screen first, keeping the focused o
   expect(new Set(elements.map((e) => e.id)).size).toBe(150);
 });
 
+it('reads the text of a window, but not next to a private field, and without card numbers', async () => {
+  const read = (elements: Raw[], text: string) => {
+    const t = setup(() => JSON.stringify({ text }));
+    return t.driver.act({ action: 'read_window' }, seen(elements), signal).then((result) => ({ result, runs: t.runScript.mock.calls.map(([mode]) => mode) }));
+  };
+  expect(await read([search], 'Paid with 4111 1111 1111 1111\nThanks')).toMatchObject({ result: { ok: true, read: expect.not.stringContaining('4111 1111') }, runs: ['read'] });
+  expect(await read([search, raw(3, { kind: 'Edit', editable: true, password: true })], 'x')).toMatchObject({ result: { ok: false }, runs: [] });
+  expect(await read([search], '')).toMatchObject({ result: { ok: false } });
+  const long = (await read([search], `start ${'word '.repeat(5_000)}end`)).result as { read: string };
+  expect(long.read.length).toBeLessThan(6_100);
+  expect(long.read).toMatch(/^start .* end$/s);
+});
+
+it('takes a closer picture only of a window without a private field', async () => {
+  const look = async (secrets: unknown) => {
+    const captureCloser = vi.fn(async () => 'data:image/png;base64,BB==');
+    const t = setup(printed([search], { secrets }), { captureCloser });
+    const now = (await t.driver.observe(signal))!;
+    return { result: await t.driver.act({ action: 'look_closer', x: 480, y: 135 }, now, signal), calls: captureCloser.mock.calls };
+  };
+  expect(await look([])).toEqual({ result: { ok: true, closer: 'data:image/png;base64,BB==' }, calls: [[HWND, 0.5, 0.25]] });
+  expect(await look([[10, 20, 110, 50]])).toMatchObject({ result: { ok: false }, calls: [] });
+});
+
 it('never reads a secret value', () => {
   const { elements } = seen([
     raw(1, { kind: 'Edit', editable: true, password: true, value: 'hunter2' }),

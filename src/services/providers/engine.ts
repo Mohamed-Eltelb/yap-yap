@@ -9,7 +9,7 @@ import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
 import { webUrl } from '../../../electron/webUrl';
 import { canvasUnits, drawingChange, drawingControls, drawingFault, drawingMarks, DRAWING_PROMPT, drawingSteps, planProblem, planWith, type DrawingCanvas, type DrawingMark, type PixelColor } from './assistantDrawing';
-import { assistantDrawing, picturePixels, assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
+import { assistantDrawing, closerPicture, picturePixels, assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
 import { desktopAssistantActionInstructions, DESKTOP_ASSISTANT_TASK_MARKER, DESKTOP_ASSISTANT_TASK_OFFER_MARKER } from '../../../electron/desktopAssistantActions';
 import type { ModelObservation } from '../../../electron/desktopAssistantAgentActions';
 import type { AskedQuestion } from '../../../electron/desktopAssistantAgentAsked';
@@ -2345,8 +2345,35 @@ async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, pic
   return JSON.stringify({ ...first, ...(typeof call.args.goal === 'string' ? { goal: call.args.goal } : {}), ...(next.length ? { next } : {}) });
 }
 
+/** What was looked up for a task. Kept until the task ends. */
+export type FoundOut = { question: string; answer: string };
+const MAX_FOUND = 6;
+/** How often it may look something up before it has to do something. */
+const MAX_ASIDES = 3;
+const LOOK_UP_MS = 20_000;
+const LOOK_UP_PROMPT = [
+  'An assistant that works a Windows PC for its user needs one piece of information to go on. Answer its question, from the web when you are not certain.',
+  'Give only what it needs, in at most 100 words of plain text: for a task the exact names of the buttons, menus or keys, in order; for a fact the fact. When you are not sure, say so.',
+].join('\n');
+/** Addresses and long numbers are the user's own, and never belong in a search. */
+const PRIVATE_IN_QUESTION = /\S@\S|\d(?:[\s().-]?\d){6,}/;
+
+async function lookUp(planner: ProviderConfig, asked: unknown, signal: AbortSignal): Promise<FoundOut> {
+  const question = typeof asked === 'string' ? asked.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+  if (!question || PRIVATE_IN_QUESTION.test(question)) return { question: '(not sent)', answer: 'Ask a complete question without addresses or numbers from the screen.' };
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(LOOK_UP_MS)]);
+  try {
+    const { text } = await callLlmWithWebSearch(planner, LOOK_UP_PROMPT, question, (reason) => `${LOOK_UP_PROMPT}\nThere is no web now, because ${reason}. Answer from what you know.`, undefined, stop);
+    signal.throwIfAborted();
+    return { question, answer: text.replace(/\s+/g, ' ').trim().slice(0, 1_200) || 'Nothing was found.' };
+  } catch {
+    signal.throwIfAborted();
+    return { question, answer: 'Nothing was found.' };
+  }
+}
+
 /** The next step of a model that sees the screen and works it through tools. Undefined when this model does not take tools. */
-async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssistantImageTarget, input: { steps: readonly unknown[]; observation: Omit<ModelObservation, 'screenshot'> } & Record<string, unknown>, pngDataUrl: string | undefined, size: { width: number; height: number } | undefined, signal: AbortSignal, ahead?: StepAhead): Promise<string | undefined> {
+async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssistantImageTarget, input: { steps: readonly unknown[]; observation: Omit<ModelObservation, 'screenshot'> } & Record<string, unknown>, pngDataUrl: string | undefined, size: { width: number; height: number } | undefined, signal: AbortSignal, ahead?: StepAhead, found: FoundOut[] = [], closerPngDataUrl?: string, asides = 0): Promise<string | undefined> {
   const { provider } = target;
   const id = `${target.base} ${target.model}`;
   if (withoutTools.has(id)) return undefined;
@@ -2354,6 +2381,7 @@ async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssista
   const picture = pngDataUrl && size // A server of the user's own may not know the newer format.
     ? await assistantPicture(pngDataUrl, size, provider.id === 'custom' ? 'image/jpeg' : 'image/webp') : undefined;
   const format = provider.id === 'gemini' ? 'gemini' : provider.id === 'openai' || provider.id === 'groq' || provider.id === 'custom' ? 'openai' : 'anthropic';
+  const closer = picture && closerPngDataUrl && pngBase64(closerPngDataUrl) ? await closerPicture(closerPngDataUrl, provider.id === 'custom' ? 'image/jpeg' : 'image/webp') : undefined;
   const actions = input.steps.map((step) => String((step as { action?: unknown }).action));
   const drawn = drawingIn(input.observation.window.process, picture);
   const finished = Boolean(drawn) && Boolean(actions.at(-1)?.includes(DRAWING_DONE));
@@ -2362,9 +2390,10 @@ async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssista
   if (typeof again === 'object') return again.reply;
   // Only here, because words such as "remove the tree" in the step itself would read like one that deletes something.
   const steps = input.steps.map((step, i) => (finished && i === input.steps.length - 1 ? { ...(step as object), outcome: again === 'flawed' ? 'Drawn, and drawn again, but some lines or colors are still not where they belong. Begin your answer with what looks wrong in the picture.' : drawn!.change ? `Done, all of it: ${drawn!.change}` : `Done: ${drawn!.what}` } : step));
-  const { path, body } = assistantToolBody(format, target.model, JSON.stringify({ ...input, steps }), picture, 4096,
+  const { path, body } = assistantToolBody(format, target.model, JSON.stringify({ ...input, steps, ...(found.length ? { found } : {}), ...(closer ? { second_picture: 'A larger view of the part of the picture you wanted to see closer. Points still count from the first picture.' } : {}) }), picture, 4096,
     assistantToolsFor(input.observation, Boolean(picture), !input.steps.length, Boolean(drawn), // Until it is drawn again in full, it is not changed yet.
-      actions.some((action) => action.includes(CHANGE_DONE)) && !input.heard, finished && !input.heard));
+      actions.some((action) => action.includes(CHANGE_DONE)) && !input.heard, finished && !input.heard)
+      .filter(({ name }) => name !== 'look_up' || (asides < MAX_ASIDES && found.length < MAX_FOUND)), closer);
   if (format === 'openai') Object.assign(body, provider.id === 'openai' ? { store: false, max_completion_tokens: 4096 } : { max_tokens: 4096 });
   const key = provider.apiKey.trim();
   const headers: Record<string, string> = { 'Content-Type': 'application/json',
@@ -2385,7 +2414,11 @@ async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssista
         const calls = assistantToolCalls(format, await response.json());
         signal.throwIfAborted();
         if (calls[0]?.name === 'draw_picture' || calls[0]?.name === 'change_picture') return await planDrawing(planner, calls[0], picture, pngDataUrl ?? '', input.observation, input.request, signal, ahead);
-        const reply = assistantToolReply(calls, picture);
+        if (calls[0]?.name === 'look_up' && asides < MAX_ASIDES) {
+          found.push(await lookUp(planner, calls[0].args.question, signal));
+          return await nextStepWithTools(planner, target, input, pngDataUrl, size, signal, ahead, found, closerPngDataUrl, asides + 1);
+        }
+        const reply = assistantToolReply(calls.filter(({ name }) => name !== 'look_up'), picture);
         if (reply) return reply;
       } else {
         const said = extractErrorMessage(await response.text().catch(() => ''), status);
@@ -2409,11 +2442,13 @@ export async function nextDesktopAssistantAgentStep(
   provider: ProviderConfig, task: string, steps: readonly { action: string; outcome: string }[],
   observation: ModelObservation, signal: AbortSignal,
   previous: readonly { question: string; answer: string }[] = [],
-  image?: { target: DesktopAssistantImageTarget; pngDataUrl: string },
+  image?: { target: DesktopAssistantImageTarget; pngDataUrl: string; closerPngDataUrl?: string },
   heard: readonly string[] = [],
   /** The model that sees. It works with tools, also for a step without a picture. */
   sees?: DesktopAssistantImageTarget,
   ahead?: StepAhead,
+  /** What was looked up for this task so far. More is added to it. */
+  found?: FoundOut[],
 ): Promise<string> {
   signal.throwIfAborted();
   // Earlier answers and the screen are data, so they travel in the user message and never in the system prompt.
@@ -2421,7 +2456,7 @@ export async function nextDesktopAssistantAgentStep(
   if (sees) {
     const { screenshot, ...seen } = observation;
     const stop = AbortSignal.any([signal, AbortSignal.timeout(AGENT_STEP_TIMEOUT_MS)]);
-    const reply = await nextStepWithTools(provider, sees, { request: task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop, ahead);
+    const reply = await nextStepWithTools(provider, sees, { request: task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop, ahead, found, image?.closerPngDataUrl);
     stop.throwIfAborted();
     if (reply !== undefined) return reply;
   }

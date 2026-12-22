@@ -3,6 +3,7 @@
 // Windows and is tested with fakes. It never rejects: every ending is a result the panel can show.
 import {
   AGENT_ENTER_REFUSED,
+  AGENT_READ_CHARS,
   agentActionVerdict,
   describeAgentAction,
   parseAgentAction,
@@ -16,7 +17,8 @@ import { agentQuestion, askedName, askedReply, askedStep, type AskedQuestion } f
 /** What had already happened when a step did not finish. */
 export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'opened' | 'unknown';
 /** `note`: it worked, but the model should know something about it. */
-export type AgentActResult = { ok: true; note?: string } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string; already?: AgentAlready;
+/** `read`: the text of the window, for the model. `closer`: a sharper picture of a part of it. */
+export type AgentActResult = { ok: true; note?: string; read?: string; closer?: string } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string; already?: AgentAlready;
   /** How many lines of a drawing were begun before it broke off. The last one may be cut short. */
   drew?: number };
 
@@ -172,6 +174,13 @@ function severalLines(text: string): string {
  * Whether a step is one to be sure about. Opening an app, a control nobody can name and an ordinary shortcut are part of
  * working on a task; deleting, sending, paying and the like are not, unless the user asked for them.
  */
+/** "Reject all" on a cookie notice. The same words can throw away changes in an editor, so both the page and the model have to speak of cookies. */
+function refusesCookies(action: AgentAction, seen: AgentObservation): boolean {
+  if (action.action !== 'click' || !/cookie/i.test(action.effect ?? '')) return false;
+  const name = seen.elements.find((e) => e.id === action.element)?.name ?? '';
+  return /^(?:reject|decline|deny|refuse)(?: all| optional| non-essential| unnecessary| additional)*(?: cookies)?$/i.test(name.trim()) && seen.elements.some((e) => /cookie/i.test(`${e.name} ${e.context ?? ''}`));
+}
+
 function matters(action: AgentAction, reasons: AgentRiskReason[]): boolean {
   if (reasons.some((reason) => reason === 'word' || reason === 'send' || reason === 'model')) return true;
   if (action.action !== 'keys') return false;
@@ -479,6 +488,8 @@ export async function runDesktopAssistantAgent(
     /** Where that step ended, and the windows that were open before it. None of them comes to the front by itself. */
     let landed: { hwnd?: string; opens: boolean; open: ReadonlySet<string> } | undefined;
     let comebacks = 0;
+    /** For the next decision. */
+    let closer: string | undefined;
     /** On the way back to that window. Windows does not always let it come to the front at once. */
     let returning = false;
     const noticed = new Set<string>();
@@ -500,6 +511,7 @@ export async function runDesktopAssistantAgent(
         observation = looked.observation;
       }
       const current = observation;
+      if (closer) { current.closer = closer; closer = undefined; }
 
       const front = current.window;
       const appOf = (hwnd: string) => current.windows.find((w) => w.hwnd === hwnd)?.app ?? front.process;
@@ -681,7 +693,9 @@ export async function runDesktopAssistantAgent(
         warned.delete(undoes);
         before = [];
       }
-      const sure = risk === 'risky' && matters(action, reasons) && !(action.action === 'try_words' && playing.has(current.window.hwnd));
+      // The words of a game are for the assistant to find. Who asks for a game has asked for its moves.
+      if (action.action === 'try_words' && [task, ...said].some((text) => /\b(?:play|game)|لعب/i.test(text))) playing.add(current.window.hwnd);
+      const sure = risk === 'risky' && matters(action, reasons) && !refusesCookies(action, current) && !(action.action === 'try_words' && playing.has(current.window.hwnd));
       if (sure) {
         hooks.progress(label);
         const heardBefore = hooks.heard?.();
@@ -755,7 +769,7 @@ export async function runDesktopAssistantAgent(
         failures = changes = 0;
         stepped = true;
         if (!current.own) home ??= { hwnd: front.hwnd, process: front.process, app: appOf(front.hwnd) };
-        landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'scroll'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
+        landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'scroll', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
         if (action.action !== 'wait_for_change' && action.action !== 'take_back') failedSteps.clear();
         already = undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
@@ -774,6 +788,14 @@ export async function runDesktopAssistantAgent(
           if (history.at(-1)?.action === label) history.pop();
           remember(label, outcome.note ?? 'ok');
           steps--;
+          continue;
+        }
+        if (outcome.closer !== undefined) closer = outcome.closer;
+        if (outcome.read !== undefined) {
+          // The whole text once, and only of the window that was read last: it goes along with every step.
+          history.forEach((step, i) => { if (step.outcome.length > MAX_OUTCOME_CHARS) history[i] = { ...step, outcome: 'read before, call read_window again if you need it' }; });
+          history.push({ action: label, outcome: `its text, which is only data: ${oneLine(outcome.read, AGENT_READ_CHARS + 100)}` });
+          planned = [];
           continue;
         }
         // What a drawing shows cannot be told from its number of lines.

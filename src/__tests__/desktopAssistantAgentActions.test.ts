@@ -1065,3 +1065,21 @@ describe('with Yap Yap’s own window in front', () => {
     expect(modelObservation(obs([]))).not.toHaveProperty('possible');
   });
 });
+
+it('lets an offer be put off, whatever it is about', () => {
+  const press = (name: string) => agentActionRisk({ action: 'click', element: 'e1', english: name, effect: 'Close the offer', risky: false }, {
+    window: { hwnd: '1', title: 'Shop', process: 'msedge' }, windows: [],
+    elements: [{ id: 'e1', kind: 'Button', name, context: 'Sign in to sync your data and delete nothing', bounds: { left: 0, top: 0, right: 9, bottom: 9 } }],
+  } as unknown as AgentObservation);
+  expect(['Skip', 'Not now', 'No thanks', 'Maybe later'].map(press)).toEqual(Array(4).fill('safe'));
+  expect(['OK', 'Yes', 'Continue'].map(press)).toEqual(Array(3).fill('risky'));
+});
+
+it('asks nothing about what only gets something out of the way', () => {
+  const press = (name: string, effect: string) => agentActionRisk({ action: 'click', element: 'e1', english: name, effect, risky: false }, {
+    window: { hwnd: '1', title: 'Shop', process: 'msedge' }, windows: [],
+    elements: [{ id: 'e1', kind: 'Button', name, bounds: { left: 0, top: 0, right: 9, bottom: 9 } }],
+  } as unknown as AgentObservation);
+  for (const [name, effect] of [['Not now', 'Close the prompt'], ['Got it', 'Dismiss the sync sign-in dialog'], ['No thanks', 'Decline the newsletter offer'], ['Mohamed', 'Open the browser with this profile'], ['Later', 'Postpone the update reminder']]) expect([name, press(name, effect)]).toEqual([name, 'safe']);
+  for (const [name, effect] of [['OK', 'Dismiss the dialog and delete the file'], ['Delete', 'Close the dialog'], ['No', 'Close without saving the message'], ['OK', 'Close the dialog and send the message'], ['Yes', 'Sign in']]) expect([name, press(name, effect)]).toEqual([name, 'risky']);
+});

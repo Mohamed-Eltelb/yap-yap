@@ -65,6 +65,9 @@ describe('askedReply', () => {
 
 describe('askedStep', () => {
   it('describes a press by what code knows about it', () => {
+    const unsaved = (said: string) => askedStep(click('e2'), obs([el({ id: 'e2', name: "Don't save" })]), [said]);
+    expect(unsaved('close Paint')).toBeUndefined();
+    expect([unsaved('close it without saving'), unsaved('اقفله من غير حفظ')]).not.toContain(undefined);
     expect(askedStep(click('e2'), obs([el({ id: 'e2', name: 'Leave call' })]))).toEqual({
       does: 'click the button', app: 'Chat', window: 'Ana - Chat', control: 'Leave call', kind: 'Button',
     });

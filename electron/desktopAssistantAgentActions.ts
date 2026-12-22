@@ -55,6 +55,8 @@ export type AgentObservation = {
   elements: AgentElement[];
   windows: { id: string; hwnd: string; app: string }[];
   screenshot?: AgentScreenshot;
+  /** A sharper picture of the part that the model asked for. */
+  closer?: string;
 };
 
 /** A remark of its own on the screen, next to an element when it names one. */
@@ -90,6 +92,10 @@ export type AgentAction = (
   | { action: 'keys'; combo: string; times?: number }
   | { action: 'scroll'; element?: string; direction: 'up' | 'down' }
   | { action: 'wait'; seconds: number }
+  /** Takes a sharper picture around a point of the screenshot. */
+  | { action: 'look_closer'; x: number; y: number }
+  /** Reads all text of the page or document in front. */
+  | { action: 'read_window' }
   /** `reached`: false when what the user asked for is not there. */
   | { action: 'done'; message: string; reached?: boolean; notes?: AgentNote[] }
   /** The request is not about the screen, so the rest of Yap Yap answers it. */
@@ -116,6 +122,8 @@ const GOAL_CHARS = 60;
 const NOTE_CHARS = 300;
 /** An answer can be a few paragraphs: "what is on my screen?" */
 const ANSWER_CHARS = 2_000;
+/** The text of a whole window, once it is asked for. */
+export const AGENT_READ_CHARS = 6_000;
 const MAX_NOTES = 3;
 const MAX_ABOUT = 4;
 /** With more items selected than this, their names are not read. */
@@ -283,7 +291,7 @@ export function redactAgentValue(value: string): string {
 
 // --- Parsing ---------------------------------------------------------------------------------------------------------
 
-const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'take_back', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user', 'hand_over'];
+const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'take_back', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'wait', 'look_closer', 'read_window', 'done', 'ask_user', 'hand_over'];
 /** One word, so that this can never write a message. */
 const SINGLE_WORD = /^[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}'’-]{0,38}[\p{L}\p{M}\p{N}])?$/u;
 const MAX_WORDS = 8;
@@ -416,18 +424,19 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       const finish = lineText(field('finish'));
       return 'error' in target ? target : { action: { action: 'click', element: target.id, ...(finish ? { finish } : {}), ...common } };
     }
+    case 'look_closer':
     case 'click_at': {
       const x = field('x');
       const y = field('y');
       if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
-        return { error: 'click_at needs numbers "x" and "y"' };
+        return { error: `${name} needs numbers "x" and "y"` };
       }
       const shot = observation?.screenshot;
-      if (!shot) return { error: 'click_at needs a screenshot, and there is none this step' };
+      if (!shot) return { error: `${name} needs a screenshot, and there is none this step` };
       if (x < 0 || y < 0 || x >= shot.width || y >= shot.height) {
-        return { error: `click_at (${x}, ${y}) is outside the screenshot (${shot.width} x ${shot.height})` };
+        return { error: `${name} (${x}, ${y}) is outside the screenshot (${shot.width} x ${shot.height})` };
       }
-      return { action: { action: 'click_at', x, y, ...common } };
+      return { action: { action: name, x, y, ...common } };
     }
     case 'take_back': {
       const lines = field('lines');
@@ -509,6 +518,8 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return { error: 'wait needs a number of "seconds"' };
       return { action: { action: 'wait', seconds: Math.min(MAX_WAIT_SECONDS, Math.max(0, seconds)), ...common } };
     }
+    case 'read_window':
+      return { action: { action: 'read_window', ...common } };
     case 'hand_over':
       return { action: { action: 'hand_over', ...common } };
     case 'done': {
@@ -759,6 +770,8 @@ function wouldRunTyped(action: AgentAction, observation: AgentObservation, proce
 const isBrowserForward = (plain: string, process: string) => /^forward \(alt ?\+ ?right arrow\)$/i.test(plain) || ((BROWSERS.has(process) || process === 'explorer') && plain.toLowerCase() === 'forward');
 const nameRisky = (plain: string, process: string) => wordsRisky(plain) && !isBrowserForward(plain, process);
 
+/** The model says that the press only gets something out of the way. Its name was looked at before this. */
+const CLEARS_AWAY = /^(?:close|dismiss|hide|skip|postpone|decline)s? (?:the |this |a |an )?(?:(?!and\b|then\b|without\b|sav|delet|discard|los[et])[\w-]+ ){0,4}(?:pop-?up|prompt|notice|notification|tip|tooltip|banner|offer|tour|newsletter|survey|dialog|message|reminder|suggestion)\.?$/i;
 /**
  * Whether what the model says about a press asks for a card. The risky words are English, and the screen may not be, so
  * the model must say in English what it presses and what that does there: an "OK" can delete or pay. Its word is never
@@ -773,7 +786,8 @@ function statedRisk(action: AgentAction, pressed: AgentElement | undefined, proc
   const wordless = Boolean(name) && !/\p{L}/u.test(name);
   if (!english || !(hasLatinWord(english) || (wordless && !hasForeignLetter(english))) || !hasLatinWord(effect)) return true;
   if (!isBrowserForward(english, process) && statedWordsRisky(english)) return true;
-  return statedWordsRisky(effect);
+  // "Dismiss the sign-in prompt" signs nobody in.
+  return !CLEARS_AWAY.test(effect) && statedWordsRisky(effect);
 }
 
 const isSecret = (e: AgentElement) => e.secret === true || secretByName(e.name, e.automationId, e.editable === true);
@@ -791,9 +805,11 @@ function clickConcern(element: AgentElement, observation: AgentObservation, proc
   const around: { reason: AgentRiskReason; text: string }[] = [];
   // "Cancel" closes a question about deleting. Only in one about cancelling can it be the answer that does it.
   const closes = kind === 'button' && /^cancel$/i.test(name);
+  // These only put off what is offered, whatever that is: "Sign in to sync your data", "Update now?"
+  const putsOff = kind === 'button' && /^(?:skip|not now|no,? thanks|no,? thank you|maybe later|later|remind me later|dismiss)$/i.test(name);
   for (const text of [element.context, observation.window.dialog ? observation.window.title : undefined]) {
     const plain = judgedText(text);
-    if (!plain || (closes && !/\bcancel/i.test(plain))) continue;
+    if (!plain || putsOff || (closes && !/\bcancel/i.test(plain))) continue;
     if (wordsRisky(plain)) around.push({ reason: 'word', text: plain });
     else if (unreadable(plain)) around.push({ reason: 'unknown', text: plain });
   }
@@ -995,6 +1011,12 @@ function stepRisk(action: AgentAction, observation: AgentObservation, process: s
 /** Cards are hidden before cutting, so a cut cannot leave most of a number behind. */
 const clean = (text: unknown, max: number) => cut(redactAgentValue(typeof text === 'string' ? text : ''), max);
 
+/** The text of a window as it may leave the main process: its beginning and its end, without card numbers. */
+export const readableText = (text: string) => {
+  const whole = redactAgentValue(text.replace(/[ \t]+/g, ' ').trim());
+  return whole.length <= AGENT_READ_CHARS ? whole : `${cut(whole, AGENT_READ_CHARS / 2)} [… left out …] ${whole.slice(-AGENT_READ_CHARS / 2)}`;
+};
+
 declare const modelObservationBrand: unique symbol;
 /**
  * What leaves the main process. Only `modelObservation` makes one: the brand exists in types alone, so a raw
@@ -1127,6 +1149,10 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       return `${v('Waiting for a change', 'Wait for a change')}${where}`;
     case 'try_words':
       return form === 'approval' ? `Play a word game, turn after turn, by typing single words with Enter after each${where}` : `Trying ${action.words.map((word) => label(word, 40)).join(', ')}${where}`;
+    case 'look_closer':
+      return `${v('Looking', 'Look')} closer at (${Math.round(action.x)}, ${Math.round(action.y)})${where}`;
+    case 'read_window':
+      return `${v('Reading', 'Read')} the text${where}`;
     case 'take_back':
       return `${v('Taking back the drawing', 'Take back the drawing')}${where}`;
     case 'draw':

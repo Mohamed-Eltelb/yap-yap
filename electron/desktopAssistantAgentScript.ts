@@ -499,6 +499,29 @@ function Show-Windows {
   $json = ConvertTo-Json -InputObject @{ windows = @(Get-OtherWindows) } -Depth 3 -Compress
   [Console]::Out.WriteLine($json)
 }
+# All text of the largest page or document in the window, or else its labels. Nothing at all when there is a password field.
+function Show-Text {
+  $within = [Windows.Automation.TreeScope]::Descendants
+  $is = { param($property, $value) [Windows.Automation.PropertyCondition]::new($property, $value) }
+  if ($root.FindFirst($within, (& $is $auto::IsPasswordProperty $true))) { return }
+  $best = $null; $size = 0
+  $pages = $root.FindAll($within, [Windows.Automation.AndCondition]::new((& $is $auto::IsTextPatternAvailableProperty $true), (& $is $auto::IsOffscreenProperty $false),
+    [Windows.Automation.OrCondition]::new((& $is $auto::ControlTypeProperty ([Windows.Automation.ControlType]::Document)), (& $is $auto::ControlTypeProperty ([Windows.Automation.ControlType]::Edit)))))
+  foreach ($page in $pages) {
+    $box = $page.Current.BoundingRectangle
+    if (!$box.IsEmpty -and $box.Width * $box.Height -gt $size) { $best = $page; $size = $box.Width * $box.Height }
+  }
+  $text = ''
+  # A line to type in is not what the window is about.
+  if ($best -and $best.Current.BoundingRectangle.Height -gt 100) { $text = $best.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(60000) }
+  if (!$text.Trim()) {
+    $names = [Collections.Generic.List[string]]::new()
+    foreach ($label in $root.FindAll($within, (& $is $auto::ControlTypeProperty ([Windows.Automation.ControlType]::Text)))) { if ($names.Count -lt 1500 -and $label.Current.Name) { $names.Add($label.Current.Name) } }
+    $text = $names -join ' '
+  }
+  if ([YapYapDesk]::Front() -ne $hwnd) { return }
+  [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ text = (Get-Short $text 60000) } -Compress))
+}
 function Show-Observation {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $always = @('Button', 'Hyperlink', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem', 'ListItem', 'SplitButton', 'TreeItem', 'ComboBox', 'Edit', 'Slider', 'Spinner', 'DataItem', 'HeaderItem')
@@ -1085,7 +1108,7 @@ $mode = $env:YAPYAP_AGENT_MODE
 # Started once ahead of time, so that Windows has scanned this script before the first task. It looks at nothing.
 if ($mode -eq 'warm') { exit 0 }
 $hwnd = [IntPtr]::new([long]$env:YAPYAP_AGENT_WINDOW)
-if ($mode -eq 'observe' -or $mode -eq 'windows') {
+if ($mode -eq 'observe' -or $mode -eq 'read' -or $mode -eq 'windows') {
   if (![YapYapAgent]::PhysicalPixels() -or [YapYapDesk]::Front() -ne $hwnd) { exit 0 }
 } else {
   if (![YapYapAgent]::PhysicalPixels()) { Stop-With 'SCALED' }
@@ -1105,6 +1128,7 @@ try {
   }
   switch ($mode) {
     'observe' { Show-Observation }
+    'read' { Show-Text }
     'windows' { Show-Windows }
     'click' { Invoke-Click }
     'click_at' { Invoke-ClickAt }
@@ -1116,8 +1140,8 @@ try {
     'switch' { Invoke-Switch }
     'open' { Invoke-Open }
   }
-} catch [Windows.Automation.ElementNotAvailableException] { if ($mode -ne 'observe') { Stop-With 'STALE' } }
-catch { if ($mode -ne 'observe' -and $mode -ne 'windows') { Stop-With 'ERROR' } }
+} catch [Windows.Automation.ElementNotAvailableException] { if ($mode -ne 'observe' -and $mode -ne 'read') { Stop-With 'STALE' } }
+catch { if ($mode -ne 'observe' -and $mode -ne 'read' -and $mode -ne 'windows') { Stop-With 'ERROR' } }
 `;
 
 /** Every decision the script makes, without the Windows calls it rests on. */

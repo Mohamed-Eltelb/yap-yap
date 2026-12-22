@@ -2,7 +2,7 @@
 // frozen copy of them for each task, so changing the settings never redirects a task that has started.
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type StepAhead } from '../services/providers/engine';
+import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type FoundOut, type StepAhead } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 import { quietAssistantEars } from './desktopAssistantEars';
 import { takeMicrophoneLease } from './microphoneLease';
@@ -72,6 +72,8 @@ type Frozen = {
   image?: DesktopAssistantImageTarget;
   destinations: AgentDestinations;
   previous: Previous;
+  /** What was looked up for this task. */
+  found?: FoundOut[];
   request?: AbortController;
 };
 
@@ -89,7 +91,7 @@ export const sameWords = (one: string, other: string) => {
 const speaks = (reply: string) => { try { return ['done', 'ask_user', 'hand_over'].includes((JSON.parse(reply) as { action?: string }).action ?? ''); } catch { return true; } };
 
 /** The first step for words that may still go on. It is used only when they were all of the request. */
-type Guess = StepAhead & { look: string; request: string; to: string; abort: AbortController; reply: Promise<string | undefined> };
+type Guess = StepAhead & { look: string; request: string; to: string; abort: AbortController; reply: Promise<string | undefined>; found: FoundOut[] };
 
 export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUpdate) => void, options: () => AgentOwnerOptions, previous: () => Previous = () => []) {
   const tasks = new Map<string, Frozen>();
@@ -114,9 +116,9 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     if (!agent || !answerProvider || !destinations || !imageModel || !('target' in imageModel)) return;
     const { target } = imageModel;
     const abort = new AbortController();
-    const made: Guess = guess = { look: event.look, request: event.request, to: JSON.stringify(destinations), abort, reply: Promise.resolve(undefined) };
+    const made: Guess = guess = { look: event.look, request: event.request, to: JSON.stringify(destinations), abort, reply: Promise.resolve(undefined), found: [] };
     made.reply = nextDesktopAssistantAgentStep(answerProvider, event.request, [], event.observation, abort.signal, previous(),
-      event.pngDataUrl ? { target, pngDataUrl: event.pngDataUrl } : undefined, [], target, made).catch(() => undefined);
+      event.pngDataUrl ? { target, pngDataUrl: event.pngDataUrl } : undefined, [], target, made, made.found).catch(() => undefined);
   }
 
   /** The reply that is on its way already, when it is for this request and this screen. */
@@ -129,6 +131,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     const reply = await made.reply;
     if (reply === undefined || (!event.ahead.exact && speaks(reply))) return undefined;
     made.used?.();
+    frozen.found = [...made.found];
     return reply;
   }
 
@@ -143,7 +146,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       text = await plannedReply(event, frozen, request.signal);
       request.signal.throwIfAborted();
       text ??= await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
-        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl } : undefined, event.heard, frozen.image);
+        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl, ...(event.closerPngDataUrl ? { closerPngDataUrl: event.closerPngDataUrl } : {}) } : undefined, event.heard, frozen.image, undefined, frozen.found ??= []);
     } catch { /* main says that there was no answer */ }
     if (!request.signal.aborted) reply(text);
   }

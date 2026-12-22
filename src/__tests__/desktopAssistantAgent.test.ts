@@ -38,7 +38,7 @@ const done = (message: string) => JSON.stringify({ action: 'done', message });
 
 type Decide = string | undefined | ((signal: AbortSignal, steps: AgentStep[]) => Promise<string | undefined>);
 type MockOf<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? Mock<(...args: A) => R> : T[K] };
-type Setup = { driver?: Partial<AgentDriver>; hooks?: Partial<AgentHooks>; observation?: AgentObservation };
+type Setup = { task?: string; driver?: Partial<AgentDriver>; hooks?: Partial<AgentHooks>; observation?: AgentObservation };
 
 // Every listener the loop puts on the caller's signal must be taken off again.
 const liveListeners = new Set<unknown>();
@@ -81,7 +81,7 @@ function setup(script: Decide[], o: Setup = {}) {
     now: () => Date.now(),
     ...o.hooks,
   } as MockOf<Required<AgentHooks>>;
-  const begin = () => runDesktopAssistantAgent('do it', driver, hooks, signal);
+  const begin = () => runDesktopAssistantAgent(o.task ?? 'do it', driver, hooks, signal);
   /** Until the end, with the clock going on during its pauses. */
   const run = async () => {
     let ended = false;
@@ -131,6 +131,37 @@ describe('keeping at it', () => {
     expect(t.hooks.progress).toHaveBeenCalledWith(expect.stringContaining('go back to Paint'), true);
     // The model is never shown the user's other window.
     expect(t.hooks.decide.mock.calls.every(([, , seen]) => seen.window.hwnd === '1')).toBe(true);
+  });
+
+  it('shows the closer picture to the next decision only', async () => {
+    const act = vi.fn<AgentDriver['act']>(async (action) => (action.action === 'look_closer' ? { ok: true, closer: 'near' } : { ok: true }));
+    const observe = vi.fn(async () => ({ ...at('1'), screenshot: { pngDataUrl: 'p', width: 100, height: 100, window: { left: 0, top: 0, right: 100, bottom: 100 } } }));
+    const t = setup(['{"action":"look_closer","x":5,"y":5}', SAFE, done('ok')], { driver: { act, observe } });
+    await t.run();
+    expect(t.hooks.decide.mock.calls.map(([, , seen]) => seen.closer)).toEqual([undefined, 'near', undefined]);
+  });
+
+  it('asks nothing about the moves of a game it was asked to play, or about refusing cookies', async () => {
+    const words = '{"action":"try_words","words":["sound"],"x":5,"y":5}';
+    const refuse = '{"action":"click","element":"e1","english":"Reject all","effect":"Refuse the cookies","risky":true}';
+    const seen = (more: object) => vi.fn(async () => ({ ...at('1'), screenshot: { pngDataUrl: 'p', width: 100, height: 100, window: { left: 0, top: 0, right: 100, bottom: 100 } }, ...more }));
+    const button = (context: string) => ({ elements: [{ ...at('1').elements[0], id: 'e1', kind: 'Button', name: 'Reject all', context }] });
+    const asks = async (task: string, step: string, more = {}) => { const t = setup([step, done('ok')], { task, driver: { observe: seen(more) } }); await t.run(); return t.hooks.asked.mock.calls.length + t.hooks.ask.mock.calls.length; };
+    expect(await asks('Play this for me', words)).toBe(0);
+    expect(await asks('Write something nice', words)).toBeGreaterThan(0);
+    expect(await asks('Find a mug', refuse, button('We use cookies'))).toBe(0);
+    expect(await asks('Find a mug', refuse, button('Changes by the assistant'))).toBeGreaterThan(0);
+  });
+
+  it('gives the model the text of a window once', async () => {
+    const text = 'word '.repeat(500);
+    const act = vi.fn<AgentDriver['act']>(async (action) => (action.action === 'read_window' ? { ok: true, read: text } : { ok: true }));
+    const t = setup(['{"action":"read_window"}', SAFE, '{"action":"read_window"}', done('ok')], { driver: { act } });
+    await t.run();
+    const steps = t.hooks.decide.mock.calls.map(([, history]) => history.map(({ outcome }) => outcome.length));
+    expect(steps[2][0]).toBeGreaterThan(2_400);
+    expect(steps[3][0]).toBeLessThan(200);
+    expect(steps[3][2]).toBeGreaterThan(2_400);
   });
 
   it('tries again when Windows does not let it back at once', async () => {

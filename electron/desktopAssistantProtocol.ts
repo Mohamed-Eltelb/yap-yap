@@ -72,6 +72,8 @@ export type AssistantOwnerEvent =
   | { kind: 'enable-agent'; id: string; session: string; task: string; nonce: string }
   /** Ask the task's frozen provider for the next action. `step` comes back with the reply. */
   | { kind: 'agent-step'; id: string; session: string; task: string; step: string; request: string; steps: AgentStep[]; observation: ModelObservation; pngDataUrl?: string;
+      /** A sharper picture of the part that the model wanted to see closer. */
+      closerPngDataUrl?: string;
       /** Picked up by the microphone while the task works. */
       heard?: string[];
       /** A think-ahead was about this window, which has not changed in a way that matters to a press. `exact`: nor in any other. */
