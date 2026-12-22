@@ -37,6 +37,10 @@ export type AssistantPanelState =
       goal?: string;
       /** `targetLabel` asks something of the user, so it shows instead of the task. */
       wanted?: true;
+      /** The AI does not answer, which is mostly the connection. */
+      slow?: true;
+      /** What `message` says is written on the screen, so the panel doesn't repeat it. */
+      onScreen?: true;
       /** The microphone is on while this works. */
       hearing?: boolean }
   | { phase: 'error' | 'ended'; id: string; message: string }
@@ -44,6 +48,17 @@ export type AssistantPanelState =
   | { phase: 'preview'; id: string; token: string; title: string; command: string; run?: true;
       /** The command is not on the read-only allowlist, so it may change the PC. */
       changes?: true };
+
+/** What is known about the work when the user says something in the middle of it. */
+export type AssistantAside = {
+  words: string;
+  request: string;
+  goal: string;
+  /** The step that is being carried out. */
+  doing: string;
+  steps: AgentStep[];
+  observation?: ModelObservation;
+};
 
 export type AssistantOwnerEvent =
   | { kind: 'start'; id: string; session: string; image?: true }
@@ -73,6 +88,8 @@ export type AssistantOwnerEvent =
       closerPngDataUrl?: string;
       /** Picked up by the microphone while the task works. */
       heard?: string[];
+      /** Questions that were answered while it works. */
+      asked?: string[];
       /** A think-ahead was about this window, which has not changed in a way that matters to a press. `exact`: nor in any other. */
       ahead?: { look: string; exact: boolean } }
   /** The user has gone quiet and may be done: work out the first step for these words. It counts only when they were all of them. */
@@ -83,6 +100,8 @@ export type AssistantOwnerEvent =
   | { kind: 'agent-meant'; id: string; session: string; task: string; step: string; question: MeantQuestion }
   /** What a label in other letters means in English. The answer is an agent-reply too. */
   | { kind: 'agent-label'; id: string; session: string; task: string; step: string; label: string }
+  /** Words that were heard while the task works. The answer is an `aside-sorted`, and an `aside-answered` when they ask something. The work goes on meanwhile. */
+  | ({ kind: 'agent-aside'; task: string; aside: string; pngDataUrl?: string } & AssistantAside)
   /** The task is over, however it ended: stop its request and forget its frozen provider. */
   | { kind: 'agent-end'; task: string };
 export type AssistantMicLevel = { id: string; level: number };
@@ -119,6 +138,10 @@ export type AssistantOwnerUpdate =
   /** Words picked up while the task works. */
   | { phase: 'task-heard'; id: string; task: string; text: string }
   | { phase: 'answer-checked'; id: string; yes: boolean }
+  /** `question`: they only want to be told something. `change`: it is about what is being done. `other`: it was not meant for Yap Yap. */
+  | { phase: 'aside-sorted'; aside: string; sort: 'question' | 'change' | 'other' }
+  /** `about`: the id of the control that the answer is about. */
+  | { phase: 'aside-answered'; aside: string; text: string; about?: string }
   | { phase: 'agent-reply'; id: string; task: string; step: string; text?: string; /** Why there is no answer, when trying again cannot help: no credits left, a wrong key. */ error?: string }
   | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' };
 

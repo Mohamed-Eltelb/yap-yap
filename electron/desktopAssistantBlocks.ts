@@ -2,67 +2,79 @@
 // and lets the mouse through everywhere but on a block, an X and a frame that can be chosen.
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { BrowserWindow, ipcMain, screen, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from 'electron';
+import { BrowserWindow, clipboard, ipcMain, screen, type Display, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from 'electron';
 import { cursorOverHud, type HudHitRect } from './hudBounds';
-import type { ScreenScene } from './desktopAssistantBlocksLayout';
+import type { ScreenBlock, ScreenMark, ScreenScene } from './desktopAssistantBlocksLayout';
+import type { Calm } from './desktopAssistantCalm';
 
 /** Rectangles are screen DIP. */
 export type ScreenContent = {
-  blocks: { title?: string; code?: string; text: string; near?: Rectangle; onDismiss?(): void }[];
-  marks: { box: Rectangle; pick?: { name: string; choose(): void } }[];
+  /** `id`: the same one again changes the text of a block that is on the screen, as while an answer is being written. */
+  blocks: { id?: string; title?: string; code?: string; text: string; markdown?: true; near?: Rectangle; onDismiss?(): void }[];
+  marks: { box: Rectangle; pick?: { name: string; choose(): void }; loop?: true }[];
   avoid: Rectangle[];
+  /** The window that the blocks belong to. */
+  within?: Rectangle;
   /** Whether what the frames are around is still there. `away`: another window is in front, so they only hide. */
   marked?(): 'here' | 'away' | 'gone';
   /** Everything goes by itself after this long. */
   forMs?: number;
 };
 
+/** What belongs together, and comes and goes without the rest. */
+type Layer = { name: string; content: ScreenContent; blocks: ScreenBlock[]; marks: ScreenMark[]; avoid: HudHitRect[]; hidden: boolean; checkedAt: number;
+  /** The scene that shows it first. */
+  turn: number; timer?: NodeJS.Timeout; settle?(shown: boolean): void };
+
 const PRESENT_MS = 8_000;
 const MOUSE_MS = 30;
 const MARKED_MS = 120;
 const FRAME_PAD = 6;
-const MAX_REGIONS = 40;
+const MAX_REGIONS = 60;
+/** The words must not wait long for a look at what is behind them. */
+const CALM_MS = 500;
 
-export function createDesktopAssistantBlocks(isDev: boolean) {
+export function createDesktopAssistantBlocks(isDev: boolean, look: (display: Display) => Promise<Calm | undefined> = async () => undefined) {
   let window: BrowserWindow | undefined;
-  let content: ScreenContent | undefined;
-  let scene: ScreenScene | undefined;
+  const layers = new Map<string, Layer>();
+  let calm: Pick<ScreenScene, 'busy' | 'dark'> = {};
+  let looking: Promise<Calm | undefined> | undefined;
   let turn = 0;
   let ready = false;
-  let hidden = false;
-  let checkedAt = 0;
   let regions: HudHitRect[] = [];
   let ignored = true;
   let polling: NodeJS.Timeout | undefined;
-  let timer: NodeJS.Timeout | undefined;
-  let pending: ((shown: boolean) => void) | undefined;
   /** By id, what an X or a click on a frame does. */
   const acts = new Map<string, () => void>();
+  /** Blocks the user took away while they were still being written. */
+  const dismissed = new Set<string>();
 
-  function settle(shown: boolean) {
-    const done = pending;
-    pending = undefined;
-    done?.(shown);
+  function drop(layer: Layer) {
+    if (layers.get(layer.name) === layer) layers.delete(layer.name);
+    clearTimeout(layer.timer);
+    for (const { id } of [...layer.blocks, ...layer.marks]) acts.delete(id);
+    const { settle } = layer;
+    layer.settle = undefined;
+    settle?.(false);
   }
 
   /**
-   * Takes everything off the screen. The window stays open, empty and letting the mouse through: a window without focus
-   * that was clicked once gets no more presses after it is hidden and shown again.
+   * Takes one layer off the screen, or everything. The window stays open, empty and letting the mouse through: a window
+   * without focus that was clicked once gets no more presses after it is hidden and shown again.
    */
-  function clear() {
-    if (!content) return;
-    content = undefined;
-    scene = undefined;
+  function clear(name?: string) {
+    const gone = [...layers.values()].filter(layer => name === undefined || layer.name === name);
+    if (!gone.length) return;
+    gone.forEach(drop);
+    if (layers.size) { draw(); return; }
     regions = [];
-    acts.clear();
-    clearTimeout(timer);
+    calm = {};
     clearInterval(polling);
     polling = undefined;
     if (window && !window.isDestroyed()) {
       setIgnored(true);
       if (ready) window.webContents.send('assistant-blocks:scene', null);
     }
-    settle(false);
   }
 
   function close() {
@@ -81,9 +93,16 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
   }
 
   /** The scene as the page should draw it now. */
-  const visible = (): ScreenScene | null => (scene ? { ...scene, marks: hidden ? [] : scene.marks } : null);
+  const scene = (): ScreenScene | null => {
+    const shown = [...layers.values()].filter(layer => layer.turn > 0);
+    return shown.length ? {
+      turn, ...calm, blocks: shown.flatMap(({ blocks }) => blocks), marks: shown.flatMap(({ marks, hidden }) => (hidden ? [] : marks)),
+      avoid: shown.at(-1)!.avoid,
+    } : null;
+  };
   function draw() {
-    if (window && !window.isDestroyed() && ready && scene) window.webContents.send('assistant-blocks:scene', visible());
+    const now = scene();
+    if (window && !window.isDestroyed() && ready && now) window.webContents.send('assistant-blocks:scene', now);
   }
 
   /** While the assistant's own mouse is at work, the blocks catch nothing. */
@@ -94,25 +113,28 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
   }
 
   function poll() {
-    if (!window || window.isDestroyed() || !scene) return;
+    if (!window || window.isDestroyed() || !layers.size) return;
     setIgnored(through || !cursorOverHud(screen.getCursorScreenPoint(), window.getContentBounds(), regions, 0));
-    if (!content?.marked || !scene.marks.length || Date.now() - checkedAt < MARKED_MS) return;
-    checkedAt = Date.now();
-    const marked = content.marked();
-    if (marked === 'gone') {
-      scene.marks = [];
-      if (scene.blocks.length) draw(); else clear();
-    } else if (hidden !== (marked === 'away')) {
-      hidden = marked === 'away';
-      draw();
+    for (const layer of [...layers.values()]) {
+      if (!layer.content.marked || !layer.marks.length || Date.now() - layer.checkedAt < MARKED_MS) continue;
+      layer.checkedAt = Date.now();
+      const marked = layer.content.marked();
+      if (marked === 'gone') {
+        layer.marks = [];
+        if (layer.blocks.length) draw(); else clear(layer.name);
+      } else if (layer.hidden !== (marked === 'away')) {
+        layer.hidden = marked === 'away';
+        draw();
+      }
     }
   }
 
   function remove(id: string) {
-    if (!scene) return;
-    scene.blocks = scene.blocks.filter(block => block.id !== id);
-    scene.marks = scene.marks.filter(mark => mark.id !== id);
-    if (!scene.blocks.length && !scene.marks.length) clear();
+    const layer = [...layers.values()].find(({ blocks, marks }) => [...blocks, ...marks].some(item => item.id === id));
+    if (!layer) return;
+    layer.blocks = layer.blocks.filter(block => block.id !== id);
+    layer.marks = layer.marks.filter(mark => mark.id !== id);
+    if (!layer.blocks.length && !layer.marks.length) clear(layer.name);
     else draw();
   }
 
@@ -147,49 +169,67 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
     return true;
   }
 
-  /** Replaces what is on the screen. Resolves true once it can be seen, and false when it can't be. */
-  function show(next: ScreenContent): Promise<boolean> {
-    clear();
-    const about = next.marks[0]?.box ?? next.blocks.find(block => block.near)?.near ?? next.avoid[0];
-    if (!about || (next.marks.length && next.marked?.() !== 'here' && next.marked)) return Promise.resolve(false);
-    const area = screen.getDisplayMatching(about).workArea;
-    const local = (box: Rectangle, pad = 0): HudHitRect => ({
-      left: Math.max(0, Math.floor(box.x - area.x - pad)), top: Math.max(0, Math.floor(box.y - area.y - pad)),
-      right: Math.min(area.width, Math.ceil(box.x + box.width - area.x + pad)), bottom: Math.min(area.height, Math.ceil(box.y + box.height - area.y + pad)),
-    });
+  /** Replaces what this layer has on the screen. Resolves true once it can be seen, and false when it can't be. */
+  function show(next: ScreenContent, name = 'task'): Promise<boolean> {
+    const before = layers.get(name);
+    const blocks = next.blocks.filter(({ id }) => !id || !dismissed.has(id));
+    // The user took it away, and it stays away.
+    if (next.blocks.length && !blocks.length && !next.marks.length) return Promise.resolve(true);
+    const about = next.marks[0]?.box ?? next.blocks.find(block => block.near)?.near ?? next.within ?? next.avoid[0];
+    if (!about || (next.marks.length && next.marked && next.marked() !== 'here')) { clear(name); return Promise.resolve(false); }
+    // Words that point at nothing go where others are already, so that those are not lost with the window.
+    const others = [...layers.keys()].some(other => other !== name);
+    const display = screen.getDisplayMatching(others && !next.marks.length && window && !window.isDestroyed() ? window.getBounds() : about);
+    const area = display.workArea;
     try {
       if (!open(area)) { close(); return Promise.resolve(false); }
     } catch {
       close();
       return Promise.resolve(false);
     }
-    content = next;
-    hidden = false;
-    scene = {
-      turn: ++turn,
-      blocks: next.blocks.map(({ title, code, text, near, onDismiss }) => {
-        const id = randomUUID();
+    const local = (box: Rectangle, pad = 0): HudHitRect => ({
+      left: Math.max(0, Math.floor(box.x - area.x - pad)), top: Math.max(0, Math.floor(box.y - area.y - pad)),
+      right: Math.min(area.width, Math.ceil(box.x + box.width - area.x + pad)), bottom: Math.min(area.height, Math.ceil(box.y + box.height - area.y + pad)),
+    });
+    // The same text goes on, so it stays in its place while the new one takes over.
+    const goesOn = Boolean(before && before.turn > 0 && blocks.some(({ id }) => id && before.blocks.some(block => block.id === id)));
+    if (before) drop(before);
+    const layer: Layer = {
+      name, content: next, hidden: false, checkedAt: 0, turn: 0,
+      blocks: blocks.map(({ id = randomUUID(), title, code, text, markdown, near, onDismiss }) => {
         if (onDismiss) acts.set(id, onDismiss);
-        return { id, text, ...(title ? { title } : {}), ...(code ? { code } : {}), ...(near ? { near: local(near, FRAME_PAD) } : {}) };
+        return { id, text, ...(title ? { title } : {}), ...(code ? { code } : {}), ...(markdown ? { markdown } : {}),
+          ...(near ? { near: local(near, FRAME_PAD) } : {}), ...(next.within ? { within: local(next.within) } : {}) };
       }),
-      marks: next.marks.map(({ box, pick }) => {
+      marks: next.marks.map(({ box, pick, loop }) => {
         const id = randomUUID();
         if (pick) acts.set(id, pick.choose);
-        return { id, box: local(box, FRAME_PAD), ...(pick ? { pick: pick.name } : {}) };
+        return { id, box: local(box, FRAME_PAD), ...(pick ? { pick: pick.name } : {}), ...(loop ? { loop } : {}) };
       }).filter(({ box }) => box.right > box.left && box.bottom > box.top),
       avoid: next.avoid.map(box => local(box)),
     };
-    if (!scene.blocks.length && !scene.marks.length) { clear(); return Promise.resolve(false); }
+    if (!layer.blocks.length && !layer.marks.length) { if (!layers.size) { layers.set(name, layer); clear(); } else draw(); return Promise.resolve(false); }
+    layers.set(name, layer);
+    polling ??= setInterval(poll, MOUSE_MS);
     return new Promise(resolve => {
-      pending = resolve;
-      timer = setTimeout(() => { if (content === next) close(); }, PRESENT_MS);
-      polling = setInterval(poll, MOUSE_MS);
-      if (ready) {
-        window!.showInactive();
+      layer.settle = resolve;
+      layer.timer = setTimeout(() => { if (layers.get(name) === layer) close(); }, PRESENT_MS);
+      const put = () => {
+        if (layers.get(name) !== layer) return;
+        layer.turn = ++turn;
+        if (!ready || !window || window.isDestroyed()) return;
+        window.showInactive();
         // Something else may have come to lie over it meanwhile.
-        window!.moveTop();
+        window.moveTop();
         draw();
-      }
+      };
+      if (goesOn || !layer.blocks.length) { put(); return; }
+      // An answer that is still being written comes many times during one look.
+      looking ??= Promise.race([look(display).catch(() => undefined), new Promise<undefined>(done => { setTimeout(() => done(undefined), CALM_MS); })]).finally(() => { looking = undefined; });
+      void looking.then(seen => {
+        if (seen) calm = { dark: seen.dark, busy: seen.busy.map(box => local({ ...box, x: box.x + display.bounds.x, y: box.y + display.bounds.y })).filter(box => box.right > box.left && box.bottom > box.top) };
+        put();
+      });
     });
   }
 
@@ -200,15 +240,21 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
       if (!own(event)) return null;
       ready = true;
       // A page only paints while its window is shown.
-      if (scene) window!.showInactive();
-      return visible();
+      const now = scene();
+      if (now) window!.showInactive();
+      return now;
     });
     ipcMain.on('assistant-blocks:presented', (event, shown: unknown) => {
-      if (!own(event) || !scene || shown !== scene.turn || !pending) return;
-      if (!window!.isVisible() || (scene.marks.length && content?.marked && content.marked() !== 'here')) { clear(); return; }
-      clearTimeout(timer);
-      if (content?.forMs) timer = setTimeout(clear, content.forMs);
-      settle(true);
+      if (!own(event) || typeof shown !== 'number') return;
+      for (const layer of [...layers.values()]) {
+        const { settle, content, name } = layer;
+        if (!settle || !layer.turn || layer.turn > shown) continue;
+        if (!window!.isVisible() || (layer.marks.length && content.marked && content.marked() !== 'here')) { clear(name); continue; }
+        clearTimeout(layer.timer);
+        if (content.forMs) layer.timer = setTimeout(() => { if (layers.get(name) === layer) clear(name); }, content.forMs);
+        layer.settle = undefined;
+        settle(true);
+      }
     });
     ipcMain.on('assistant-blocks:hit-regions', (event, value: unknown) => {
       if (!own(event) || !Array.isArray(value)) return;
@@ -217,18 +263,27 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
     });
     ipcMain.on('assistant-blocks:dismiss', (event, id: unknown) => {
       if (!own(event) || typeof id !== 'string') return;
-      const block = scene?.blocks.some(candidate => candidate.id === id);
+      const block = [...layers.values()].some(({ blocks }) => blocks.some(candidate => candidate.id === id));
       const act = acts.get(id);
+      if (block) { if (dismissed.size > 50) dismissed.clear(); dismissed.add(id); }
       remove(id);
       if (block) act?.();
     });
     ipcMain.on('assistant-blocks:pick', (event, id: unknown) => {
-      if (!own(event) || typeof id !== 'string' || hidden || !scene?.marks.some(mark => mark.id === id && mark.pick)) return;
+      if (!own(event) || typeof id !== 'string' || ![...layers.values()].some(({ hidden, marks }) => !hidden && marks.some(mark => mark.id === id && mark.pick))) return;
       acts.get(id)?.();
+    });
+    ipcMain.handle('assistant-blocks:copy', async (event, id: unknown) => {
+      const block = own(event) ? [...layers.values()].flatMap(({ blocks }) => blocks).find(candidate => candidate.id === id) : undefined;
+      if (!block) return false;
+      try { await clipboard.writeText(block.code ?? block.text); return true; } catch { return false; }
     });
     screen.on('display-removed', close);
     screen.on('display-metrics-changed', close);
   }
 
-  return { install, show, clear, close, letThrough, visible: () => scene !== undefined };
+  return { install, show, clear, close, letThrough, visible: () => layers.size > 0,
+    several: () => [...layers.values()].reduce((sum, { blocks, marks }) => sum + blocks.length + marks.length, 0) > 1,
+    /** The layers that are on the screen, oldest first. */
+    shown: () => [...layers.keys()] };
 }

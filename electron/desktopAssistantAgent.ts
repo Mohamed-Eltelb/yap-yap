@@ -55,6 +55,10 @@ export type AgentChoice = { chose: string };
 export type AgentHooks = {
   /** Everything picked up while the task works, oldest first. A new array each time something is added. */
   heard?(): readonly AgentHeard[];
+  /** Words whose meaning is not clear yet, and talk that was not meant for Yap Yap. They can rule a step out all the same. A new array each time it changes. */
+  overheard?(): readonly string[];
+  /** Resolves once it is clear what the newest words are. Undefined when nothing waits for that. */
+  sorting?(): Promise<void> | undefined;
   decide(task: string, steps: AgentStep[], observation: AgentObservation, signal: AbortSignal): Promise<string | { error: string } | undefined>;
   /** Whether the user's own words asked for a step, as the AI's raw reply. */
   asked(question: AskedQuestion, signal: AbortSignal): Promise<string | undefined>;
@@ -66,6 +70,8 @@ export type AgentHooks = {
   ask(question: string, signal: AbortSignal, about?: { action: AgentAction; observation: AgentObservation }): Promise<string | AgentChoice | undefined>;
   /** `wanted`: the user has to do something. */
   progress(label: string, wanted?: true): void;
+  /** The AI does not answer, so it is asked again. */
+  slow?(): void;
   /** The whole task in a few words, whenever the model says it. */
   goal?(goal: string): void;
   now(): number;
@@ -74,7 +80,7 @@ export type AgentHooks = {
 export type AgentResult = { outcome: 'done' | 'stopped' | 'failed' | 'cancelled'
   /** Nothing was done, and the request is for the rest of Yap Yap. */
   | 'handed'; message: string; steps: number; already?: AgentAlready;
-  /** Set when the last action has notes to put on the screen. */
+  /** The last action and what it was about, to put the words next to that. */
   shown?: { action: AgentAction; observation: AgentObservation } };
 
 export const AGENT_MAX_STEPS = 100;
@@ -553,7 +559,7 @@ export async function runDesktopAssistantAgent(
   const isAsked = async (action: AgentAction, seen: AgentObservation, answer?: AskedQuestion['answer'], also: string[] = []): Promise<boolean> => {
     const heard = hooks.heard?.() ?? [];
     const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
-    const other = heard.filter((h) => !h.continued).map((h) => h.text);
+    const other = [...heard.filter((h) => !h.continued).map((h) => h.text), ...(hooks.overheard?.() ?? [])];
     const known = askedStep(action, seen, own, [...chose, ...(guessed?.names ?? [])], [...allowed, ...also], theirs);
     if (known && !answer && !allowed.length && !other.length && isPlainDelete(action, seen, own, theirs)) return true;
     const step = known && { ...withEdit(known, edited, own), ...(followsDeletion(seen) && askedDialog(seen) ? { dialog: askedDialog(seen) } : {}) };
@@ -617,6 +623,10 @@ export async function runDesktopAssistantAgent(
 
     for (;;) {
       if (steps >= AGENT_MAX_STEPS) return result('failed', SAY.tooManySteps);
+
+      // What is planned already, or about to be called done, waits for what the user has just said. A new decision waits by itself.
+      const sorting = planned.length || finishing || removing ? hooks.sorting?.() : undefined;
+      if (sorting && (await race(() => sorting)).kind === 'aborted') return endedResult();
 
       if (observation === undefined) {
         const looked = await look();
@@ -690,6 +700,7 @@ export async function runDesktopAssistantAgent(
         let decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
         for (let attempt = 1; attempt < MAX_AI_TRIES && (decided.kind === 'timeout' || (decided.kind === 'ok' && decided.value === undefined)); attempt++) {
           hooks.progress(SAY.slowConnection);
+          hooks.slow?.();
           if (!(await sleep(PAUSE_MS * attempt))) return endedResult();
           decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
         }
@@ -775,7 +786,7 @@ export async function runDesktopAssistantAgent(
         // Without a step before it, this is the answer to a question, and may need more than a line.
         const last = result('done', (steps ? oneLine(action.message, MAX_MESSAGE_CHARS) : severalLines(action.message)) || SAY.doneFallback);
         last.steps = ++steps;
-        return action.notes ? { ...last, shown: { action, observation: current } } : last;
+        return current.own ? last : { ...last, shown: { action, observation: current } };
       }
 
       if (action.action === 'ask_user') {
@@ -908,9 +919,10 @@ export async function runDesktopAssistantAgent(
       if (sure && !confirms) {
         hooks.progress(label);
         const heardBefore = hooks.heard?.();
+        const overheardBefore = hooks.overheard?.();
         let yes = !unclear && await isAsked(action, current);
         // "No, wait" came during the check. Once more is enough, or a video in the room would hold it up for good.
-        if (yes && hooks.heard?.() !== heardBefore) yes = await isAsked(action, current);
+        if (yes && (hooks.heard?.() !== heardBefore || hooks.overheard?.() !== overheardBefore)) yes = await isAsked(action, current);
         if (end.signal.aborted) return endedResult();
         if (!yes) {
           const question = agentQuestion(action, current);

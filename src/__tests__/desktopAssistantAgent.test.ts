@@ -640,7 +640,7 @@ describe('deleting one of several', () => {
 describe('runDesktopAssistantAgent', () => {
   it("runs steps until done and returns the model's message", async () => {
     const t = setup([SAFE, done('Left the call.')]);
-    await expect(t.run()).resolves.toEqual({ outcome: 'done', message: 'Left the call.', steps: 2 });
+    await expect(t.run()).resolves.toMatchObject({ outcome: 'done', message: 'Left the call.', steps: 2 });
     expect(t.driver.act).toHaveBeenCalledTimes(1);
     const label = describeAgentAction(SAFE_ACTION, page, 'progress');
     expect(t.hooks.progress).toHaveBeenCalledWith(label);
@@ -1276,7 +1276,7 @@ describe('runDesktopAssistantAgent', () => {
       await vi.advanceTimersByTimeAsync(1_999);
       expect(t.hooks.decide).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
-      await expect(run.promise).resolves.toEqual({ outcome: 'done', message: 'ok', steps: 2 });
+      await expect(run.promise).resolves.toMatchObject({ outcome: 'done', message: 'ok', steps: 2 });
       expect(t.driver.act).not.toHaveBeenCalled();
     });
 

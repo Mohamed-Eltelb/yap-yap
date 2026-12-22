@@ -38,6 +38,8 @@ function setup() {
     showStep: vi.fn((_label: string, _to: AgentDestinations, _about?: { goal: string; wanted?: true }) => { log.push('step'); }),
     listen: vi.fn((_question: string, _view: AgentView, _goal: string) => { turnId = 'turn-question'; }),
     finish: vi.fn((_message: string, _fromScreen?: true, _view?: AgentView) => { turnId = 'turn-after'; }),
+    tell: vi.fn((_answer: string, _question: string, _view: AgentView) => {}),
+    clears: vi.fn((_words: string) => false),
     closeView: vi.fn(() => { log.push('view off'); }),
     setPassive: vi.fn((passive: boolean) => { log.push(passive ? 'passive' : 'focusable'); }),
     showPointer: vi.fn((_own: boolean) => {}),
@@ -67,9 +69,12 @@ function setup() {
     await flush();
   };
   const hear = async (text: string, task = 'task-1') => { agent.heard({ phase: 'task-heard', id: turnId, task, text }); await flush(); };
+  /** The AI says what the newest words are, or those of `event`. */
+  const sort = async (kind: 'question' | 'change' | 'other', event = of('agent-aside').at(-1)!) => { agent.sorted({ phase: 'aside-sorted', aside: event.aside, sort: kind }); await flush(); };
+  const answer = async (text: string, event = of('agent-aside').at(-1)!, about?: string) => { agent.answered({ phase: 'aside-answered', aside: event.aside, text, ...(about ? { about } : {}) }); await flush(); };
   const begin = async (destinations = TO) => { setting(true, destinations); propose('task-1', destinations); await flush(); };
   return {
-    agent, host, driver, sent, log, of, step, setting, propose, decide, check, verdict, hear, begin, flush,
+    agent, host, driver, sent, log, of, step, setting, propose, decide, check, verdict, hear, sort, answer, begin, flush,
     endSession: () => { session = undefined; },
     nothingLookedAt: () => { expect(driver.observe).not.toHaveBeenCalled(); expect(of('agent-step')).toEqual([]); },
   };
@@ -141,7 +146,7 @@ describe('steps and replies', () => {
     expect(t.step().steps).toEqual([{ action: 'Clicking Mute in Discord', outcome: expect.stringMatching(/^ok/) }]);
     await t.decide({ action: 'done', message: 'You are muted.' });
     // The model wrote this, maybe from what it read on the screen.
-    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('You are muted.', true);
+    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('You are muted.', true, { hwnd: '999', notes: [{ text: 'You are muted.' }], marks: [] });
     expect(t.of('agent-end')).toEqual([{ kind: 'agent-end', task: 'task-1' }]);
     expect(t.log.at(0)).toBe('passive');
     expect(t.log.at(-1)).toBe('focusable');
@@ -239,13 +244,133 @@ describe('a step that matters', () => {
 });
 
 describe('listening while it works', () => {
+  it('answers a question while the work goes on, and disturbs no step for it', async () => {
+    const t = setup();
+    await t.begin();
+    await t.hear('what are you doing?');
+    expect(t.of('agent-aside')).toMatchObject([{ task: 'task-1', words: 'what are you doing?', request: 'mute me', steps: [] }]);
+    await t.sort('question');
+    await t.answer('I’m muting you in Discord.');
+    expect(t.host.tell).toHaveBeenCalledExactlyOnceWith('I’m muting you in Discord.', 'what are you doing?', expect.objectContaining({ hwnd: '999', marks: [] }));
+    expect(t.of('agent-step')).toHaveLength(1);
+    expect(t.host.finish).not.toHaveBeenCalled();
+    await t.decide({ action: 'click', element: 'e1' });
+    expect(t.driver.act).toHaveBeenCalledOnce();
+    // It is no order, but the AI knows that it was asked.
+    expect(t.step().heard).toBeUndefined();
+    expect(t.step().asked).toEqual(['what are you doing? (you have answered this: I’m muting you in Discord.)']);
+  });
+
+  it('answers during a press that takes long', async () => {
+    const t = setup();
+    let pressed: (result: { ok: true }) => void = () => {};
+    t.driver.act.mockImplementationOnce(() => new Promise(resolve => { pressed = resolve; }));
+    await t.begin();
+    await t.decide({ action: 'click', element: 'e1' });
+    await t.hear('are you still there?');
+    await t.sort('question');
+    await t.answer('Yes.');
+    expect(t.host.tell).toHaveBeenCalledOnce();
+    pressed({ ok: true });
+    await t.flush();
+    expect(t.of('agent-step')).toHaveLength(2);
+  });
+
+  it('holds back a step that is decided while the words are unclear, and thinks again when they correct it', async () => {
+    const t = setup();
+    await t.begin();
+    const first = t.step();
+    await t.hear('no, not that one');
+    await t.decide({ action: 'click', element: 'e1' }, first);
+    expect(t.driver.act).not.toHaveBeenCalled();
+    await t.sort('change');
+    expect(t.driver.act).not.toHaveBeenCalled();
+    expect(t.step()).toMatchObject({ step: first.step, heard: ['no, not that one'] });
+    // After a question instead, the step that was held goes ahead.
+    const u = setup();
+    await u.begin();
+    await u.hear('why?');
+    await u.decide({ action: 'click', element: 'e1' });
+    expect(u.driver.act).not.toHaveBeenCalled();
+    await u.sort('question');
+    expect(u.driver.act).toHaveBeenCalledOnce();
+  });
+
+  it('takes words as being about the work when nobody says what they are', async () => {
+    const t = setup();
+    await t.begin();
+    await t.hear('no, not that one');
+    expect(t.of('agent-step')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(t.step().heard).toEqual(['no, not that one']);
+    expect(t.of('agent-step')).toHaveLength(2);
+  });
+
+  it('still tells an answer when the work is over, and none after a stop', async () => {
+    const t = setup();
+    await t.begin();
+    await t.hear('what is the weather?');
+    await t.sort('question');
+    await t.decide({ action: 'done', message: 'You are muted.' });
+    expect(t.host.finish).toHaveBeenCalledOnce();
+    await t.answer('Sunny.');
+    expect(t.host.tell).toHaveBeenCalledOnce();
+    const u = setup();
+    await u.begin();
+    await u.hear('what is the weather?');
+    await u.sort('question');
+    await u.hear('Stop.');
+    await u.answer('Sunny.');
+    expect(u.host.tell).not.toHaveBeenCalled();
+  });
+
+  it('puts an answer beside what it is about, unless that has moved', async () => {
+    const second = { ...box, top: 200, bottom: 230 };
+    const t = setup();
+    await t.begin();
+    await t.hear('which button is it?');
+    await t.sort('question');
+    await t.answer('This one.', undefined, 'e2');
+    expect(t.host.tell.mock.calls[0][2]).toMatchObject({ notes: [{ text: 'This one.', near: second }] });
+    await t.hear('which button is it?');
+    await t.sort('question');
+    const moved = observation();
+    moved.elements[1].bounds = { ...second, left: second.left + 200, right: second.right + 200 };
+    t.driver.observe.mockResolvedValue(moved);
+    await t.decide({ action: 'click', element: 'e1' });
+    await t.answer('This one.', undefined, 'e2');
+    expect(t.host.tell.mock.calls[1][2].notes).toEqual([{ text: 'This one.' }]);
+  });
+
+  it('clears the screen on “clear” without asking an AI', async () => {
+    const t = setup();
+    t.host.clears.mockReturnValue(true);
+    await t.begin();
+    await t.hear('clear');
+    expect(t.of('agent-aside')).toEqual([]);
+    expect(t.agent.active()).toBe(true);
+  });
+
+  it('counts words that are still unclear when a risky press is checked', async () => {
+    const t = setup();
+    await t.begin();
+    await t.decide({ action: 'click', element: 'e2', risky: true });
+    await vi.advanceTimersByTimeAsync(7_000);
+    await t.hear('don’t leave the call');
+    await t.verdict({ verdict: 'asked', words: 'mute me' });
+    expect(t.driver.act).not.toHaveBeenCalled();
+    expect(JSON.stringify(t.check().question)).toContain('don’t leave the call');
+  });
+
   it('sends new words along at once, and only once for each step', async () => {
     const t = setup();
     await t.begin();
     expect(t.step().heard).toBeUndefined();
     const { step } = t.step();
     await t.hear('and deafen me too');
+    await t.sort('change');
     await t.hear('hello');
+    await t.sort('change');
     expect(t.of('agent-step')).toHaveLength(2);
     expect(t.step()).toMatchObject({ step, heard: ['and deafen me too'] });
     await t.decide({ action: 'click', element: 'e1' });
@@ -257,8 +382,10 @@ describe('listening while it works', () => {
     await t.begin();
     await vi.advanceTimersByTimeAsync(5_000);
     await t.hear('and leave the call');
+    await t.sort('change');
     await vi.advanceTimersByTimeAsync(7_000);
     await t.hear('buy now');
+    await t.sort('change');
     await t.decide({ action: 'click', element: 'e2' });
     expect(t.check().question).toMatchObject({ said: ['mute me', 'and leave the call'], heard: ['buy now'] });
   });
@@ -356,7 +483,7 @@ describe('what goes on the screen', () => {
     const t = setup();
     await t.begin();
     await t.decide({ action: 'done', message: 'Here they are.', notes: [{ text: 'Ends the call.', element: 'e2' }] });
-    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('Here they are.', true, { hwnd: '999', notes: [{ text: 'Ends the call.', near: second }], marks: [{ box: second }] });
+    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('Here they are.', true, { hwnd: '999', notes: [{ text: 'Here they are.', near: second }, { text: 'Ends the call.', near: second }], marks: [{ box: second, loop: true }] });
   });
 
   it('shows the model’s short name for the task from then on', async () => {

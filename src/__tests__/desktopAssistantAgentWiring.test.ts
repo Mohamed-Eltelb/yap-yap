@@ -32,6 +32,7 @@ class TestWindow extends EventEmitter {
   setFocusable(on: boolean) { this.focusable = on; this.onTaskbar = on; }
   setSkipTaskbar(skip: boolean) { this.onTaskbar = !skip; }
   showInactive() { this.visible = true; }
+  moveTop() {}
   hide() { this.visible = false; this.emit('hide'); }
   destroy() { this.destroyed = true; this.visible = false; this.emit('closed'); }
   setIgnoreMouseEvents(on: boolean) { this.ignoresMouse = on; }
@@ -253,6 +254,8 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       const { t, id, start } = await seeing('Run a command that counts the files');
       await start();
       t.tell({ phase: 'task-heard', id: '', task: 'task-1', text: 'in my downloads folder' });
+      await flush();
+      t.tell({ phase: 'aside-sorted', aside: t.of('agent-aside')[0].aside, sort: 'other' });
       await flush();
       await t.decide({ action: 'hand_over' });
       expect(t.of('ask').at(-1)).toEqual({ kind: 'ask', id, handed: 'Run a command that counts the files in my downloads folder' });
@@ -579,6 +582,46 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       t.controller.close();
       expect(page.destroyed).toBe(true);
     });
+  });
+
+  it('writes answers from the middle of the work on the screen, where they outlive the task', async () => {
+    const t = setup();
+    await t.begin();
+    t.tell({ phase: 'task-heard', id: '', task: 'task-1', text: 'What are you doing?' });
+    const { aside } = t.of('agent-aside')[0];
+    t.tell({ phase: 'aside-sorted', aside, sort: 'question' });
+    t.tell({ phase: 'aside-answered', aside, text: 'Muting you.' });
+    await flush();
+    const { page, scene } = await t.showBlocks();
+    expect(scene.blocks).toMatchObject([{ text: 'Muting you.' }]);
+    expect(t.state()).toMatchObject({ activity: 'acting' });
+    expect(t.of('agent-end')).toEqual([]);
+    expect(t.of('remember').at(-1)).toMatchObject({ question: 'What are you doing?', answer: 'Muting you.', fromScreen: true });
+    await t.decide({ action: 'done', message: 'You are muted.' });
+    expect(t.scene(page).blocks.map(({ text }) => text)).toEqual(['Muting you.', 'You are muted.']);
+    expect(t.state()).toMatchObject({ message: 'You are muted.', onScreen: true });
+    t.say('Clear');
+    await flush();
+    expect(t.scene(page)).toBeNull();
+  });
+
+  it('keeps an answer away that the user removed', async () => {
+    const t = setup();
+    await t.begin();
+    await t.decide({ action: 'done', message: 'You are muted.' });
+    const { page, scene } = await t.showBlocks();
+    await t.onPage(page, 'dismiss', scene.blocks[0].id);
+    expect(t.scene(page)).toBeNull();
+    expect(t.state()).toMatchObject({ onScreen: true });
+  });
+
+  it('says an answer in the panel when it can’t be drawn', async () => {
+    const t = setup();
+    await t.begin();
+    await t.decide({ action: 'done', message: 'You are muted.' });
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(t.state()).toMatchObject({ message: 'You are muted.' });
+    expect((t.state() as { onScreen?: true }).onScreen).toBeUndefined();
   });
 
   it('stops at once when the user says so while it works', async () => {

@@ -9,10 +9,10 @@ import { ImageModelError } from '../services/providers/engine';
 import { desktopAssistantAgentDestinations, sameWords } from '../utils/desktopAssistantAgentOwner';
 import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS } from '../utils/useDesktopAssistant';
 
-const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), next: vi.fn(), check: vi.fn() }));
+const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), next: vi.fn(), check: vi.fn(), aside: vi.fn() }));
 vi.mock('../services/live', () => ({ startLiveTranscription: vi.fn() }));
 vi.mock('../utils/audioRecorder', () => ({ startAudioRecording: mocks.record }));
-vi.mock('../services/providers/engine', () => ({ ImageModelError: class extends Error { constructor(message: string, readonly final = false) { super(message); } }, transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, nextDesktopAssistantAgentStep: mocks.next, checkDesktopAssistantAsked: mocks.check }));
+vi.mock('../services/providers/engine', () => ({ ImageModelError: class extends Error { constructor(message: string, readonly final = false) { super(message); } }, transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, nextDesktopAssistantAgentStep: mocks.next, checkDesktopAssistantAsked: mocks.check, answerDesktopAssistantAside: mocks.aside }));
 
 const openai: ProviderConfig = { ...createDefaultProviders().openai, apiKey: 'fixture-key', llmModel: 'model-a' };
 const imageTarget = (destination: string) => ({ target: { provider: { ...openai }, model: 'eyes', base: 'https://example.com', destination } });
@@ -351,6 +351,37 @@ describe('listening while it works', () => {
   }
   const recorder = () => ({ cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
     stop: vi.fn(async () => ({ blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true })) });
+
+  const wonder = (task: string) => act(async () => emit({ kind: 'agent-aside', task, aside: 'x', words: 'Why?', request: 'Mute me.', goal: 'Mute me.', doing: '', steps: [] }));
+  it('says what the words are as soon as it knows, and answers after that, also when the task is over', async () => {
+    render(<Owner agent />);
+    mocks.record.mockImplementation(async () => recorder());
+    await ask('[[YAP_TASK]]');
+    const { task } = of('propose-task')[0];
+    let answer: (value: { text: string }) => void = () => {};
+    mocks.aside.mockImplementation((_p, _a, _h, _l, sorted) => { sorted('question'); return new Promise(resolve => { answer = resolve; }); });
+    await wonder(task);
+    expect(of('aside-sorted')).toEqual([{ phase: 'aside-sorted', aside: 'x', sort: 'question' }]);
+    await act(async () => emit({ kind: 'agent-end', task }));
+    await act(async () => answer({ text: 'You asked me to.' }));
+    expect(of('aside-answered')).toEqual([{ phase: 'aside-answered', aside: 'x', text: 'You asked me to.' }]);
+  });
+
+  it('takes words for a change when the AI fails, and drops an answer after a stop', async () => {
+    render(<Owner agent />);
+    mocks.record.mockImplementation(async () => recorder());
+    await ask('[[YAP_TASK]]');
+    const { task } = of('propose-task')[0];
+    mocks.aside.mockRejectedValueOnce(new Error('offline'));
+    await wonder(task);
+    expect(of('aside-sorted')).toEqual([{ phase: 'aside-sorted', aside: 'x', sort: 'change' }]);
+    let answer: (value: { text: string }) => void = () => {};
+    mocks.aside.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    await wonder(task);
+    await act(async () => emit({ kind: 'cancel', id: 'a' } as never));
+    await act(async () => answer({ text: 'Too late.' }));
+    expect(of('aside-answered')).toEqual([]);
+  });
 
   it('passes on what is said during a task, and stops with it', async () => {
     render(<Owner agent />);

@@ -2,7 +2,7 @@
 // frozen copy of them for each task, so changing the settings never redirects a task that has started.
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { checkDesktopAssistantAsked, ImageModelError, nextDesktopAssistantAgentStep, translateDesktopAssistantLabel, whichDesktopAssistantMeant, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type FoundOut, type StepAhead } from '../services/providers/engine';
+import { answerDesktopAssistantAside, checkDesktopAssistantAsked, ImageModelError, nextDesktopAssistantAgentStep, translateDesktopAssistantLabel, whichDesktopAssistantMeant, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type FoundOut, type StepAhead } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 import { quietAssistantEars } from './desktopAssistantEars';
 import { takeMicrophoneLease } from './microphoneLease';
@@ -92,6 +92,8 @@ type Guess = StepAhead & { look: string; request: string; to: string; abort: Abo
 export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUpdate) => void, options: () => AgentOwnerOptions, previous: () => Previous = () => []) {
   const tasks = new Map<string, Frozen>();
   let guess: Guess | undefined;
+  /** Ends all answers to questions from the middle of a task. They may outlive the task. */
+  let asides = new AbortController();
   const dropGuess = () => { guess?.abort.abort(); guess = undefined; };
   /** The destinations main was told last. */
   let said: string | undefined;
@@ -141,7 +143,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       text = await plannedReply(event, frozen, request.signal);
       request.signal.throwIfAborted();
       text ??= await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
-        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl, ...(event.closerPngDataUrl ? { closerPngDataUrl: event.closerPngDataUrl } : {}) } : undefined, event.heard, frozen.image, undefined, frozen.found ??= []);
+        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl, ...(event.closerPngDataUrl ? { closerPngDataUrl: event.closerPngDataUrl } : {}) } : undefined, event.heard, frozen.image, undefined, frozen.found ??= [], event.asked);
     } catch (reason) {
       // Main tries again after any other failure, and says itself that there was no answer.
       if (reason instanceof ImageModelError && reason.final) error = reason.message;
@@ -163,6 +165,24 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     } catch { /* then the user is asked */ }
     if (!request.signal.aborted) reply(text);
   }
+
+  /** Has a request of its own, so it never holds up a step or ends with one. */
+  async function answerAside({ aside, task, pngDataUrl, ...about }: Extract<AssistantOwnerEvent, { kind: 'agent-aside' }>) {
+    const frozen = tasks.get(task);
+    let told = false;
+    const sorted = (sort: 'question' | 'change' | 'other') => { told = true; send({ phase: 'aside-sorted', aside, sort }); };
+    if (!frozen) { sorted('change'); return; }
+    const { signal } = asides;
+    try {
+      const answer = await answerDesktopAssistantAside(frozen.provider, about, previous(), pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl } : undefined, sorted, signal);
+      if (answer?.text && !signal.aborted) send({ phase: 'aside-answered', aside, ...answer });
+    } catch {
+      if (signal.aborted) return;
+      if (told) send({ phase: 'aside-answered', aside, text: 'I couldn’t find that out just now.' });
+      else sorted('change');
+    }
+  }
+  const dropAsides = () => { asides.abort(); asides = new AbortController(); };
 
   return {
     /** Tells main where tasks go, when that changed. Call it after every render. */
@@ -197,12 +217,14 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       if (event.kind === 'agent-step') void answerStep(event);
       else if (event.kind === 'think-ahead') thinkAhead(event);
       else if (event.kind === 'agent-check' || event.kind === 'agent-meant' || event.kind === 'agent-label') void answerCheck(event);
+      else if (event.kind === 'agent-aside') void answerAside(event);
       else if (event.kind === 'agent-end') forget(event.task);
-      else if (event.kind === 'cancel') { dropGuess(); forgetAll(); }
+      else if (event.kind === 'cancel') { dropGuess(); dropAsides(); forgetAll(); }
     },
     /** This page no longer owns the assistant. */
     stop() {
       dropGuess();
+      dropAsides();
       forgetAll();
       if (said !== undefined) send({ phase: 'agent-setting', on: false });
     },

@@ -1,7 +1,7 @@
 // The life of one agent task: its questions, and the one place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
 import type { AskedQuestion, MeantQuestion } from './desktopAssistantAgentAsked';
 import { randomUUID } from 'node:crypto';
-import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentChoice, type AgentDriver, type AgentHeard, type AgentHooks } from './desktopAssistantAgent';
+import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentChoice, type AgentDriver, type AgentHeard, type AgentHooks, type AgentStep } from './desktopAssistantAgent';
 import { modelObservation, visibleElementName, type AgentAction, type AgentElement, type AgentObservation, type AgentRect, type AgentScreenshot } from './desktopAssistantAgentActions';
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
@@ -11,6 +11,13 @@ export const AGENT_ANSWER_GRACE_MS = 20_000;
 /** Words that follow the request this closely are the rest of it: the user only took a breath. */
 export const AGENT_CONTINUED_MS = 6_000;
 const MAX_HEARD = 20;
+/** After this long, words count as being about the work: a correction must not wait for a slow connection. */
+export const AGENT_SORT_MS = 5_000;
+/** An answer that comes later than this is about something that is long past. */
+const ASIDE_ANSWER_MS = 45_000;
+const ASIDE_STEPS = 12;
+const LOOKING = 'Looking at the window';
+const THINKING = 'Working out the next step';
 /** Physical pixels on each side of the spot of a click without a control. */
 const SPOT = 14;
 
@@ -24,7 +31,7 @@ export type AgentView = {
   /** The window it is about. */
   hwnd: string;
   notes: { title?: string; text: string; near?: AgentRect }[];
-  marks: { box: AgentRect; pick?: { name: string; choose(): void } }[];
+  marks: { box: AgentRect; pick?: { name: string; choose(): void }; loop?: true }[];
 };
 
 export type AgentTaskHost = {
@@ -32,12 +39,16 @@ export type AgentTaskHost = {
   /** The turn on the panel now. Its id changes when a question starts listening. */
   turn(): { id: string; session: string } | undefined;
   /** `goal`: the whole task in a few words. `wanted`: the label asks something of the user. */
-  showStep(label: string, destinations: AgentDestinations, about?: { goal: string; wanted?: true }): void;
+  showStep(label: string, destinations: AgentDestinations, about?: { goal: string; wanted?: true; slow?: true }): void;
   /** `answer` is called at most once, with the token flow's protection against a late or repeated press. */
   /** Shows the question on the screen and listens for the user's reply. */
   listen(question: string, view: AgentView, goal: string): void;
   /** The task is over: shows the message and listens for the next request. `fromScreen`: the model wrote it, maybe from what it read there. */
   finish(message: string, fromScreen?: true, view?: AgentView): void;
+  /** Answers a question that was asked while the task works, without touching the task. */
+  tell(answer: string, question: string, view: AgentView): void;
+  /** Takes all notes off the screen when that is what the words ask for. */
+  clears(words: string): boolean;
   /** Takes the question, notes and frames off the screen. */
   closeView(): void;
   /** While passive, the panel cannot take the focus from the window the task works in. */
@@ -73,13 +84,32 @@ type Task = {
   already?: AgentAlready;
   /** The task was stopped during a step. These are its last words, once the step has said what it had done. */
   lastWords?: string;
-  step?: { id: string; done(text?: string, error?: string): void; again?(): void };
+  step?: { id: string; done(text?: string, error?: string): void; again?(): void; /** The reply came while words were being sorted. */ held?(): void };
   /** What the microphone picked up while the task worked. */
   heard: AgentHeard[];
+  /** Words that are being sorted, oldest first. */
+  unsorted: Aside[];
+  /** Questions and talk. They change nothing, but one that was really a correction must not be lost: the next step and the checks see them. */
+  talk: string[];
+  asked: string[];
+  /** What was answered already, by the words. */
+  answers: Map<string, string>;
+  /** `unsorted` and `talk` for the checks. */
+  overheard: readonly string[];
+  /** Some of what was sorted already is about the work. */
+  redo?: boolean;
+  /** Called once nothing is unsorted. */
+  sorted: Set<() => void>;
+  /** What the task is doing, unless it only looks and thinks, what it did, and what it saw last. */
+  doing: string;
+  steps: AgentStep[];
+  seen?: AgentObservation;
   /** Until when more words count as the rest of the request. */
   continuedUntil: number;
   question?: { done(text?: string): void; speaking: boolean; late: boolean };
 };
+
+type Aside = { id: string; text: string; continued: boolean; sort?: 'question' | 'change' | 'other'; timer?: ReturnType<typeof setTimeout> };
 
 /** For this long after it was taken, a look at the screen from before the task counts as what is there. */
 const LOOK_AGE_MS = 3_000;
@@ -145,6 +175,28 @@ function spotOf(action: AgentAction, observation: AgentObservation): AgentRect |
 
 const sameBox = (a: AgentRect, b: AgentRect) => a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
 
+const PLACE_KINDS = /^(?:Pane|Window|Document|Group|List|Tree|Table|DataGrid|Menu|MenuBar|ToolBar|TitleBar|StatusBar|Tab|ScrollBar)$/;
+/** The one thing on the screen that an answer names, such as "Active" in "Windows is Active". Undefined when it names none, or several equally. */
+export function elementNamed(message: string, { elements, window }: AgentObservation): AgentElement | undefined {
+  const plain = (text: string) => ` ${text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()} `;
+  const said = plain(message);
+  const title = plain(window.title);
+  const named = elements.filter(e => !e.secret && !PLACE_KINDS.test(e.kind)).map(e => ({ e, name: plain(e.name) }))
+    .filter(({ name }) => name.trim().length > 2 && said.includes(name) && !title.includes(name));
+  const longest = Math.max(0, ...named.map(({ name }) => name.length));
+  const best = named.filter(({ name }) => name.length === longest);
+  return best.length === 1 ? best[0].e : undefined;
+}
+
+/** The last words of a task, next to what they are about. `asked`: they answer a question, so what they name is circled. */
+export function answerView(message: string, action: AgentAction, observation: AgentObservation, asked: boolean): AgentView {
+  const { hwnd, notes, marks } = agentView(action, observation);
+  const named = marks.length ? undefined : elementNamed(message, observation);
+  const near = marks[0]?.box ?? named?.bounds;
+  return { hwnd, notes: [{ text: message, ...(near ? { near } : {}) }, ...notes.filter(({ text }) => text !== message)],
+    marks: [...marks, ...(named && asked ? [{ box: named.bounds }] : [])].map(({ box }) => ({ box, loop: true as const })) };
+}
+
 /** A question or the last words of a task as they go on the screen. */
 export function agentView(action: AgentAction, observation: AgentObservation, question?: string, choose?: (element: AgentElement) => void): AgentView {
   const find = (id?: string) => observation.elements.find(e => id !== undefined && e.id === id);
@@ -208,12 +260,47 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     ahead = undefined;
   }
   const waiting = new Set<() => void>();
+  /** Questions that are being answered. They outlive the task they were asked during, but not a stop. */
+  const asides = new Map<string, { task: Task; text: string; at: number; seen?: AgentObservation }>();
+
+  /** Applies what is known by now, in the order it was said. */
+  function applySorted(task: Task) {
+    let changed = false;
+    while (task.unsorted[0]?.sort) {
+      const { sort, text, continued } = task.unsorted[0];
+      task.unsorted = task.unsorted.slice(1);
+      // The rest of a request is easily taken for talk, and it may not be lost.
+      if (sort === 'change' || (sort === 'other' && continued)) {
+        task.heard = [...task.heard, { text, continued }].slice(-MAX_HEARD);
+        changed = true;
+        continue;
+      }
+      task.talk = [...task.talk, text].slice(-MAX_HEARD);
+      if (sort === 'question') task.asked = [...task.asked, text].slice(-MAX_HEARD);
+    }
+    noteOverheard(task);
+    if (task.unsorted.length) { task.redo ||= changed; return; }
+    changed ||= Boolean(task.redo);
+    task.redo = undefined;
+    for (const done of task.sorted) done();
+    task.sorted.clear();
+    const { step } = task;
+    if (changed && step?.again) { step.held = undefined; step.again(); } else step?.held?.();
+  }
+  /** So that the model does not end the work to say it. */
+  const withAnswer = (task: Task, text: string) => (task.answers.has(text) || task.asked.includes(text) ? `${text} (you have answered this${task.answers.has(text) ? `: ${task.answers.get(text)}` : ''})` : text);
+  function noteOverheard(task: Task) {
+    const now = [...task.talk, ...task.unsorted.map(({ text }) => text)];
+    if (now.length !== task.overheard.length || now.some((text, i) => text !== task.overheard[i])) task.overheard = now;
+  }
 
   /** The only way a task ends. A second call, or one for an older task, does nothing. */
   function end(task: Task, message?: string, { fromScreen, view }: { fromScreen?: true; view?: AgentView } = {}) {
     if (current !== task) return;
     current = undefined;
     task.abort.abort();
+    for (const { timer } of task.unsorted) clearTimeout(timer);
+    for (const done of task.sorted) done();
     host.showPointer(false);
     host.closeView();
     host.send({ kind: 'agent-end', task: task.task });
@@ -229,9 +316,10 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       if (current !== task || task.lastWords !== undefined) return;
       // The user has to do something, so the mouse is theirs.
       if (wanted) host.showPointer(false);
+      if (label !== LOOKING && label !== THINKING) task.doing = label;
       host.showStep(label, task.destinations, { goal: task.goal, ...(wanted ? { wanted } : {}) });
     };
-    show('Looking at the window');
+    show(LOOKING);
 
     const early = ahead?.turn === task.id ? ahead : undefined;
     ahead = undefined;
@@ -264,8 +352,11 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     const hooks: AgentHooks = {
       now: () => performance.now(),
       progress: show,
+      slow: () => { if (current === task && task.lastWords === undefined) host.showStep(THINKING, task.destinations, { goal: task.goal, slow: true }); },
       goal: goal => { task.goal = goal; },
       heard: () => task.heard,
+      overheard: () => task.overheard,
+      sorting: () => (task.unsorted.length ? new Promise<void>(resolve => { task.sorted.add(resolve); }) : undefined),
       asked: (question, signal) => ask({ kind: 'agent-check', question }, signal),
       meant: (question, signal) => ask({ kind: 'agent-meant', question }, signal),
       translate: (label, signal) => ask({ kind: 'agent-label', label }, signal),
@@ -273,12 +364,18 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         const turn = host.turn();
         if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);
         const id = randomUUID();
-        const done = (text?: string, error?: string) => {
+        const finish = (text?: string, error?: string) => {
           if (task.step?.id === id) task.step = undefined;
           resolve(text ?? (error ? { error } : undefined));
         };
-        signal.addEventListener('abort', () => done(), { once: true });
-        show('Working out the next step');
+        // Whether the reply still counts depends on what the user has just said.
+        const done = (text?: string, error?: string) => {
+          if (task.unsorted.length && task.step?.id === id) task.step.held = () => finish(text, error);
+          else finish(text, error);
+        };
+        signal.addEventListener('abort', () => finish(), { once: true });
+        task.steps = steps.slice(-ASIDE_STEPS);
+        show(THINKING);
         // A picture only goes where the user was told pictures go.
         const { screenshot, ...withoutPicture } = observation;
         const picture = task.destinations.image ? screenshot : undefined;
@@ -289,7 +386,8 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
           observation: modelObservation(picture ? observation : withoutPicture),
           ...(picture ? { pngDataUrl: picture.pngDataUrl, ...(observation.closer ? { closerPngDataUrl: observation.closer } : {}) } : {}),
           ...(planned && !task.heard.length ? { ahead: planned } : {}),
-          ...(task.heard.length ? { heard: task.heard.map(({ text }) => text) } : {}),
+          ...(task.heard.length ? { heard: task.heard.map(({ text }) => withAnswer(task, text)) } : {}),
+          ...(task.asked.length ? { asked: task.asked.map(text => withAnswer(task, text)) } : {}),
         });
         // New words make the answer that is on its way out of date. Once only, or a video in the room would hold up every step.
         task.step = { id, done, again: () => { if (task.step?.id === id) task.step.again = undefined; ask(); } };
@@ -302,7 +400,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
           if (current === task) host.closeView();
           clearTimeout(timer);
           // The panel still shows the question, and the next look at the window takes a moment.
-          if (answer !== undefined) show('Looking at the window');
+          if (answer !== undefined) show(LOOKING);
           resolve(answer);
         };
         const open = { done, speaking: false, late: false };
@@ -320,7 +418,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         /** The list may have scrolled under the frame, so the click counts only if the same thing is still in it. */
         const choose = async (element: AgentElement, observation: AgentObservation, action: AgentAction) => {
           if (task.question !== open) return;
-          show('Looking at the window');
+          show(LOOKING);
           const now = await driver?.observe(signal).catch(() => undefined);
           if (task.question !== open || signal.aborted) return;
           const here = now?.window.hwnd === observation.window.hwnd ? now : undefined;
@@ -347,9 +445,9 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       const used = driver = host.createDriver(task.destinations);
       const watched: AgentDriver = {
         observe: async signal => {
-          if (looked) return used.observe(signal);
-          looked = true;
-          return await lookedAhead() ?? used.observe(signal);
+          const seen = looked ? await used.observe(signal) : (looked = true, await lookedAhead() ?? await used.observe(signal));
+          if (seen && !seen.own) task.seen = seen;
+          return seen;
         },
         userMovedMouse: () => used.userMovedMouse(),
         resetMouse: () => used.resetMouse(),
@@ -370,14 +468,17 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       };
       const result = await runDesktopAssistantAgent(task.request, watched, hooks, task.abort.signal);
       if (result.outcome === 'handed' && task.lastWords === undefined && current === task) {
+        const rest = [...task.heard, ...task.unsorted].filter(({ continued }) => continued).map(({ text }) => text);
+        // They go along with the request now.
+        for (const { id, continued } of task.unsorted) if (continued) asides.delete(id);
         end(task);
-        host.handBack(task.heard.filter(({ continued }) => continued).map(({ text }) => text).join(' '));
+        host.handBack(rest.join(' '));
         return;
       }
       message = task.lastWords === undefined ? result.message : withAlready(task.lastWords, result.already);
       if (result.outcome === 'done' && task.lastWords === undefined) {
         fromScreen = true;
-        if (result.shown) view = agentView(result.shown.action, result.shown.observation);
+        if (result.shown) view = answerView(result.message, result.shown.action, result.shown.observation, result.steps <= 1);
       }
     } catch {
       message = 'Something went wrong, so I stopped.';
@@ -389,6 +490,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     const task = current;
     if (!task) return false;
     if (task.lastWords !== undefined) return true;
+    asides.clear();
     if (!task.acting) { end(task, withAlready(SAY.stopped, task.already)); return true; }
     // The step is told to stop now. The message waits a moment, because a click or some text may have gone through.
     task.lastWords = SAY.stopped;
@@ -410,7 +512,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     /** Resolves once no task is left, which after a stop can take a moment. */
     settled: () => new Promise<void>(resolve => { if (current) waiting.add(resolve); else resolve(); }),
     /** Ends a task without a word, because the session itself is over. */
-    drop() { dropAhead(); if (current) end(current); },
+    drop() { dropAhead(); asides.clear(); if (current) end(current); },
     dropAhead,
     /** The owner page is gone, and what it said with it. */
     forgetOwner() {
@@ -435,7 +537,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         host.finish(SAY.notStarted);
         return;
       }
-      const task: Task = { task: msg.task, id: turn.id, session: turn.session, request, goal: request, destinations, abort: new AbortController(), heard: [], continuedUntil: performance.now() + AGENT_CONTINUED_MS };
+      const task: Task = { task: msg.task, id: turn.id, session: turn.session, request, goal: request, destinations, abort: new AbortController(), heard: [], unsorted: [], talk: [], asked: [], answers: new Map(), overheard: [], sorted: new Set(), doing: '', steps: [], continuedUntil: performance.now() + AGENT_CONTINUED_MS };
       current = task;
       host.pauseIdle();
       // The panel must not itself move the focus away from the window the task is about.
@@ -446,17 +548,56 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       if (!current || msg.task !== current.task || !current.step || msg.step !== current.step.id) return;
       current.step.done(typeof msg.text === 'string' ? msg.text : undefined, typeof msg.error === 'string' ? msg.error : undefined);
     },
-    /** Words that were picked up while the task works. They never interrupt it, unless they say so. */
+    /**
+     * Words that were picked up while the task works. A question is answered while the work goes on. Only what is about the
+     * work itself makes it think again, and an order to stop needs no AI.
+     */
     heard(msg: Extract<AssistantOwnerUpdate, { phase: 'task-heard' }>) {
       const task = current;
       const text = typeof msg.text === 'string' ? msg.text.trim() : '';
       if (!task || msg.task !== task.task || task.question || !text || text.length > 1000) return;
       if (isAgentStopWord(text)) { stop(); return; }
+      if (host.clears(text)) return;
       const now = performance.now();
       const continued = now <= task.continuedUntil;
       if (continued) task.continuedUntil = now + AGENT_CONTINUED_MS;
-      task.heard = [...task.heard, { text, continued }].slice(-MAX_HEARD);
-      task.step?.again?.();
+      const aside: Aside = { id: randomUUID(), text, continued };
+      aside.timer = setTimeout(() => { aside.sort ??= 'change'; if (current === task) applySorted(task); }, AGENT_SORT_MS);
+      task.unsorted = [...task.unsorted, aside].slice(-MAX_HEARD);
+      noteOverheard(task);
+      for (const [id, { at }] of asides) if (now - at > ASIDE_ANSWER_MS) asides.delete(id);
+      asides.set(aside.id, { task, text, at: now, ...(task.seen ? { seen: task.seen } : {}) });
+      const { screenshot, ...seen } = task.seen ?? {} as Partial<AgentObservation>;
+      host.send({
+        kind: 'agent-aside', task: task.task, aside: aside.id, words: text, request: task.request, goal: task.goal, doing: task.doing,
+        steps: task.steps.map(({ action, outcome }) => ({ action, outcome })),
+        ...(task.seen ? { observation: modelObservation(seen as AgentObservation) } : {}),
+        ...(screenshot && task.destinations.image ? { pngDataUrl: screenshot.pngDataUrl } : {}),
+      });
+    },
+    /** What the words turned out to be. */
+    sorted(msg: Extract<AssistantOwnerUpdate, { phase: 'aside-sorted' }>) {
+      const about = asides.get(msg.aside);
+      if (!about || !['question', 'change', 'other'].includes(msg.sort)) return;
+      const { task } = about;
+      const aside = task.unsorted.find(({ id }) => id === msg.aside);
+      if (current !== task || !aside || aside.sort) return;
+      clearTimeout(aside.timer);
+      aside.sort = msg.sort;
+      applySorted(task);
+    },
+    /** The answer to a question from the middle of the work. It counts when the work is over by now, too. */
+    answered(msg: Extract<AssistantOwnerUpdate, { phase: 'aside-answered' }>) {
+      const asked = asides.get(msg.aside);
+      const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+      asides.delete(msg.aside);
+      if (!asked || !text || text.length > 2_000 || performance.now() - asked.at > ASIDE_ANSWER_MS) return;
+      const { seen } = asked.task;
+      asked.task.answers.set(asked.text, text.slice(0, 200));
+      const meant = typeof msg.about === 'string' ? asked.seen?.elements.find(({ id }) => id === msg.about) : undefined;
+      // The work went on meanwhile, so it has to be where it was.
+      const element = meant && seen?.window.hwnd === asked.seen?.window.hwnd ? seen?.elements.find((e) => e.name === meant.name && e.kind === meant.kind && sameBox(e.bounds, meant.bounds)) : undefined;
+      host.tell(text, asked.text, { hwnd: seen?.window.hwnd ?? '', notes: [{ text, ...(element ? { near: element.bounds } : {}) }], marks: [] });
     },
     /** The user began to speak. By the time they are done, the screen has been looked at. */
     lookAhead(turn: string) {

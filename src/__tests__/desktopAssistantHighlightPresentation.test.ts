@@ -94,7 +94,7 @@ vi.mock('../../electron/desktopAssistantAppCatalog', async importOriginal => ({
 vi.mock('../../electron/desktopAssistantAppVersions', async importOriginal => ({
   ...await importOriginal<typeof import('../../electron/desktopAssistantAppVersions')>(), readInstalledPrograms: mocks.programs,
 }));
-vi.mock('../../electron/desktopAssistantScreenCrop', () => ({ captureScreenArea: mocks.crop }));
+vi.mock('../../electron/desktopAssistantScreenCrop', () => ({ captureScreenArea: mocks.crop, lookForCalm: async () => undefined }));
 vi.mock('../../electron/win32', () => ({ foregroundWindow: mocks.foreground, windowFrame: mocks.windowFrame }));
 vi.mock('../../electron/desktopAssistantPointer', () => ({ createAssistantPointer: () => ({ show: vi.fn(), recover: vi.fn() }) }));
 vi.mock('../../electron/windowFocus', () => ({ nativeWindowId: () => '101' }));
@@ -174,10 +174,14 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     present(highlight);
     await vi.advanceTimersByTimeAsync(0);
     expect(reply(panel)).toEqual(['I highlighted the control.']);
-    await vi.advanceTimersByTimeAsync(19_999);
+    // The words are written beside the control, and the panel doesn't repeat them.
+    expect(drawn(highlight)).toMatchObject({ marks: [{}], blocks: [{ text: 'I highlighted the control.', near: {} }] });
+    expect(panel.webContents.send.mock.calls.at(-1)?.[1]).toMatchObject({ onScreen: true });
+    present(highlight);
+    await vi.advanceTimersByTimeAsync(19_900);
     expect(drawn(highlight).marks).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(101);
-    expectCleared(highlight);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(drawn(highlight)).toMatchObject({ marks: [], blocks: [{}] });
   });
 
   it('rejects a paint acknowledgment if a different window became foreground', async () => {
@@ -237,9 +241,9 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant native highligh
     mocks.foreground.mockReturnValue('999');
     await vi.advanceTimersByTimeAsync(200);
     expect(drawn(highlight).marks).toHaveLength(1);
-    mocks.windowFrame.mockReturnValueOnce({ left: 9, top: 0, right: 809, bottom: 600 });
+    mocks.windowFrame.mockReturnValue({ left: 9, top: 0, right: 809, bottom: 600 });
     await vi.advanceTimersByTimeAsync(300);
-    expectCleared(highlight);
+    expect(drawn(highlight)).toMatchObject({ marks: [], blocks: [{ text: 'I highlighted the control.' }] });
   });
 
   it('highlights the control the model names for a question like “where do I reload?”', async () => {

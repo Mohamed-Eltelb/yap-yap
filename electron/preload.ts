@@ -48,6 +48,7 @@ if (process.platform === 'win32' && isAssistantMarkup) {
     hitRegions: rects => ipcRenderer.send('assistant-blocks:hit-regions', rects),
     dismiss: id => ipcRenderer.send('assistant-blocks:dismiss', id),
     pick: id => ipcRenderer.send('assistant-blocks:pick', id),
+    copy: id => ipcRenderer.invoke('assistant-blocks:copy', id),
   };
   contextBridge.exposeInMainWorld('yapBlocks', bridge);
 } else if (process.platform === 'win32' && isAssistantPanel) {

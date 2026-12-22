@@ -1,5 +1,6 @@
 import { desktopCapturer, screen, type Display, type Rectangle } from 'electron';
 import { assistantRegionPixelCrop } from './desktopAssistantRegionGeometry';
+import { calmPlaces, type Calm } from './desktopAssistantCalm';
 import { ASSISTANT_REGION_MAX_DATA_URL } from './desktopAssistantProtocol';
 
 const MAX_SIDE = 1920;
@@ -8,6 +9,17 @@ const THUMB_H = 96;
 
 const sameDisplay = (a: Display, b: Display) => a.id === b.id && a.scaleFactor === b.scaleFactor
   && a.bounds.x === b.bounds.x && a.bounds.y === b.bounds.y && a.bounds.width === b.bounds.width && a.bounds.height === b.bounds.height;
+
+const CALM_WIDTH = 640;
+/** Where nothing is to be seen on a display, for the words that go on it. */
+export async function lookForCalm(display: Display): Promise<Calm | undefined> {
+  const { width, height } = display.bounds;
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: CALM_WIDTH, height: Math.round((CALM_WIDTH * height) / width) }, fetchWindowIcons: false });
+  const picture = sources.find(source => source.display_id === String(display.id))?.thumbnail;
+  if (!picture || picture.isEmpty()) return undefined;
+  const size = picture.getSize();
+  return calmPlaces(picture.toBitmap(), size.width, size.height, width / size.width);
+}
 
 /**
  * Capture one area of a display (screen DIP), exactly as it looks now, as a PNG plus a

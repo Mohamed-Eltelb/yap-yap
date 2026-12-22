@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { placeBlocks, type ScreenScene } from '../../electron/desktopAssistantBlocksLayout';
+import { needsSheet, overlap, placeBlocks, type ScreenScene } from '../../electron/desktopAssistantBlocksLayout';
 import type { HudHitRect } from '../../electron/hudBounds';
+import { calmPlaces } from '../../electron/desktopAssistantCalm';
 import { DesktopAssistantBlocks } from '../components/DesktopAssistantBlocks';
 
 const box = (left: number, top: number, width: number, height: number): HudHitRect => ({ left, top, right: left + width, bottom: top + height });
@@ -37,11 +38,47 @@ describe('placeBlocks', () => {
       }
     });
 
+  it('covers nothing that is to be seen when there is room for it nearby', () => {
+    const near = box(100, 200, 200, 40);
+    const text = box(310, 190, 500, 80);
+    const [placed] = placeBlocks([{ ...size, near }], [near], [bar], area, [text]);
+    expect(overlap(placed, text)).toBe(0);
+    expect(placed).toEqual(box(100, 124, 300, 60));
+    // It stays in the window that it belongs to, also when what it is about is at the bottom.
+    const window = box(100, 50, 700, 500);
+    const status = box(110, 520, 60, 20);
+    const [inside] = placeBlocks([{ ...size, near: status, within: window }], [], [bar], area, [box(180, 515, 400, 30)]);
+    expect(inside.bottom).toBeLessThanOrEqual(window.bottom);
+    // In a window that is about nothing in particular, it goes to the free part of it.
+    const within = box(0, 0, 1200, 660);
+    const full = box(0, 300, 1200, 360);
+    expect(overlap(placeBlocks([{ ...size, within }], [], [bar], area, [full])[0], full)).toBe(0);
+  });
+
   it('stays on the screen even when nothing is free', () => {
     const all = box(0, 0, 1200, 800);
     const [placed] = placeBlocks([{ ...size, near: all }], [all], [bar], area);
     expect(placed.left >= 0 && placed.top >= 0 && placed.right <= 1200 && placed.bottom <= 800).toBe(true);
   });
+});
+
+describe('calmPlaces', () => {
+  const picture = (paint: (x: number, y: number) => number) => {
+    const bitmap = new Uint8Array(64 * 32 * 4);
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) bitmap.fill(paint(x, y), (y * 64 + x) * 4, (y * 64 + x) * 4 + 3);
+    return bitmap;
+  };
+  it('finds where something is to be seen, and whether it is dark there', () => {
+    expect(calmPlaces(picture(() => 20), 64, 32, 3)).toEqual({ busy: [], dark: true });
+    expect(calmPlaces(picture((x, y) => (x >= 16 && x < 32 && y < 8 && x % 2 ? 0 : 240)), 64, 32, 3)).toEqual({ busy: [{ x: 48, y: 0, width: 48, height: 24 }], dark: false });
+  });
+});
+
+it('gives only long answers, lists and commands a sheet', () => {
+  expect(needsSheet({ text: 'You are muted.', markdown: true })).toBe(false);
+  expect(needsSheet({ text: 'Two things:\n- one\n- two', markdown: true })).toBe(true);
+  expect(needsSheet({ text: 'a'.repeat(300) })).toBe(true);
+  expect(needsSheet({ text: 'Run it?', code: 'dir' })).toBe(true);
 });
 
 describe('the page', () => {
@@ -55,7 +92,7 @@ describe('the page', () => {
     let push: (next: ScreenScene | null) => void = () => {};
     const api = {
       ready: vi.fn(async () => scene), onScene: vi.fn((cb: (next: ScreenScene | null) => void) => { push = cb; return () => {}; }),
-      presented: vi.fn(), hitRegions: vi.fn(), dismiss: vi.fn(), pick: vi.fn(),
+      presented: vi.fn(), hitRegions: vi.fn(), dismiss: vi.fn(), pick: vi.fn(), copy: vi.fn(async () => true),
     };
     const view = render(<DesktopAssistantBlocks api={api} />);
     await act(async () => {});
@@ -67,8 +104,16 @@ describe('the page', () => {
     expect(screen.getByText('Which <b>one</b>?')).toBeTruthy();
     expect(view.container.querySelector('b')).toBeNull();
     expect(api.presented).toHaveBeenCalledWith(3);
-    // Two blocks, a frame that can be chosen, and an X on each of the four.
-    expect(api.hitRegions.mock.calls.at(-1)?.[0]).toHaveLength(7);
+    // Two blocks, a frame that can be chosen, an X on each of the four, and a copy button on the blocks.
+    expect(api.hitRegions.mock.calls.at(-1)?.[0]).toHaveLength(9);
+  });
+
+  it('copies a text, and draws around what an answer is about', async () => {
+    const { api, view, push } = await show();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Copy' })[0]);
+    expect(api.copy).toHaveBeenCalledExactlyOnceWith(scene.blocks[0].id);
+    push({ ...scene, turn: 4, marks: [{ id: 'm9', box: box(10, 10, 50, 20), loop: true }] });
+    expect(view.container.querySelectorAll('svg.yy-blocks-loop path')).toHaveLength(2);
   });
 
   it('has an X on every block and frame, and only a choice can be clicked', async () => {

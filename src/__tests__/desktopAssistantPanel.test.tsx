@@ -308,6 +308,14 @@ describe('tasks', () => {
     expect(screen.getByLabelText('Task').textContent).toBe('Please leave the mouse still so I can work');
   });
 
+  it('says that the AI is slow, and leaves out an answer that is written on the screen', () => {
+    render(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'thinking', id: 't', activity: 'acting', goal: 'Muting you', slow: true }} />);
+    expect(screen.getByText('No answer yet, trying again')).toBeTruthy();
+    cleanup();
+    render(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'thinking', id: 't', activity: 'answering', message: 'It is sunny.', onScreen: true }} />);
+    expect(document.querySelector('.yy-assistant-card')).toBeNull();
+  });
+
   it('leaves a question that is on the screen out of the panel, but still announces it', () => {
     render(<DesktopAssistantPanelView control={vi.fn()} state={{ phase: 'listening', id: 't', message: 'Which channel?', plain: true, task: true, onScreen: true, goal: 'Muting you' }} />);
     expect(screen.queryByLabelText('Assistant response')).toBeNull();

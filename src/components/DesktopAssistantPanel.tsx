@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, Copy, Mic, PenLine, X } from 'lucide-react';
+import { Check, CircleAlert, Copy, Mic, PenLine, WifiOff, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
 import { AnswerMarkdown } from './AnswerMarkdown';
@@ -83,7 +83,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       : activityLabels[visualState];
   const hearing = state.phase === 'thinking' && state.hearing;
   const microphone = state.phase === 'listening' || hearing ? 'Microphone on.' : 'Microphone off.';
-  /** A task's question that is written on the screen, next to what it is about. */
+  /** Words that are written on the screen, so they are not repeated here. */
   const onScreen = 'onScreen' in state && state.onScreen;
   const said = 'message' in state ? state.message : undefined;
   const answer = onScreen ? undefined : said;
@@ -110,7 +110,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const scrollTurn = useRef<{ id: string; streaming: boolean; answer: string } | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<{ answer: string; copied: boolean }>();
   const feedback = copyFeedback?.answer === answer ? copyFeedback : undefined;
-  const hasCard = Boolean(answer || state.phase === 'preview');
+  const hasCard = Boolean(answer || offer || state.phase === 'preview');
   /** What it is working on, under the orb. Something the user has to do takes its place. */
   const goal = 'goal' in state ? state.goal : undefined;
   const under = !task ? undefined : state.phase === 'thinking' && (state.wanted || !goal) ? state.targetLabel : goal;
@@ -306,6 +306,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           <button type="button" onClick={() => control('stop-task')}>Stop</button>
         </div>
       )}
+      {state.phase === 'thinking' && state.slow && <p className="yy-assistant-slow"><WifiOff size={12} aria-hidden="true" />No answer yet, trying again</p>}
       <p className="yy-assistant-sr-only" role="status" aria-live="polite" aria-atomic="true">{title} {microphone}</p>
       <div className="yy-assistant-sr-only" aria-live="polite" aria-atomic="true">
         {state.phase !== 'thinking' ? said : undefined}

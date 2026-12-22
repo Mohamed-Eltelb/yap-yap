@@ -20,7 +20,7 @@ import { setAssistantOutputMute } from './systemAudio';
 import { createAssistantPointer } from './desktopAssistantPointer';
 import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
 import { createDesktopAssistantBlocks, type ScreenContent } from './desktopAssistantBlocks';
-import { captureScreenArea } from './desktopAssistantScreenCrop';
+import { captureScreenArea, lookForCalm } from './desktopAssistantScreenCrop';
 import { describeDesktopAssistantCommandResult, desktopAssistantCommand, runDesktopAssistantCommand } from './desktopAssistantShell';
 import { findDesktopAssistantHighlight, listDesktopAssistantControls } from './desktopAssistantHighlight';
 import { highlightGeometry } from './desktopAssistantHighlightGeometry';
@@ -52,6 +52,9 @@ const DESKTOP_ASSISTANT_ANSWER_MAX = 3_500;
 const WAITING = 'Waiting for your answer';
 /** How long a mark the user asked for stays, unless they remove it. The window may scroll under it. */
 const HIGHLIGHT_MS = 20_000;
+/** How long the answer to a question from the middle of a task stays, and how many of them there are at once. */
+const ASIDE_MS = 60_000;
+const MAX_ASIDES_SHOWN = 3;
 /** About what the panel shows while it only listens: the orb and its caption, in the middle of a much wider window. */
 const LISTENING = { width: 260, height: 200 };
 const YES_TO_OFFER = /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i;
@@ -140,7 +143,11 @@ export function createDesktopAssistant(deps: {
   }, close, askAboutArea);
 
   /** What the assistant writes on the screen, and the frames it draws. */
-  const blocks = createDesktopAssistantBlocks(deps.isDev);
+  const blocks = createDesktopAssistantBlocks(deps.isDev, lookForCalm);
+  /** The last result, when it is written on the screen. Then the panel doesn't repeat it, also after the user took it away. */
+  let written: string | undefined;
+  /** Counts the answers to questions from the middle of a task. */
+  let asides = 0;
 
   const pointer = createAssistantPointer(() => path.join(app.getPath('userData'), 'assistant-pointer'), () => screen.getPrimaryDisplay().scaleFactor);
 
@@ -160,10 +167,26 @@ export function createDesktopAssistant(deps: {
         return;
       }
       plainText = message;
-      nextTurn(message, false, undefined, fromScreen);
-      if (view?.notes.length) void blocks.show(screenContent(view));
+      nextTurn(message, false, undefined, fromScreen, view);
     },
-    closeView: () => blocks.clear(),
+    tell: (text, question, view) => {
+      if (!state || !session) return;
+      const layers = blocks.shown().filter(name => name.startsWith('aside'));
+      if (layers.length >= MAX_ASIDES_SHOWN) blocks.clear(layers[0]);
+      const { id } = state;
+      void blocks.show({ ...screenContent(view), forMs: ASIDE_MS }, `aside ${++asides}`).then(shown => {
+        // Then the panel says it.
+        if (!shown && state?.id === id && state.phase === 'thinking') update({ ...state, message: text, plain: true });
+      });
+      // It can say what a page says.
+      sendToOwner({ kind: 'remember', session, question: question.slice(0, 500), answer: text, fromScreen: true });
+    },
+    clears: words => {
+      if (!blocks.visible() || !isClearWord(words, true)) return false;
+      blocks.clear();
+      return true;
+    },
+    closeView: () => blocks.clear('task'),
     setPassive: passive => {
       if (!overlay || overlay.isDestroyed()) return;
       setPanelFocusable(!passive);
@@ -234,6 +257,7 @@ export function createDesktopAssistant(deps: {
       next = { ...next, attachment: { thumb: attachment.thumb, destination: attachment.destination } };
     }
     if ((next.phase === 'starting' || next.phase === 'listening' || next.phase === 'thinking') && next.message && next.message === plainText) next = { ...next, plain: true };
+    if ((next.phase === 'starting' || next.phase === 'listening' || next.phase === 'thinking') && next.message && next.message === written) next = { ...next, onScreen: true };
     if ((next.phase === 'starting' || next.phase === 'listening') && agentTask.active()) next = { ...next, task: true };
     if (next.phase === 'thinking') { const { hearing: _, ...rest } = next; next = hearing ? { ...rest, hearing } : rest; }
     const phaseChanged = state?.id !== next.id || state.phase !== next.phase;
@@ -258,6 +282,7 @@ export function createDesktopAssistant(deps: {
     agentTask.drop();
     blocks.clear();
     plainText = undefined;
+    written = undefined;
     attachment = undefined;
     regionAnswerId = undefined;
     sessionClock.stop();
@@ -335,7 +360,7 @@ export function createDesktopAssistant(deps: {
     sendToOwner(attachment ? { kind: 'start', id: state.id, session, image: true } : { kind: 'start', id: state.id, session });
   }
 
-  function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings, fromScreen?: true) {
+  function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings, fromScreen?: true, view?: AgentView | 'panel') {
     if (!state || !session || !overlay?.isVisible()) return;
     regionAnswerId = undefined;
     started = false;
@@ -348,6 +373,7 @@ export function createDesktopAssistant(deps: {
     approval.clear();
     confirm = undefined;
     if (message !== undefined) lastResult = message;
+    if (view === 'panel') { written = undefined; blocks.clear('answer'); } else if (message) write(message, message !== plainText, view);
     const id = randomUUID();
     offered = suggestion ? { id, action: suggestion, token: randomUUID() } : undefined;
     const offer = offered ? { title: describeDesktopAssistantDiagnostic(offered.action).title, token: offered.token } : undefined;
@@ -358,6 +384,26 @@ export function createDesktopAssistant(deps: {
       rearming = false;
       beginVisibleTurn();
     });
+  }
+
+  /** Writes an answer on the screen, or what there is of it so far. When that can't be shown, the panel says it. */
+  function write(text: string, markdown: boolean, view?: AgentView) {
+    if (!state) return;
+    written = text;
+    const content = view?.notes.length ? screenContent(view) : { blocks: [{ text }], marks: [], avoid: panelArea(), ...frontArea() };
+    const [first, ...others] = content.blocks;
+    void blocks.show({ ...content, blocks: [{ ...first, text, id: `answer ${state.id}`, ...(markdown ? { markdown } : {}) }, ...others] }, 'answer').then(shown => {
+      if (shown || written !== text) return;
+      written = undefined;
+      if (state && 'message' in state && state.message === text && (state.phase === 'starting' || state.phase === 'listening' || state.phase === 'thinking')) update({ ...state, onScreen: undefined });
+    });
+  }
+
+  /** The window the user looks at, which an answer is written on. */
+  function frontArea(hwnd = foregroundWindow()): { within?: Rectangle } {
+    const frame = hwnd && hwnd !== '0' && hwnd !== ownWindow() ? windowFrame(hwnd) : lastExternalWindow ? windowFrame(lastExternalWindow) : undefined;
+    const at = frame && onDisplay(frame);
+    return at && at.width >= 300 && at.height >= 200 ? { within: at } : {};
   }
 
   /** Physical pixels to screen DIP, for something that is on one display. */
@@ -378,12 +424,12 @@ export function createDesktopAssistant(deps: {
     };
   }
 
-  /** The bar with the orb and the task under it, or all of the panel while it has an answer to show. */
-  function panelArea(whole = false): Rectangle[] {
+  /** The bar with the orb and the task under it. */
+  function panelArea(): Rectangle[] {
     if (!overlay || overlay.isDestroyed()) return [];
     const { x, y, width, height } = overlay.getBounds();
     const bar = Math.min(height, 124);
-    return [{ x, y: y + height - bar, width, height: bar }, ...(whole && height > bar ? [{ x, y, width, height: height - bar }] : [])];
+    return [{ x, y: y + height - bar, width, height: bar }];
   }
 
   function screenContent(view: AgentView, onDismiss?: () => void): ScreenContent {
@@ -392,11 +438,12 @@ export function createDesktopAssistant(deps: {
         const at = near && onDisplay(near);
         return { ...note, ...(at ? { near: at } : {}), ...(i === 0 && onDismiss ? { onDismiss } : {}) };
       }),
-      marks: view.marks.flatMap(({ box, pick }) => {
+      marks: view.marks.flatMap(({ box, pick, loop }) => {
         const at = onDisplay(box);
-        return at ? [{ box: at, ...(pick ? { pick } : {}) }] : [];
+        return at ? [{ box: at, ...(pick ? { pick } : {}), ...(loop ? { loop } : {}) }] : [];
       }),
-      avoid: panelArea(!onDismiss),
+      avoid: panelArea(),
+      ...frontArea(view.hwnd || undefined),
       ...(view.marks.length ? { marked: watchWindow(view.hwnd) } : {}),
     };
   }
@@ -777,16 +824,18 @@ export function createDesktopAssistant(deps: {
       if (bounds) {
         // The mark stays for a while with an X on it. It hides while another window is in front.
         const at = onDisplay(physical!);
-        const shownOk = Boolean(at) && await blocks.show({ blocks: [], marks: [{ box: at! }], avoid: panelArea(true), marked: watchWindow(hwnd), forMs: HIGHLIGHT_MS });
+        const shownOk = Boolean(at) && await blocks.show({ blocks: [], marks: [{ box: at! }], avoid: panelArea(), marked: watchWindow(hwnd), forMs: HIGHLIGHT_MS });
         if (!currentThinkingTurn(id)) return;
         const targetStillActive = sameWindow();
         const what = shown === label ? 'the control' : `“${shown}”`;
+        // When nothing can be drawn on the screen, that can't be either.
+        const beside: AgentView | 'panel' = shownOk ? { hwnd, notes: [{ text: '', near: physical! }], marks: [] } : 'panel';
         const several = physical!.matches > 1 ? ` There are ${physical!.matches} with that name; this is one of them.` : '';
         nextTurn(shownOk && targetStillActive
           ? `I highlighted ${what}.${several}`
           : targetStillActive
             ? 'Could not show the highlight. Try again, or choose Mark screen.'
-            : 'Keep the target window active, then try highlighting again.');
+            : 'Keep the target window active, then try highlighting again.', false, undefined, undefined, beside);
         return;
       }
       nextTurn(windowTitle
@@ -1223,6 +1272,8 @@ export function createDesktopAssistant(deps: {
     if (msg.phase === 'agent-setting') { agentTask.ownerSetting(msg); return; }
     if (msg.phase === 'agent-reply') { agentTask.reply(msg); return; }
     if (msg.phase === 'task-heard') { agentTask.heard(msg); return; }
+    if (msg.phase === 'aside-sorted') { agentTask.sorted(msg); return; }
+    if (msg.phase === 'aside-answered') { agentTask.answered(msg); return; }
     if (msg.phase === 'hearing') {
       hearing = msg.on === true;
       if (state?.phase === 'thinking') update(state);
@@ -1237,7 +1288,7 @@ export function createDesktopAssistant(deps: {
       if (msg.phase === 'speech') agentTask.lookAhead(state.id);
       else if (msg.phase === 'quiet') agentTask.quiet(state.id);
       else if (typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim() && looksFirst(desktopAssistantRequest(msg.text).kind)
-        && !isClearWord(msg.text, !blocks.visible()) && !(offered && YES_TO_OFFER.test(msg.text.trim()))) void agentTask.guess(state.id, session, msg.text.trim());
+        && !isClearWord(msg.text, !blocks.several()) && !(offered && YES_TO_OFFER.test(msg.text.trim()))) void agentTask.guess(state.id, session, msg.text.trim());
       return;
     }
     const id = state.id;
@@ -1316,11 +1367,11 @@ export function createDesktopAssistant(deps: {
       && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
       sessionClock.verifyActivity();
       timeWork();
-      // "Clear it" after an answer about the Recycle Bin is a request, so without blocks only the plain order counts.
-      if (blocks.visible() ? isClearWord(msg.text) : lastResult && isClearWord(msg.text, true)) {
+      // "Clear it" after an answer about the Recycle Bin is a request, so with one text on the screen only the plain order counts.
+      if (blocks.several() ? isClearWord(msg.text) : lastResult && isClearWord(msg.text, true)) {
         sendToOwner({ kind: 'discard-speech', id });
         blocks.clear();
-        lastResult = undefined;
+        lastResult = written = undefined;
         nextTurn();
         return;
       }
@@ -1410,6 +1461,7 @@ export function createDesktopAssistant(deps: {
       startDrawing();
     } else if (msg.phase === 'answer-preview' && state.phase === 'thinking' && working === 'answering'
       && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= DESKTOP_ASSISTANT_ANSWER_MAX) {
+      write(msg.text, true);
       update({ phase: 'thinking', id, activity: 'answering', message: msg.text });
     } else if (msg.phase === 'answered' && state.phase === 'thinking' && working === 'answering'
       && typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= DESKTOP_ASSISTANT_ANSWER_MAX) {
