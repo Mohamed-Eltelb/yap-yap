@@ -187,6 +187,12 @@ const STOP = /^(?:(?:please|ok|okay|hey|no|yap yap)\s+)*(?:stop|wait|cancel|abor
 const plainWords = (text: string) => text.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 export const isAgentStopWord = (text: string) => STOP.test(plainWords(text));
 
+/** Nothing but a yes, so "yes, but only the first one" is none. A command runs on it. */
+const YES = /^(?=.*[^\s])(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|go ahead|go for it|do it|do that|run it|run that|run the command|allow|allow it|approve|approve it|of course|definitely|absolutely|please do|that s fine|sounds good|ja|jawohl|mach das|mach es|natürlich|oui|d accord|vas y|bien sûr|sí|si|claro|dale|hazlo|vale|sim|pode|evet|olur|tamam|yap|да|давай|نعم|ايوه|ايوة|أيوه|أيوة|اه|آه|تمام|ماشي|موافق|اعملها|شغله|شغلها|يلا)(?: |$)(?:(?:please|bitte|por favor|lütfen|من فضلك|لو سمحت)(?: |$))?)+$/iu;
+const NO = /^(?:(?:no|nope|nah|not now|don t|don t do it|don t do that|don t run it|do not|do not run it|no thanks|no thank you|please don t|skip it|leave it|forget it|nein|nicht|lass es|non|não|não faz|hayır|yapma|нет|لا|لأ|متعملش|متشغلوش|متشغلهاش|مش دلوقتي|سيبه|سيبها)(?: |$))+$/iu;
+export const isSpokenYes = (text: string) => YES.test(plainWords(text));
+export const isSpokenNo = (text: string) => NO.test(plainWords(text));
+
 /**
  * An order to take the blocks off the screen. `asking`: the words can also answer the question, as in "Shall I clear the
  * list?", so then only the ones that can't.

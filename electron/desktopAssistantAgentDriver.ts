@@ -5,7 +5,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { win32 as path } from 'node:path';
 import type { AgentActResult, AgentDriver } from './desktopAssistantAgent';
 import {
-  AGENT_ENTER_REFUSED,
+  AGENT_ZOOM_STEPS, AGENT_ENTER_REFUSED,
   AGENT_NAMED_ITEMS,
   agentActionRisk,
   agentEnterField,
@@ -286,6 +286,9 @@ export function prepareAgentHelpers(): void {
 /** Whether the last thing said about the mouse button is that it went down. A drawing presses it many times. */
 const buttonDown = (lines: readonly string[]) => Math.max(lines.lastIndexOf('DOWN'), lines.lastIndexOf('DOWN right')) > lines.lastIndexOf('UP');
 
+/** Or that Ctrl went down for a zoom, which takes under half a second. */
+const holding = (lines: readonly string[]) => buttonDown(lines) || lines.lastIndexOf('CTRL') > lines.lastIndexOf('UP');
+
 /** Resolves with whatever was printed, also when the script was stopped or failed. Never rejects. */
 export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
   const running = new Promise<string>((resolve) => {
@@ -302,8 +305,8 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
       if (closed || release !== undefined) return;
       child.stdin.destroy(); // the script stops by itself if the kill does not reach it
       const printed = Buffer.concat(chunks).toString('latin1');
-      if (!buttonDown(printed.split(/\r?\n/))) { child.kill(); return; }
-      // Ending it now would leave the button down, or say nothing about a click that happened.
+      if (!holding(printed.split(/\r?\n/))) { child.kill(); return; }
+      // Ending it now would leave the button or Ctrl down, or say nothing about a click that happened.
       ending.add(running);
       release = setTimeout(() => child.kill(), RELEASE_MS);
     };
@@ -410,7 +413,7 @@ function looksLikeApp(name: string, window: AgentObservation['window']): boolean
 
 /** How many lines and clicks of a drawing lie on top in a window, so that exactly these can be undone, also in a later task. */
 const drawn = new Map<string, number>();
-const USES_MOUSE: ReadonlySet<string> = new Set<AgentAction['action']>(['open_app', 'click', 'click_at', 'draw', 'scroll']);
+const USES_MOUSE: ReadonlySet<string> = new Set<AgentAction['action']>(['open_app', 'click', 'click_at', 'draw', 'scroll', 'zoom']);
 /** So many steps of an own picture can be undone by hand. */
 const MAX_OWN_UNDO = 3;
 
@@ -691,6 +694,8 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       }
       case 'scroll':
         return runAction('scroll', observation, { ...targetEnv, YAPYAP_AGENT_DIRECTION: action.direction }, signal);
+      case 'zoom':
+        return runAction('scroll', observation, { YAPYAP_AGENT_DIRECTION: action.direction === 'in' ? 'up' : 'down', YAPYAP_AGENT_ZOOM: String(action.times ?? AGENT_ZOOM_STEPS) }, signal);
       default:
         return no('failed', 'That is not something to do on the screen.');
     }

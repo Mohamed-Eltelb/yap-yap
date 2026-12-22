@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentActResult, AgentDriver } from '../../electron/desktopAssistantAgent';
 import type { AgentObservation } from '../../electron/desktopAssistantAgentActions';
-import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, type AgentTaskHost, type AgentView, sameView } from '../../electron/desktopAssistantAgentTask';
+import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentTaskHost, type AgentView, sameView } from '../../electron/desktopAssistantAgentTask';
 import type { AgentCard, AgentDestinations, AssistantOwnerEvent } from '../../electron/desktopAssistantProtocol';
 
 const TO: AgentDestinations = { text: 'Groq · model-a' };
@@ -691,4 +691,11 @@ describe('while the user is still speaking', () => {
     for (const text of ['a', 'a', 'a b', 'a b c', 'a b c d']) await t.agent.guess('turn-1', 'session-1', text);
     expect(t.of('think-ahead').map(event => event.request)).toEqual(['a', 'a b']);
   });
+});
+
+describe('a spoken yes or no', () => {
+  it.each(['yes', 'Yes, please.', 'yeah go ahead', 'OK, do it', 'Run it', 'ايوه', 'نعم', 'Ja, bitte', 'sí'])('hears a yes in “%s”', text => expect(isSpokenYes(text)).toBe(true));
+  it.each(['', '…', 'please', 'yes but only the first one', "okay wait", "yes no", "don't do it", 'what does it do?', 'no'])('hears no yes in “%s”', text => expect(isSpokenYes(text)).toBe(false));
+  it.each(['No.', 'no thanks', "Don't", "no, don't run it", 'لا', 'nein'])('hears a no in “%s”', text => expect(isSpokenNo(text)).toBe(true));
+  it.each(['yes', 'no, run the other one', 'not sure'])('hears no plain no in “%s”', text => expect(isSpokenNo(text)).toBe(false));
 });

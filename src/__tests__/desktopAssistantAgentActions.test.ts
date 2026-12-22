@@ -165,6 +165,8 @@ describe('parseAgentAction', () => {
 
   it('accepts a scroll with or without an element and refuses a missing one', () => {
     expect(parseAgentAction('{"action":"scroll","direction":"down"}', o)).toEqual({ action: { action: 'scroll', direction: 'down' } });
+    expect(parseAgentAction('{"action":"zoom","direction":"in","times":50}', o)).toEqual({ action: { action: 'zoom', direction: 'in' } });
+    expect(parseAgentAction('{"action":"zoom","direction":"up"}', o)).toHaveProperty('error');
     expect(parseAgentAction('{"action":"scroll","direction":"up","element":"e3"}', o)).toEqual({ action: { action: 'scroll', direction: 'up', element: 'e3' } });
     expect(parseAgentAction('{"action":"scroll","direction":"up","element":"nope"}', o)).toHaveProperty('error');
   });
@@ -805,6 +807,8 @@ describe('what the model must say about every press', () => {
   it('asks nothing more of steps that press nothing', () => {
     expect(risk({ action: 'keys', combo: 'tab' }, on('Enviar'))).toBe('safe');
     expect(risk({ action: 'scroll', direction: 'down' }, on('Enviar'))).toBe('safe');
+    expect(risk({ action: 'zoom', direction: 'in' }, on('Enviar'))).toBe('safe');
+    expect(risk({ action: 'keys', combo: 'shift+f10' }, on('Enviar'))).toBe('safe');
     expect(risk({ action: 'type', element: 'e1', text: 'hola' }, obs([el({ id: 'e1', name: 'Mensaje', editable: true })], win('Mensajes')))).toBe('safe');
   });
 

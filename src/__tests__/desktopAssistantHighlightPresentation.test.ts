@@ -359,16 +359,93 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     mocks.calls.clear();
     mocks.events.clear();
     mocks.foreground.mockReset().mockReturnValue('999');
+    failHighlightLoad = false;
     mocks.run.mockReset().mockResolvedValue({ output: 'IPv4 Address: 192.168.1.20', exitCode: 0, timedOut: false, truncated: false });
     windows.length = 0;
   });
   afterEach(() => {
+    failHighlightLoad = false;
     dispose?.();
     dispose = undefined;
     vi.useRealTimers();
   });
 
-  function propose(command: string, approval?: 'ask' | 'safe' | 'full') {
+  /** The command is written on the screen, and the assistant listens for the answer. */
+  async function askedAloud(command: string, approval?: 'ask' | 'safe') {
+    const { owner, panel } = await propose(command, approval, false);
+    const screen = windows[1];
+    const scene = drawn(screen);
+    const events = (kind: string) => owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string; id?: string }).filter(event => event?.kind === kind);
+    const starts = events('start').length;
+    // Nothing is heard before the command can be read.
+    expect(stateFor(panel).phase).toBe('thinking');
+    present(screen);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events('start')).toHaveLength(starts + 1);
+    const answer = async (text: string) => {
+      const { id } = stateFor(panel);
+      const tell = (update: object) => send('desktop-assistant:owner-update', owner, { id, ...update });
+      tell({ phase: 'listening' });
+      tell({ phase: 'thinking' });
+      tell(text ? { phase: 'transcribed', text, approval: 'ask' } : { phase: 'empty-turn' });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    return { owner, panel, screen, scene, events, answer };
+  }
+
+  it('writes a command on the screen beside the assistant, without buttons, and runs it on a spoken yes', async () => {
+    const t = await askedAloud('Remove-Item C:/temp/old.log');
+    expect(t.scene.blocks).toMatchObject([{ title: 'Shall I run this PowerShell command?', code: 'Remove-Item C:/temp/old.log', text: expect.stringMatching(/may change your PC.*Say yes or no\./), near: expect.anything() }]);
+    expect(stateFor(t.panel)).toMatchObject({ phase: 'starting', onScreen: true });
+    expect(mocks.run).not.toHaveBeenCalled();
+    await t.answer('Yes, go ahead.');
+    expect(mocks.run).toHaveBeenCalledExactlyOnceWith('Remove-Item C:/temp/old.log', expect.any(AbortSignal));
+    expect(t.events('explain-command')).toMatchObject([{ request: 'What is my IP address?', id: stateFor(t.panel).id }]);
+    expect(drawn(t.screen)).toBeNull();
+    await t.answer('Yes');
+    expect(mocks.run).toHaveBeenCalledOnce();
+  });
+
+  it('warns about nothing when a command only reads', async () => {
+    expect((await askedAloud('ipconfig /all')).scene.blocks[0].text).toBe('Say yes or no.');
+  });
+
+  it.each(['No.', 'stop', "Don't run it", 'لا'])('runs nothing on “%s”', async words => {
+    const t = await askedAloud('Remove-Item C:/temp/old.log');
+    await t.answer(words);
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(reply(t.panel).at(-1)).toBe('Not run.');
+    await t.answer('yes');
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it('takes anything else for a new request, and remembers what was asked', async () => {
+    const t = await askedAloud('Remove-Item C:/temp/old.log');
+    await t.answer('Yes, but only show me the file');
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(t.events('ask')).toHaveLength(2);
+    expect(t.events('remember').at(-1)).toMatchObject({ question: 'What is my IP address?', answer: expect.stringContaining('Remove-Item C:/temp/old.log') });
+    // The new request has its own commands.
+    send('desktop-assistant:owner-update', t.owner, { phase: 'propose-command', id: stateFor(t.panel).id, command: 'Get-Item C:/temp/old.log', approval: 'full' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.run).toHaveBeenCalledExactlyOnceWith('Get-Item C:/temp/old.log', expect.any(AbortSignal));
+  });
+
+  it('goes on listening when it heard nothing, and the X means no', async () => {
+    const t = await askedAloud('Remove-Item C:/temp/old.log');
+    await t.answer('');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(stateFor(t.panel)).toMatchObject({ onScreen: true });
+    expect(drawn(t.screen).blocks).toHaveLength(1);
+    send('assistant-blocks:dismiss', t.screen, t.scene.blocks[0].id);
+    expect(reply(t.panel).at(-1)).toBe('Not run.');
+    await t.answer('yes');
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  /** Its window can't be loaded, so the question is asked on the card instead of aloud. */
+  async function propose(command: string, approval?: 'ask' | 'safe' | 'full', card = true) {
+    failHighlightLoad = card;
     const owner = new TestWindow('owner');
     const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn() });
     dispose = controller.close;
@@ -381,6 +458,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     send('desktop-assistant:owner-update', owner, { phase: 'thinking', id });
     send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What is my IP address?', ...(approval ? { approval } : {}) });
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command, ...(approval ? { approval } : {}) });
+    await vi.advanceTimersByTimeAsync(0);
     return { owner, panel, preview: stateFor(panel) as Extract<AssistantPanelState, { phase: 'preview' }> };
   }
 
@@ -394,16 +472,16 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     send('desktop-assistant:owner-update', owner, { phase: 'transcribed', id, text: 'What time is it here?', approval });
   }
 
-  it('marks a command that is not read-only so the card can warn', () => {
-    expect(propose('Remove-Item C:/temp/old.log').preview).toMatchObject({ run: true, changes: true });
+  it('marks a command that is not read-only so the card can warn', async () => {
+    expect((await propose('Remove-Item C:/temp/old.log')).preview).toMatchObject({ run: true, changes: true });
   });
 
-  it('warns on a read-only command that contacts another computer', () => {
-    expect(propose('nslookup data.example.com').preview).toMatchObject({ run: true, changes: true });
+  it('warns on a read-only command that contacts another computer', async () => {
+    expect((await propose('nslookup data.example.com')).preview).toMatchObject({ run: true, changes: true });
   });
 
   it('shows the whole command, runs nothing until Run, and runs it once', async () => {
-    const { owner, panel, preview } = propose('ipconfig | Select-String IPv4');
+    const { owner, panel, preview } = await propose('ipconfig | Select-String IPv4');
     expect(preview).toMatchObject({ phase: 'preview', title: 'Run this PowerShell command', command: 'ipconfig | Select-String IPv4', run: true });
     // A read-only command carries no warning.
     expect(preview.changes).toBeUndefined();
@@ -424,7 +502,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
   });
 
   it('lets the model run a few more commands, each approved, then stops offering more', async () => {
-    const { owner, panel, preview } = propose('Get-Item C:/Typeless');
+    const { owner, panel, preview } = await propose('Get-Item C:/Typeless');
     const id = preview.id;
     const explains = () => owner.webContents.send.mock.calls.map(([, event]) => event as { kind?: string; more?: boolean; steps?: { command: string }[] })
       .filter(event => event?.kind === 'explain-command');
@@ -439,6 +517,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
         .toEqual(['Get-Item C:/Typeless', ...Array.from({ length: step - 1 }, (_, index) => `Get-ChildItem step${index + 1}`)]);
       if (step === 4) break;
       send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command: `Get-ChildItem step${step}` });
+      await vi.advanceTimersByTimeAsync(0);
       const state = panel.webContents.send.mock.calls.at(-1)?.[1] as Extract<AssistantPanelState, { phase: 'preview' }>;
       expect(state).toMatchObject({ phase: 'preview', command: `Get-ChildItem step${step}`, run: true });
       token = state.token;
@@ -456,7 +535,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     ['ask', 'ipconfig /all', false],
     [undefined, 'ipconfig /all', false],
   ] as const)('with approval %s, "%s" runs without asking: %s', async (approval, command, runs) => {
-    const { panel } = propose(command, approval);
+    const { panel } = await propose(command, approval);
     await vi.advanceTimersByTimeAsync(0);
     const states = panel.webContents.send.mock.calls.filter(([name]) => name === 'desktop-assistant:panel-state').map(([, state]) => state as AssistantPanelState);
     expect(states.some(state => state.phase === 'preview')).toBe(!runs);
@@ -471,11 +550,12 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
   it.each(['ask', 'safe', 'full'] as const)('enforces four dispatches for %s even after a timeout and an exit error', async approval => {
     mocks.run.mockResolvedValueOnce({ output: 'Timed out', exitCode: null, timedOut: true, truncated: false })
       .mockResolvedValueOnce({ output: 'Not available', exitCode: 2, timedOut: false, truncated: false });
-    const { owner, panel, preview } = propose('Get-Date', approval);
+    const { owner, panel, preview } = await propose('Get-Date', approval);
     const id = preview.id;
     const commands = ['Get-Date', 'Get-Culture', 'Get-TimeZone', 'Get-UICulture'];
     for (const [index, command] of commands.entries()) {
       if (index > 0) send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command, approval });
+      await vi.advanceTimersByTimeAsync(0);
       const state = stateFor(panel);
       if (state.phase === 'preview') send('desktop-assistant:control', panel, id, 'approve', state.token);
       await vi.advanceTimersByTimeAsync(0);
@@ -492,6 +572,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     expect(next).not.toBe(id);
     speakAgain(owner, next, approval);
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id: next, command: 'Get-Date', approval });
+    await vi.advanceTimersByTimeAsync(0);
     const state = stateFor(panel);
     if (state.phase === 'preview') send('desktop-assistant:control', panel, next, 'approve', state.token);
     await vi.advanceTimersByTimeAsync(0);
@@ -499,7 +580,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
   });
 
   it('stops a duplicate fixed check with different case and outer whitespace and retains the earlier result', async () => {
-    const { owner, panel, preview } = propose('Get-Date', 'safe');
+    const { owner, panel, preview } = await propose('Get-Date', 'safe');
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.run).toHaveBeenCalledExactlyOnceWith('Get-Date', expect.any(AbortSignal), { vettedOnly: true });
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id: preview.id, command: '  \r\nGET-date\t ', approval: 'full' });
@@ -511,18 +592,19 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
 
   it('stops case and outer-space variants of a vetted check without repeating the command', async () => {
     const command = '$PSVersionTable.PSVersion';
-    const { owner, panel, preview } = propose(command);
+    const { owner, panel, preview } = await propose(command);
     send('desktop-assistant:control', panel, preview.id, 'approve', preview.token);
     await vi.advanceTimersByTimeAsync(0);
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id: preview.id,
       command: '   $psversiontable.PsVersion   ', approval: 'full' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(reply(panel).at(-1)).toContain('I already tried that command');
     expect(mocks.run).toHaveBeenCalledExactlyOnceWith(command, expect.any(AbortSignal));
   });
 
   it('requires the exact review token for a command that can change the PC in Approve for me', async () => {
     const command = 'Stop-Process -Name notepad';
-    const { panel, preview } = propose(command, 'safe');
+    const { panel, preview } = await propose(command, 'safe');
     expect(preview).toMatchObject({ phase: 'preview', changes: true, command });
     send('desktop-assistant:control', panel, preview.id, 'approve', 'wrong token');
     await vi.advanceTimersByTimeAsync(0);
@@ -533,11 +615,12 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
   });
 
   it('does not conflate different spaces or spelling inside a quoted literal', async () => {
-    const { owner, panel, preview } = propose("Get-Item 'C:/Folder A'");
+    const { owner, panel, preview } = await propose("Get-Item 'C:/Folder A'");
     send('desktop-assistant:control', panel, preview.id, 'approve', preview.token);
     await vi.advanceTimersByTimeAsync(0);
     const command = "Get-Item 'C:/folder  A'";
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id: preview.id, command });
+    await vi.advanceTimersByTimeAsync(0);
     const state = stateFor(panel);
     expect(state).toMatchObject({ phase: 'preview', command });
     if (state.phase !== 'preview') throw new Error('Expected review');
@@ -548,12 +631,13 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
 
   it('does not accept another proposal for the failed question after a rejected spawn', async () => {
     mocks.run.mockRejectedValueOnce(new Error('Synthetic spawn failure'));
-    const { owner, panel, preview } = propose('Get-Date');
+    const { owner, panel, preview } = await propose('Get-Date');
     send('desktop-assistant:control', panel, preview.id, 'approve', preview.token);
     await vi.advanceTimersByTimeAsync(0);
     expect(stateFor(panel)).toMatchObject({ phase: 'starting' });
     expect(reply(panel).at(-1)).toContain('run that command');
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id: preview.id, command: 'Get-Date', approval: 'full' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mocks.run).toHaveBeenCalledTimes(1);
   });
 
@@ -561,7 +645,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     const result = { output: 'late stale output', exitCode: 0, timedOut: false, truncated: false };
     let finish!: (value: typeof result) => void;
     mocks.run.mockImplementationOnce(() => new Promise<typeof result>(resolve => { finish = resolve; }));
-    const { owner, panel, preview } = propose('Get-Date');
+    const { owner, panel, preview } = await propose('Get-Date');
     send('desktop-assistant:control', panel, preview.id, 'approve', preview.token);
     const signal = mocks.run.mock.calls[0]?.[1] as AbortSignal;
     send('desktop-assistant:control', panel, preview.id, 'stop');
@@ -574,6 +658,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     finish(result);
     await vi.advanceTimersByTimeAsync(0);
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id: preview.id, command: 'Get-Date', approval: 'safe' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mocks.run).toHaveBeenCalledTimes(1);
     expect(owner.webContents.send.mock.calls.map(([, event]) => event)).not.toContainEqual(expect.objectContaining({ kind: 'explain-command' }));
     send('desktop-assistant:owner-update', owner, { phase: 'propose-command', id, command: 'Get-Date', approval: 'safe' });
@@ -582,12 +667,12 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
   });
 
   it('never runs a rejected or expired command', async () => {
-    const first = propose('whoami');
+    const first = await propose('whoami');
     send('desktop-assistant:control', first.panel, first.preview.id, 'reject', first.preview.token);
     expect(reply(first.panel).at(-1)).toBe('Not run.');
     dispose?.();
     windows.length = 0;
-    const second = propose('whoami');
+    const second = await propose('whoami');
     await vi.advanceTimersByTimeAsync(44_000);
     expect(second.panel.webContents.send.mock.calls.at(-1)?.[1]).toMatchObject({ phase: 'preview' });
     await vi.advanceTimersByTimeAsync(1_000);
@@ -596,8 +681,8 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it('refuses a command with hidden characters instead of showing it', () => {
-    const { panel } = propose('del\u202e important.txt');
+  it('refuses a command with hidden characters instead of showing it', async () => {
+    const { panel } = await propose('del\u202e important.txt');
     expect(mocks.run).not.toHaveBeenCalled();
     expect(reply(panel).at(-1)).toBe('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
   });

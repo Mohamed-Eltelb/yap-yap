@@ -74,13 +74,14 @@ export function DesktopAssistantBlocks({ api = window.yapBlocks }: { api?: Assis
           <button type="button" data-hit className="yy-blocks-x" style={corner(box)} aria-label="Remove marking" onClick={() => api?.dismiss(id)}><X size={13} aria-hidden="true" /></button>
         </div>
       ))}
-      {scene.blocks.map(({ id, title, text }) => {
+      {scene.blocks.map(({ id, title, code, text }) => {
         const place = places[id];
         return (
-          <section key={id} className="yy-blocks-item yy-blocks-text" data-block={id} data-hit data-placed={Boolean(place)}
+          <section key={id} className="yy-blocks-item yy-blocks-text" data-asks={code ? 'true' : undefined} data-block={id} data-hit data-placed={Boolean(place)}
             style={place ? { left: place.left, top: place.top } : undefined}>
             <div className="yy-blocks-scroll">
               {title && <p className="yy-blocks-title" dir="auto">{title}</p>}
+              {code && <code className="yy-blocks-code" dir="ltr">{code}</code>}
               <p dir="auto">{text}</p>
             </div>
             <button type="button" data-hit className="yy-blocks-x" aria-label="Remove note" onClick={() => api?.dismiss(id)}><X size={13} aria-hidden="true" /></button>

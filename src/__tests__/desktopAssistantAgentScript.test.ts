@@ -135,6 +135,7 @@ public static class YapYapAgent {
   public static int KeyOf(char letter, IntPtr window) { return World.ArabicKeys ? 0 : (int)char.ToUpperInvariant(letter); }
   public static bool Text(string text) { World.Send("text:" + text); return true; }
   public static bool Stroke(int[] points, uint down, uint up) { World.Send("stroke:" + string.Join(",", points)); bool moved = World.Cursor[0] == 1; if (!moved) World.Cursor = new int[] { points[points.Length - 2], points[points.Length - 1] }; return !moved; }
+  public static bool Zoom(int amount, int times) { World.Send("zoom:" + amount + "x" + times); return true; }
   public static bool Wheel(int amount) { World.Send("wheel:" + amount); return true; }
   public static bool Held() { var now = World.HeldDown; World.Event("held"); return now; }
   public static bool ButtonsSwapped() { return World.Swapped; }
@@ -435,6 +436,7 @@ const cases: Case[] = [
 
   // Scrolling
   { name: 'scrolls over the judged control', mode: 'scroll', env: { DIRECTION: 'down' }, before: '$target = $next', said: 'OK 150,320', sent: ['wheel:-600'], tail: ['read:next', 'top', 'held', 'front', 'cursor'] },
+  { name: 'zooms with the wheel where it is', mode: 'scroll', env: { DIRECTION: 'up', ZOOM: '3' }, before: '$target = $next', said: ['CTRL', 'UP', 'OK 150,320'], sent: ['zoom:120x3'], tail: ['read:next', 'top', 'held', 'front', 'cursor'] },
   { name: 'renamed while its surroundings are read before scrolling', ...scroll, before: '$target = $next', then: on('read:root', 2, PAY), said: 'STALE 150,320', sent: [] },
   { name: 'scrolling with another window over the point', ...scroll, then: '[World]::TopAtPoint = [IntPtr]::new(2)', said: 'COVERED 500,400', sent: [] },
   { name: 'the mouse moved before the wheel turns', ...scroll, then: on('focused', 1, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },

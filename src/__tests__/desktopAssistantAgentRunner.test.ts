@@ -115,11 +115,11 @@ it('never says go when the check finishes after the script gave up or ended', as
 });
 
 afterEach(() => { vi.useRealTimers(); });
-it('lets a click reach its release before it ends the script', async () => {
+it.each(['DOWN', 'CTRL'])('lets %s reach its release before it ends the script', async (down) => {
   vi.useFakeTimers();
   const { stop, output } = start(() => true);
   child.print('READY\n');
-  child.print('DOWN\n');
+  child.print(`${down}\n`);
   stop.abort();
   // Its input closes at once, so it starts nothing else.
   expect(child.stdin.destroyed).toBe(true);
@@ -127,7 +127,7 @@ it('lets a click reach its release before it ends the script', async () => {
   await vi.advanceTimersByTimeAsync(60);
   child.print('UP\nOK 1,2\n');
   child.close();
-  expect(await output).toBe('READY\nDOWN\nUP\nOK 1,2');
+  expect(await output).toBe(`READY\n${down}\nUP\nOK 1,2`);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(child.killed).toBe(false);
 });

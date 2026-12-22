@@ -33,8 +33,9 @@ static class AgentAppCheck {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   static string log = "";
-  /** The program in front, by its name only, to say what took the front from the test. */
-  static string Front() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { return "nothing"; } }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+  /** The program in front, by its name and the kind of window only, to say what took the front from the test. */
+  static string Front() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); var kind = new StringBuilder(80); GetClassName(GetForegroundWindow(), kind, 80); try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName + " (" + kind + ")"; } catch { return "nothing"; } }
   [STAThread] static void Main() {
     SetProcessDpiAwarenessContext(new IntPtr(-4));
     var form = new Form { Text = "Agent app check", StartPosition = FormStartPosition.Manual, KeyPreview = true };
@@ -151,6 +152,7 @@ async function openApp(folder: string) {
     const asked: Asked[] = [];
     const script: (Step | 'never')[] = [];
     const checks: Check[] = [];
+    let twin: { body: string; words?: string } | undefined;
     const checked: Parameters<Check>[0][] = [];
     const ai: Server = createHttpServer((request, response) => {
       response.setHeader('Access-Control-Allow-Origin', '*');
@@ -172,8 +174,11 @@ async function openApp(folder: string) {
           reply = JSON.stringify(next ? next(step.observation) : { action: 'done', message: 'The script is over.' });
         } else if (step?.said) {
           const question = step as unknown as Parameters<Check>[0];
-          checked.push(question);
-          const words = checks.shift()?.(question);
+          // Two checks have to agree, so the same question comes twice at once and gets the same answer.
+          const same = twin?.body === messages.at(-1)!.content;
+          const words = same ? twin!.words : checks.shift()?.(question);
+          if (!same) checked.push(question);
+          twin = same ? undefined : { body: messages.at(-1)!.content, words };
           // A yes is a number that only the prompt holds.
           reply = JSON.stringify({ wanted: '', shown: '', verdict: words ? /\b\d{6}\b/.exec(system)![0] : 'not_asked', words: words ?? '' });
         } else reply = system.includes('[[YAP_TASK_OFFER]]') ? '[[YAP_TASK_OFFER]]' : system.includes('[[YAP_TASK]]') ? '[[YAP_TASK]]' : 'No task is possible.';
@@ -272,7 +277,10 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     return { front: front === 'True', log, text: Buffer.from(text, 'base64').toString('utf8'), program };
   };
   /** Before any input from this test. The app checks the window in front for itself. */
-  const safe = async () => { const { front, program } = await tell('state'); if (!front) throw new Error(`${program} is in front instead of the test window, so nothing was sent`); };
+  const safe = async () => {
+    // Windows' own overlays (XamlExplorerHostIslandWindow) come to the front for a moment, whatever the test does.
+    for (let i = 0; i < 30 && /XamlExplorerHostIsland/.test((await tell('state')).program); i++) await sleep(100);
+    const { front, program } = await tell('state'); if (!front) throw new Error(`${program} is in front instead of the test window, so nothing was sent`); };
   const text = () => panel<string>('document.body?.innerText ?? ""');
   const shows = (words: string) => until(`the panel to show “${words}”`, async () => (await text()).includes(words));
   const say = (words: string) => t.owner(`window.__say = ${JSON.stringify(words)}; 1`);

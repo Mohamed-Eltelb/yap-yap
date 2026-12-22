@@ -180,7 +180,8 @@ export function DesktopAssistantMarkup({ api = window.yapMarkup }: { api?: Assis
     });
   }
 
-  useEffect(() => {
+  // Before it is painted, so that Escape works from the first moment it can be seen.
+  useLayoutEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && mode === 'draw') {
         event.preventDefault();

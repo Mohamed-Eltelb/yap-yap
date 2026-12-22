@@ -30,7 +30,7 @@ import { nativeWindowId } from './windowFocus';
 import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
-import { createDesktopAssistantAgentTask, isClearWord, type AgentView } from './desktopAssistantAgentTask';
+import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentView } from './desktopAssistantAgentTask';
 import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
 import { captureCloser, captureWindow, changeWatch, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
 
@@ -45,7 +45,8 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
   Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame);
 
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
-type ReviewedAction = { diagnostic: DesktopAssistantDiagnostic } | { shell: string }
+type ConfirmedAction = { diagnostic: DesktopAssistantDiagnostic } | { shell: string };
+type ReviewedAction = ConfirmedAction
   /** The offer to turn tasks on. The task waits for this call. */
   | { agentStep(accepted: boolean): void };
 
@@ -55,6 +56,8 @@ const DESKTOP_ASSISTANT_ANSWER_MAX = 3_500;
 const WAITING = 'Waiting for your answer';
 /** How long a mark the user asked for stays, unless they remove it. The window may scroll under it. */
 const HIGHLIGHT_MS = 20_000;
+/** About what the panel shows while it only listens: the orb and its caption, in the middle of a much wider window. */
+const LISTENING = { width: 260, height: 200 };
 const YES_TO_OFFER = /^(?:yes(?:[, ]+please)?|open it|take me there)[.?!]?$/i;
 /** Requests that begin with a look at the screen, where a model can see. */
 const looksFirst = (kind: string) => ['ask', 'open-app', 'highlight', 'click', 'click-unavailable'].includes(kind);
@@ -119,6 +122,8 @@ export function createDesktopAssistant(deps: {
   let hearing = false;
   /** A dictation is about to start, so the task that ends now takes the session with it. */
   let givingWay = false;
+  /** A command that waits for a spoken yes. What to run is what the block on the screen says. */
+  let confirm: { action: ConfirmedAction; question: string } | undefined;
   /** The task's question that waits for an answer. */
   let asked: { goal?: string; onScreen?: true } = {};
   /** The last words of a task, which come from the model or the screen: the panel shows them as plain text. */
@@ -268,6 +273,7 @@ export function createDesktopAssistant(deps: {
     commandTurn = undefined;
     turnRequest = undefined;
     approval.clear();
+    confirm = undefined;
     commandAbort?.abort();
     commandAbort = undefined;
     started = false;
@@ -361,6 +367,7 @@ export function createDesktopAssistant(deps: {
     if (turnRequest && message) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: message.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX), ...(fromScreen ? { fromScreen } : {}) });
     turnRequest = undefined;
     approval.clear();
+    confirm = undefined;
     if (message !== undefined) lastResult = message;
     const id = randomUUID();
     offered = suggestion ? { id, action: suggestion, token: randomUUID() } : undefined;
@@ -580,6 +587,8 @@ export function createDesktopAssistant(deps: {
     sessionClock.verifyActivity();
     offered = undefined;
     approval.clear();
+    confirm = undefined;
+    commandTurn = undefined;
     started = false;
     working = undefined;
     sendToOwner({ kind: 'pause', id });
@@ -933,20 +942,96 @@ export function createDesktopAssistant(deps: {
   /** Only a background command waits for the user, and only when their setting says so. A Settings page just opens. */
   function diagnose(id: string, diagnostic: DesktopAssistantDiagnostic) {
     if (isDesktopAssistantSettings(diagnostic) || turnApproval !== 'ask') void runDiagnostic(id, diagnostic);
-    else showActionPreview(id, { diagnostic });
+    else void confirmAloud(id, { diagnostic });
   }
 
-  function showActionPreview(id: string, action: Exclude<ReviewedAction, { agentStep(accepted: boolean): void }>) {
+  /** The prompt asks for read-only commands, but only code can be trusted to say when one is not. */
+  const mayChange = (command: string) => !isReadOnlyDesktopAssistantCommand(command) || reachesAnotherComputer(command);
+
+  /** What a question goes beside that is about nothing on the screen. */
+  function listeningArea(): Rectangle | undefined {
+    if (!overlay || overlay.isDestroyed()) return undefined;
+    const { x, y, width, height } = overlay.getBounds();
+    const size = { width: Math.min(width, LISTENING.width), height: Math.min(height, LISTENING.height) };
+    return { x: Math.round(x + (width - size.width) / 2), y: y + height - size.height, ...size };
+  }
+
+  /** Writes the command on the screen and waits for a spoken yes. Only when that can't be shown, a card asks. */
+  async function confirmAloud(id: string, action: ConfirmedAction) {
+    if (!currentThinkingTurn(id)) return;
+    working = undefined;
+    const what = 'diagnostic' in action ? describeDesktopAssistantDiagnostic(action.diagnostic) : { title: 'Run this PowerShell command', command: action.shell };
+    const question = `Shall I ${what.title.charAt(0).toLowerCase()}${what.title.slice(1)}?`;
+    const warning = 'shell' in action && mayChange(action.shell) ? 'It may change your PC or send data off it. ' : '';
+    const near = listeningArea();
+    // "system.uptime" is Yap Yap's own name for a check, and tells nobody anything.
+    const code = /^(?:system|audio)\./.test(what.command) ? undefined : what.command;
+    const mine = { action, question: code ? `${question}\n${code}` : question };
+    const shown = near !== undefined && await blocks.show({
+      blocks: [{ title: question, ...(code ? { code } : {}), text: `${warning}Say yes or no.`, near, onDismiss: () => {
+        if (confirm !== mine || !state) return;
+        started = false;
+        sendToOwner({ kind: 'pause', id: state.id });
+        nextTurn('Not run.');
+      } }],
+      marks: [], avoid: [near],
+    });
+    if (!currentThinkingTurn(id) || working) return;
+    if (!shown) { showActionPreview(id, action); return; }
+    // Only now, so that nothing said before the command could be read counts as the yes.
+    confirm = mine;
+    listenForYes();
+  }
+
+  /** Unlike a new turn, it leaves the request and its command alone. */
+  function listenForYes(defer = false) {
+    if (!confirm) return;
+    started = false;
+    working = undefined;
+    rearming = defer;
+    const id = randomUUID();
+    // The answer comes in with this turn's id, and the command belongs to the turn it runs in.
+    if (commandTurn) commandTurn.id = id;
+    update({ id, phase: 'starting', message: confirm.question, onScreen: true });
+    if (!defer) beginVisibleTurn();
+    else sessionClock.retryAfterEmpty(() => {
+      if (state?.id !== id) return;
+      rearming = false;
+      beginVisibleTurn();
+    });
+  }
+
+  /** What the user said to the command on the screen. False when it was neither yes nor no, so it is a new request. */
+  function answeredAloud(id: string, text: string): boolean {
+    const { action, question } = confirm!;
+    const yes = isSpokenYes(text);
+    const no = !yes && (isSpokenNo(text) || isAgentStopWord(text) || isClearWord(text));
+    confirm = undefined;
+    blocks.clear();
+    sessionClock.verifyActivity();
+    if (yes || no) sendToOwner({ kind: 'discard-speech', id });
+    if (yes && 'diagnostic' in action) void runDiagnostic(id, action.diagnostic);
+    else if (yes && 'shell' in action) void runApprovedCommand(id, action.shell);
+    else if (no) nextTurn('Not run.');
+    else {
+      // "Yes, but only in Downloads" makes sense only with what was asked.
+      if (turnRequest && session) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: `${question}\n(Not run. The user said something else.)`.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX) });
+      commandTurn = undefined;
+      turnRequest = undefined;
+    }
+    return yes || no;
+  }
+
+  function showActionPreview(id: string, action: ConfirmedAction) {
     if (!currentThinkingTurn(id)) return;
     working = undefined;
     const token = approval.issue(id, action, 'shell' in action ? DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS : DESKTOP_ASSISTANT_APPROVAL_MS);
     if ('diagnostic' in action) {
       update({ id, phase: 'preview', token, ...describeDesktopAssistantDiagnostic(action.diagnostic) });
     } else {
-      // The prompt asks for read-only commands, but only code can be trusted to say when one is not.
       update({ id, phase: 'preview', token, title: 'Run this PowerShell command', command: action.shell, run: true,
         // The card warns that the command may change the PC or send data off it.
-        ...(isReadOnlyDesktopAssistantCommand(action.shell) && !reachesAnotherComputer(action.shell) ? {} : { changes: true as const }) });
+        ...(mayChange(action.shell) ? { changes: true as const } : {}) });
     }
   }
 
@@ -1198,6 +1283,14 @@ export function createDesktopAssistant(deps: {
         return;
       }
     }
+    if (confirm && !working && state.phase === 'thinking') {
+      if (msg.phase === 'transcribed' && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
+        if (answeredAloud(id, msg.text)) return;
+      } else if (msg.phase === 'empty-turn' || msg.phase === 'too-long') {
+        listenForYes(msg.phase === 'empty-turn');
+        return;
+      }
+    }
     if (msg.phase === 'level') {
       if (state.phase === 'listening' && overlay?.isVisible() && Number.isFinite(msg.level) && msg.level >= 0 && msg.level <= 1) {
         overlay.webContents.send('desktop-assistant:level', { id, level: msg.level });
@@ -1297,7 +1390,7 @@ export function createDesktopAssistant(deps: {
       const turn = currentCommandTurn(id);
       if (!turn || (command && !canAttemptCommand(turn, command))) return;
       if (command && runsWithoutApproval(command, approval)) void runApprovedCommand(id, command, approval === 'safe');
-      else if (command) showActionPreview(id, { shell: command });
+      else if (command) void confirmAloud(id, { shell: command });
       else nextTurn('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
     } else if (msg.phase === 'transcribed-more' && currentThinkingTurn(id) && working === 'answering' && turnRequest
       && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {

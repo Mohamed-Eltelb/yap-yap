@@ -41,6 +41,17 @@ html.assistant-blocks-mode #splash { display: none; }
 .yy-blocks-scroll::-webkit-scrollbar-track { background: transparent; }
 .yy-blocks-scroll::-webkit-scrollbar-thumb { background: #ffffff38; border-radius: 999px; }
 .yy-blocks-title { color: #d0d0d0; font-size: 12px; }
+.yy-blocks-text[data-asks] { max-width: min(420px, calc(100% - 24px)); }
+.yy-blocks-text[data-asks] .yy-blocks-title { color: inherit; font-size: inherit; }
+.yy-blocks-code {
+  display: block;
+  max-height: 130px;
+  margin: 6px 0;
+  overflow: auto;
+  color: #ffd21f;
+  font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace;
+  white-space: pre-wrap;
+}
 .yy-blocks-frame {
   position: absolute;
   box-sizing: border-box;

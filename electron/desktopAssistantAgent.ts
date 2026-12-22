@@ -2,7 +2,7 @@
 // act, and look again. It is plain TypeScript over an injected driver and hooks, so it never touches Electron or
 // Windows and is tested with fakes. It never rejects: every ending is a result the panel can show.
 import {
-  AGENT_ENTER_REFUSED,
+  AGENT_ZOOM_STEPS, AGENT_ENTER_REFUSED,
   AGENT_READ_CHARS,
   agentActionVerdict,
   describeAgentAction,
@@ -177,6 +177,9 @@ function severalLines(text: string): string {
 /** Steps that only look. */
 const PASSIVE: ReadonlySet<string> = new Set<AgentAction['action']>(['read_window', 'look_closer']);
 const MAX_GLANCES = 3;
+const MAX_ZOOMS = 2;
+/** Then the zoom is what they want, and it stays. */
+const ASKS_FOR_ZOOM = /\bzoom|\b(?:bigger|larger|smaller)\b|زوم|كب[ّ]?ر|صغ[ّ]?ر/i;
 
 /** Whether the user asked for a game to be played, and it is not a message that the words would go into. */
 function asksForGame(said: readonly string[], seen: AgentObservation): boolean {
@@ -311,6 +314,8 @@ export async function runDesktopAssistantAgent(
   /** Steps that went ahead because of those words. */
   const allowed: string[] = [];
   let steps = 0;
+  /** How far a window was zoomed in to see better: notches, out is negative. `seen` is the last look at it. */
+  let zoomed: { seen: AgentObservation; by: number } | undefined;
   /** Left over from a step that did not finish, until a later one works. */
   let already: AgentAlready | undefined;
   const result = (outcome: AgentResult['outcome'], message: string): AgentResult =>
@@ -766,6 +771,13 @@ export async function runDesktopAssistantAgent(
         if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
         continue;
       }
+      // A model that sees no better after two of them goes on zooming until nothing is left to see.
+      if (action.action === 'zoom' && !action.keep && zoomed?.seen.window.hwnd === current.window.hwnd && zoomed.by * (action.direction === 'in' ? 1 : -1) >= MAX_ZOOMS * AGENT_ZOOM_STEPS) {
+        planned = [];
+        remember(label, 'failed: it is zoomed as far as is useful. Scroll to what you need, look closer, or answer with what you know.');
+        if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
+        continue;
+      }
       if (PASSIVE.has(action.action) && glances >= MAX_GLANCES) {
         planned = [];
         remember(label, 'failed: you have looked often enough. Do the next step, or answer with what you know.');
@@ -789,10 +801,13 @@ export async function runDesktopAssistantAgent(
         else failures = changes = glances = 0;
         stepped = true;
         if (!current.own) home ??= { hwnd: front.hwnd, process: front.process, app: appOf(front.hwnd) };
-        landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'scroll', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
+        landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'scroll', 'zoom', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
         if (action.action !== 'wait_for_change' && action.action !== 'take_back' && !PASSIVE.has(action.action)) failedSteps.clear();
         already = undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
+        if (action.action === 'zoom' && !action.keep && !said.some((words) => ASKS_FOR_ZOOM.test(words))) {
+          zoomed = { seen: current, by: (zoomed?.seen.window.hwnd === current.window.hwnd ? zoomed.by : 0) + (action.direction === 'in' ? 1 : -1) * AGENT_ZOOM_STEPS };
+        }
         if (action.action === 'try_words') playing.add(current.window.hwnd);
         if (action.action === 'click' || action.action === 'click_at' || action.action === 'keys') {
           before = [...before, { seen: current, ...(action.action === 'click' ? { name: current.elements.find((e) => e.id === action.element)?.name } : {}) }].slice(-MAX_BEFORE);
@@ -862,6 +877,11 @@ export async function runDesktopAssistantAgent(
     // A hook or the driver threw. No internal error text reaches the user.
     return end.signal.aborted ? endedResult() : result('failed', SAY.wentWrong);
   } finally {
+    // As the user had it. After a stop nothing is pressed any more, and the driver does nothing when another window is in front.
+    if (zoomed?.by && !end.signal.aborted) {
+      const { by, seen } = zoomed;
+      await race((s) => driver.act({ action: 'zoom', direction: by > 0 ? 'out' : 'in', times: Math.abs(by) }, seen, s));
+    }
     if (budgetTimer !== undefined) clearTimeout(budgetTimer);
     signal.removeEventListener('abort', onCallerAbort);
     end.abort(); // anything still running is told to stop

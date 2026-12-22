@@ -153,6 +153,14 @@ public static class YapYapAgent {
     INPUT input = new INPUT(); input.Data.Mouse.Flags = 0x0800; input.Data.Mouse.Data = amount;
     return Send(new INPUT[] { input });
   }
+  // Notches with Ctrl held, which zooms. Browsers leave some out when they come all at once. Ctrl goes down only once,
+  // because Edge takes Ctrl pressed twice for its picture magnifier, and it is let go of whatever happens.
+  public static bool Zoom(int amount, int times) {
+    bool sent = Send(new INPUT[] { Press(0x11, false) });
+    try { for (int i = 0; sent && i < times; i++) { Pause(i == 0 ? 20 : 60); sent = Wheel(amount); } Pause(60); }
+    finally { Send(new INPUT[] { Press(0x11, true) }); }
+    return sent;
+  }
   // Mouse buttons, Shift, Ctrl, Alt and both Windows keys: held by the user, they would change what the input means.
   public static bool Held() {
     foreach (int key in new int[] { 1, 2, 0x10, 0x11, 0x12, 0x5B, 0x5C }) if ((GetAsyncKeyState(key) & 0x8000) != 0) return true;
@@ -982,6 +990,14 @@ function Invoke-Scroll {
   if ([YapYapAgent]::RootAt($x, $y) -ne $hwnd) { Stop-With 'COVERED' }
   Assert-Ready
   if (!(Test-YapYapPointer $script:yapYapLeftAt)) { Stop-With 'MOVED' }
+  if ($env:YAPYAP_AGENT_ZOOM) {
+    # Said before, so that nobody ends this process while Ctrl is down.
+    Write-YapYapMark 'CTRL'
+    $zoomed = [YapYapAgent]::Zoom($(if ($env:YAPYAP_AGENT_DIRECTION -ceq 'down') { -120 } else { 120 }), [int]$env:YAPYAP_AGENT_ZOOM)
+    Write-YapYapMark 'UP'
+    if (!$zoomed) { Stop-With 'LOST' }
+    Stop-With 'OK'
+  }
   if (![YapYapAgent]::Wheel($(if ($env:YAPYAP_AGENT_DIRECTION -ceq 'down') { -600 } else { 600 }))) { Stop-With 'LOST' }
   Stop-With 'OK'
 }

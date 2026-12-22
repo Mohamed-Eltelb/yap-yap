@@ -136,6 +136,20 @@ it('reads a closer picture in a request of its own, and passes on what it says',
   expect(second.match(/data:image/g)).toHaveLength(1);
 });
 
+it('reads a code three times, and takes the reading that two agree on', async () => {
+  vi.stubGlobal('Image', class { naturalWidth = 200; naturalHeight = 150; src = ''; async decode() {} });
+  vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/webp;base64,AAAA' }) });
+  const says = (content: string) => ({ choices: [{ message: { content } }] });
+  const replies = [says('S/N: 8K38-Q71M'), says('S/N: 8K3B-Q71M'), says('It says S/N: 8K3B-Q71M'), scrolled];
+  const fetch = vi.fn(async (_url: string, _init: { body: string }) => answered(replies.shift()!));
+  vi.stubGlobal('fetch', fetch);
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAA=';
+  await nextDesktopAssistantAgentStep(target('n').provider, 'read it', [], { ...observation, screenshot: { width: 200, height: 150 } } as unknown as ModelObservation, new AbortController().signal, [], { target: target('n'), pngDataUrl: png, closerPngDataUrl: png }, [], target('n'));
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(fetch.mock.calls[3][1].body).toContain('8K3B-Q71M');
+  expect(fetch.mock.calls[3][1].body).not.toContain('8K38-Q71M');
+});
+
 it('does something after three looks to the side', async () => {
   const again = { choices: [{ message: { tool_calls: [{ function: { name: 'look_up', arguments: '{"question":"Why?"}' } }] } }] };
   const known = { choices: [{ message: { content: 'So.' } }] };

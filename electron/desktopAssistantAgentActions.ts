@@ -93,6 +93,8 @@ export type AgentAction = (
   | { action: 'type'; element?: string; text: string }
   | { action: 'keys'; combo: string; times?: number }
   | { action: 'scroll'; element?: string; direction: 'up' | 'down' }
+  /** `keep`: the zoom is what the user wants. Otherwise it was for seeing better, and is put back at the end. `times`: only from the app itself. */
+  | { action: 'zoom'; direction: 'in' | 'out'; keep?: boolean; times?: number }
   | { action: 'wait'; seconds: number }
   /** Takes a sharper picture around a point of the screenshot. */
   | { action: 'look_closer'; x: number; y: number }
@@ -114,6 +116,8 @@ export const AGENT_KEYS: readonly string[] = [
   ...'abcdefghijklmnopqrstuvwxyz0123456789'.split(''),
 ];
 
+/** Notches of the wheel in one zoom: from 100 to 150 percent in a browser. */
+export const AGENT_ZOOM_STEPS = 3;
 const MAX_TYPE_CHARS = 4000;
 const MAX_WAIT_SECONDS = 5;
 const NAME_CHARS = 80;
@@ -293,7 +297,7 @@ export function redactAgentValue(value: string): string {
 
 // --- Parsing ---------------------------------------------------------------------------------------------------------
 
-const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'take_back', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'wait', 'look_closer', 'read_window', 'done', 'ask_user', 'hand_over'];
+const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'take_back', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'zoom', 'wait', 'look_closer', 'read_window', 'done', 'ask_user', 'hand_over'];
 /** One word, so that this can never write a message. */
 const SINGLE_WORD = /^[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}'’-]{0,38}[\p{L}\p{M}\p{N}])?$/u;
 const MAX_WORDS = 8;
@@ -515,6 +519,11 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       }
       return { action: { action: 'scroll', ...(element ? { element } : {}), direction, ...common } };
     }
+    case 'zoom': {
+      const direction = field('direction');
+      if (direction !== 'in' && direction !== 'out') return { error: 'zoom "direction" must be "in" or "out"' };
+      return { action: { action: 'zoom', direction, ...(field('keep') === true ? { keep: true } : {}), ...common } };
+    }
     case 'wait': {
       const seconds = field('seconds');
       if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return { error: 'wait needs a number of "seconds"' };
@@ -571,7 +580,7 @@ const WHOLE_AREAS = new Set(['document', 'window', 'pane', 'group']);
 /** Holds other controls, so its name does not say which of them would get a key. */
 export const isAgentWholeArea = (element: AgentElement) => WHOLE_AREAS.has(element.kind.toLowerCase());
 const SAFE_PLAIN_KEYS = new Set(['tab', 'esc', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown']);
-const SAFE_COMBOS = new Set(['shift+tab', 'ctrl+a', 'ctrl+f', 'ctrl+tab', 'ctrl+shift+tab']);
+const SAFE_COMBOS = new Set(['shift+tab', 'shift+f10', 'ctrl+a', 'ctrl+f', 'ctrl+tab', 'ctrl+shift+tab']);
 const BROWSER_COMBOS = new Set(['ctrl+w', 'ctrl+t', 'ctrl+l', 'alt+left', 'alt+right']);
 const SECRET_FRIENDLY_COMBOS = new Set(['tab', 'shift+tab', 'esc']);
 
@@ -1192,6 +1201,8 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       const inside = matches?.length === 1 ? ` in ${elementName(matches[0])}` : '';
       return `${v('Scrolling', 'Scroll')} ${action.direction}${inside || where}`;
     }
+    case 'zoom':
+      return `${v('Zooming', 'Zoom')} ${action.direction}${where}`;
     case 'wait': {
       const n = Math.round(action.seconds * 10) / 10;
       return `${v('Waiting', 'Wait')} ${n} ${n === 1 ? 'second' : 'seconds'}`;

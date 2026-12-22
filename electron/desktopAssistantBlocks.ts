@@ -8,7 +8,7 @@ import type { ScreenScene } from './desktopAssistantBlocksLayout';
 
 /** Rectangles are screen DIP. */
 export type ScreenContent = {
-  blocks: { title?: string; text: string; near?: Rectangle; onDismiss?(): void }[];
+  blocks: { title?: string; code?: string; text: string; near?: Rectangle; onDismiss?(): void }[];
   marks: { box: Rectangle; pick?: { name: string; choose(): void } }[];
   avoid: Rectangle[];
   /** Whether what the frames are around is still there. `away`: another window is in front, so they only hide. */
@@ -167,10 +167,10 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
     hidden = false;
     scene = {
       turn: ++turn,
-      blocks: next.blocks.map(({ title, text, near, onDismiss }) => {
+      blocks: next.blocks.map(({ title, code, text, near, onDismiss }) => {
         const id = randomUUID();
         if (onDismiss) acts.set(id, onDismiss);
-        return { id, text, ...(title ? { title } : {}), ...(near ? { near: local(near, FRAME_PAD) } : {}) };
+        return { id, text, ...(title ? { title } : {}), ...(code ? { code } : {}), ...(near ? { near: local(near, FRAME_PAD) } : {}) };
       }),
       marks: next.marks.map(({ box, pick }) => {
         const id = randomUUID();

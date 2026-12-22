@@ -3,6 +3,8 @@
 import type { HudHitRect } from './hudBounds';
 
 export type ScreenBlock = { id: string; title?: string; text: string;
+  /** A command, as it will run. */
+  code?: string;
   /** What it is about. Without it the block goes above the assistant's bar. */
   near?: HudHitRect };
 /** `pick`: the user can click the frame to choose this one. It names the control for them. */

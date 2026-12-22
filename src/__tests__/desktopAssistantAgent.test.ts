@@ -133,6 +133,23 @@ describe('keeping at it', () => {
     expect(t.hooks.decide.mock.calls.every(([, , seen]) => seen.window.hwnd === '1')).toBe(true);
   });
 
+  it('puts a zoom back before it answers, unless the user wanted it', async () => {
+    const zooms = async (...steps: string[]) => {
+      const act = vi.fn<AgentDriver['act']>(async () => ({ ok: true }));
+      await setup([...steps, done('ok')], { driver: { act, observe: vi.fn(async () => at('1')) } }).run();
+      return act.mock.calls.map(([action]) => action).slice(steps.length);
+    };
+    expect(await zooms('{"action":"zoom","direction":"in"}', '{"action":"zoom","direction":"in"}')).toEqual([{ action: 'zoom', direction: 'out', times: 6 }]);
+    expect(await zooms('{"action":"zoom","direction":"in"}', '{"action":"zoom","direction":"out"}')).toEqual([]);
+    expect(await zooms('{"action":"zoom","direction":"in","keep":true}')).toEqual([]);
+    const act = vi.fn<AgentDriver['act']>(async () => ({ ok: true }));
+    const zoom = '{"action":"zoom","direction":"in"}';
+    const run = async (task: string, ...steps: string[]) => { act.mockClear(); await setup([...steps, done('ok')], { task, driver: { act, observe: vi.fn(async () => at('1')) } }).run(); return act.mock.calls.length; };
+    expect(await run('zoom in on this', zoom)).toBe(1);
+    // Two are enough. The third is refused, and all of it is put back.
+    expect(await run('read this', zoom, zoom, zoom)).toBe(3);
+  });
+
   it('shows the closer picture to the next decision only', async () => {
     const act = vi.fn<AgentDriver['act']>(async (action) => (action.action === 'look_closer' ? { ok: true, closer: 'near' } : { ok: true }));
     const observe = vi.fn(async () => ({ ...at('1'), screenshot: { pngDataUrl: 'p', width: 100, height: 100, window: { left: 0, top: 0, right: 100, bottom: 100 } } }));

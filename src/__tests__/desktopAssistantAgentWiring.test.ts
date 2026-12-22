@@ -843,6 +843,8 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     expect(t.state()).toMatchObject({ phase: 'starting', message: 'That request took too long. Try again.' });
     const id = t.say('tell me about this computer');
     t.tell({ phase: 'propose-action', id, action: 'memory' });
+    // The block on the screen is not painted here, so the card takes over.
+    await vi.advanceTimersByTimeAsync(8_000);
     expect(t.state()).toMatchObject({ phase: 'preview' });
     await vi.advanceTimersByTimeAsync(17_900);
     expect(t.state()).toMatchObject({ phase: 'preview' });
