@@ -909,7 +909,19 @@ function Select-FieldText($node, [string]$old) {
   Assert-Ready
   if (![YapYapAgent]::Combo(@(0x11, 0x24)) -or ![YapYapAgent]::Combo(@(0x11, 0x10, 0x23))) { Stop-With 'LOST' }
   Start-Sleep -Milliseconds 80
-  if ((Get-Picked $node) -cne $old) { Stop-With 'UNSELECTED' }
+  $picked = Get-Picked $node
+  if ($picked -ceq $old) { return }
+  # Either the app uses these keys for something else, or the field is empty and what it shows is a hint such as "Message Ana".
+  # Only in an empty field there is nothing to select this way either.
+  $now = Get-Focused
+  if (!$now -or $now.Id -cne $node.Id) { Stop-With 'STALE' }
+  Assert-Pointer
+  Assert-Ready
+  if (![YapYapAgent]::Combo(@(0x23)) -or ![YapYapAgent]::Combo(@(0x10, 0x24))) { Stop-With 'LOST' }
+  Start-Sleep -Milliseconds 80
+  $line = Get-Picked $node
+  if (!$picked -and !$line) { return }
+  if ($line -cne $old) { Stop-With 'UNSELECTED' }
 }
 
 function Invoke-Type {

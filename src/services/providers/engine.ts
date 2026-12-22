@@ -2539,7 +2539,7 @@ const DESKTOP_ASSISTANT_ASKED_PROMPT = [
 const ASKED_AFTER_EDIT = [
   ['which a press can send)', 'which a press can send; before: what the field held until the assistant changed its text)'],
   ['Writing something does not include', 'Changing something that exists already, such as a name, a setting or a message that was sent before and is open for editing, includes saving the change: pressing Save, or Enter in the field that holds the new text. A message counts as sent before only when said speaks of one that was sent, or the name of its field says that it is being edited. Any other message is a draft, also when before shows that its text was just changed: fixing, changing or rewording a draft does not include sending it. Writing something does not include'],
-  ['nothing else goes along with it. ', 'nothing else goes along with it. When a field has before, the change is already made in it: compare before with text, letter by letter, to see whether it is the change they asked for. Whether they also asked to send it is point 2. '],
+  ['nothing else goes along with it. ', 'nothing else goes along with it. When a field has before, the change is already made in it: compare before with text, letter by letter, to see whether it is the change they asked for. Whether they also asked to send it is point 2. All other points count as before: when no name in the step shows who gets it, answer "unsure". '],
 ].reduce((prompt, [from, to]) => prompt.replace(from, to), DESKTOP_ASSISTANT_ASKED_PROMPT);
 
 /** The step is waiting for this, so a slow answer is worth less than asking the user. */

@@ -30,11 +30,14 @@ public static class World {
   public static int[] Cursor;
   public static FakeInput Input;
   public static void Reset() {
+    Picked = null;
     Said = new System.IO.StringWriter(); hooks = new List<Tuple<string, int, Action>>(); Start();
     Focus = Under = null; Selected = null; FocusThrows = HeldDown = Higher = Swapped = false; Physical = true;
     FrontWindow = TopAtPoint = new IntPtr(1); FrameNow = "0,0,1000,800"; Path = "C:\\apps\\chat.exe"; Cursor = new int[] { 500, 600 }; Input = new FakeInput();
   }
   public static void Start() { Trace = new List<string>(); Sent = new List<string>(); counts = new Dictionary<string, int>(); }
+  /** What is selected in the focused field, null when nobody can tell. */
+  public static string Picked;
   static int Count(string name) { int count; counts.TryGetValue(name, out count); return count; }
   // Runs the action right after the named thing has happened nth more times.
   public static void On(string name, int nth, Action action) { hooks.Add(Tuple.Create(name, Count(name) + nth, action)); }
@@ -62,6 +65,7 @@ public class FakeText {
   public string Value;
   public FakeText Current { get { return this; } }
   public FakeText DocumentRange { get { return this; } }
+  public FakeText[] GetSelection() { if (World.Picked == null) throw new InvalidOperationException(); return new[] { new FakeText { Value = World.Picked } }; }
   public string GetText(int max) { return Value.Length > max ? Value.Substring(0, max) : Value; }
 }
 // An item's own pattern leads to its list, and the list's pattern to everything selected in it.
@@ -422,6 +426,10 @@ const cases: Case[] = [
   { name: 'new text that holds the old one', mode: 'type', env: { ...type('hello all'), REPLACE: 'now' }, before: FILLED, then: on('!text:hello all', 1, "$search.Text = 'hello all'"), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:hello all'] },
   { name: 'replaces nothing when the text is another one by now', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: "$search.Text = 'hello, one more thing'", said: 'CHANGED', sent: [] },
   { name: 'the focus moved after all was selected', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: on('!combo:17,65', 1, '[World]::Focus = $message'), said: 'STALE', sent: ['combo:17,65'] },
+  { name: 'replaces what the app shows as selected', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: all("[World]::Picked = ''", on('!combo:17,65', 1, "[World]::Picked = 'hello'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:new'] },
+  { name: 'selects in an older field without Ctrl+A', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: all("[World]::Picked = ''", on('!combo:17,16,35', 1, "[World]::Picked = 'hello'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'combo:17,36', 'combo:17,16,35', 'text:new'] },
+  { name: 'types nothing when only a part can be selected', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: all("[World]::Picked = ''", on('!combo:16,36', 1, "[World]::Picked = 'llo'")), said: 'UNSELECTED', sent: ['combo:17,65', 'combo:17,36', 'combo:17,16,35', 'combo:35', 'combo:16,36'] },
+  { name: 'types into an empty field that shows a hint', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: "$search.Text = 'Message Ana'", then: all("[World]::Picked = ''", on('!text:new', 1, "$search.Text = 'new'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'combo:17,36', 'combo:17,16,35', 'combo:35', 'combo:16,36', 'text:new'] },
   { name: 'replaces in an empty field', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: "$search.Text = ''", said: ['TYPED', 'OK'], sent: ['text:new'] },
   { name: 'adds at the end of a field that it gives the focus', mode: 'type', env: type(' more'), before: "$target = $message; $message.Text = 'old'", said: ['TYPED', 'OK'], sent: ['focus:message', 'combo:17,35', 'text: more'] },
   { name: 'adds at the cursor of a field that has the focus', mode: 'type', env: type(' more'), before: FILLED, said: ['TYPED', 'OK'], sent: ['text: more'] },
