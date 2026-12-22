@@ -169,7 +169,11 @@ export function assistantToolReply(calls: readonly AssistantToolCall[], picture?
   const [first, ...later] = calls.flatMap((call) => toActions(call, picture));
   if (!first) return undefined;
   const next: Fields[] = [];
-  for (const { goal: _, ...action } of later) {
+  for (const { goal: _, ...given } of later) {
+    const { element, ...rest } = given;
+    // A field that was just clicked has the focus, so it need not be named again.
+    const same = given.action === 'type' && element !== undefined && first.action === 'click' && String(first.element) === String(element) && !next.length;
+    const action = same ? rest : given;
     // What comes after a step that needs a look has to wait for it.
     if (next.length === 4 || !FOLLOWS.has(String(action.action)) || action.element !== undefined) break;
     next.push(action);
@@ -230,7 +234,8 @@ async function loadPicture(dataUrl: string): Promise<HTMLImageElement> {
   return image;
 }
 
-export type AssistantToolFormat = 'openai' | 'gemini' | 'anthropic';
+/** `responses` is the newer address of OpenAI. */
+export type AssistantToolFormat = 'openai' | 'responses' | 'gemini' | 'anthropic';
 
 /** The part of a request that depends on the provider's format. Without a picture it is only text. */
 export function assistantToolBody(format: AssistantToolFormat, model: string, user: string, picture: AssistantPicture | undefined, maxTokens: number, tools: readonly Tool[] = ASSISTANT_TOOLS, closer?: AssistantPicture): { path: string; body: Fields } {
@@ -247,9 +252,16 @@ export function assistantToolBody(format: AssistantToolFormat, model: string, us
   }
   if (format === 'anthropic') {
     return { path: '/messages', body: {
-      model, max_tokens: maxTokens, system: ASSISTANT_TOOL_PROMPT,
-      tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })), tool_choice: { type: 'any' },
+      model, max_tokens: maxTokens, system: `${ASSISTANT_TOOL_PROMPT}\nAlways reply with a tool call: what you only write is not done. To say something to the user, call answer.`,
+      tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })), tool_choice: { type: 'auto' }, // The newest models refuse to be made to call one.
       messages: [{ role: 'user', content: [...images.map(({ type, data }) => ({ type: 'image', source: { type: 'base64', media_type: type, data } })), { type: 'text', text: user }] }],
+    } };
+  }
+  if (format === 'responses') {
+    return { path: '/responses', body: {
+      model, instructions: ASSISTANT_TOOL_PROMPT, store: false, max_output_tokens: maxTokens,
+      tools: tools.map((one) => ({ type: 'function', strict: false, ...one })), tool_choice: 'required',
+      input: [{ role: 'user', content: [{ type: 'input_text', text: user }, ...pictures.map(({ dataUrl }) => ({ type: 'input_image', image_url: dataUrl }))] }],
     } };
   }
   return { path: '/chat/completions', body: {
@@ -261,14 +273,33 @@ export function assistantToolBody(format: AssistantToolFormat, model: string, us
 const record = (value: unknown): Fields | undefined => (value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : undefined);
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
+/** Room for a longer reply, after one that was cut off. */
+export function assistantMoreTokens(body: Fields): void {
+  const holder = record(body.generationConfig) ?? body;
+  for (const key of ['max_tokens', 'max_completion_tokens', 'max_output_tokens', 'maxOutputTokens']) if (typeof holder[key] === 'number') holder[key] = Math.min(16_384, holder[key] * 2);
+}
+
+/** The calls in a reply. `onlyWrote`: there are none, and the text stands in for an answer. `cutOff`: it hit the limit. */
+export function readAssistantReply(format: AssistantToolFormat, json: unknown): { calls: AssistantToolCall[]; onlyWrote: boolean; cutOff: boolean } {
+  const reply = record(json);
+  const calls = assistantToolCalls(format, json);
+  const end = format === 'gemini' ? record(list(reply?.candidates)[0])?.finishReason : format === 'anthropic' ? reply?.stop_reason
+    : format === 'responses' ? record(reply?.incomplete_details)?.reason : record(list(reply?.choices)[0])?.finish_reason;
+  return { calls, onlyWrote: calls.length === 1 && WRITTEN.has(calls[0]), cutOff: /^(?:length|max_tokens|max_output_tokens)$/i.test(String(end)) };
+}
+/** Answers that were made from plain text. */
+const WRITTEN = new WeakSet<AssistantToolCall>();
+
 /** The calls in a provider's reply. A model that only wrote text has answered the user with it. */
 export function assistantToolCalls(format: AssistantToolFormat, json: unknown): AssistantToolCall[] {
   const reply = record(json);
   const parts = format === 'gemini' ? list(record(record(list(reply?.candidates)[0])?.content)?.parts).map(record)
-    : format === 'anthropic' ? list(reply?.content).map(record) : [];
+    : format === 'anthropic' ? list(reply?.content).map(record)
+    : format === 'responses' ? list(reply?.output).map(record).flatMap((item) => (item?.type === 'message' ? list(item.content).map(record) : [item])) : [];
   const message = format === 'openai' ? record(record(list(reply?.choices)[0])?.message) : undefined;
   const raw: { name: unknown; args: unknown }[] = format === 'openai'
     ? list(message?.tool_calls).map((call) => { const made = record(record(call)?.function); return { name: made?.name, args: made?.arguments }; })
+    : format === 'responses' ? parts.flatMap((part) => (part?.type === 'function_call' ? [{ name: part.name, args: part.arguments }] : []))
     : format === 'gemini' ? parts.flatMap((part) => { const made = record(part?.functionCall); return made ? [{ name: made.name, args: made.args }] : []; })
     : parts.flatMap((part) => (part?.type === 'tool_use' ? [{ name: part.name, args: part.input }] : []));
   const calls = raw.flatMap(({ name, args }): AssistantToolCall[] => {
@@ -280,7 +311,10 @@ export function assistantToolCalls(format: AssistantToolFormat, json: unknown): 
   if (calls.length) return calls;
   const said = (format === 'openai' ? [message?.content] : parts.filter((part) => !part?.thought).map((part) => part?.text)).filter((part) => typeof part === 'string').join('').trim();
   // A reply that tried to be a call is not something to read out.
-  return said && !/^[\s`]*(?:json)?\s*[{[<]/i.test(said) ? [{ name: 'answer', args: { message: said } }] : [];
+  if (!said || /^[\s`]*(?:json)?\s*[{[<]/i.test(said)) return [];
+  const answer = { name: 'answer', args: { message: said } };
+  WRITTEN.add(answer);
+  return [answer];
 }
 
 /** From the sharpest to the smallest one that text of the usual size can still be read in. */

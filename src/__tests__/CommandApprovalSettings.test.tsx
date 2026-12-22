@@ -50,5 +50,7 @@ it('has no choice for commands, also when one was saved before', () => {
   show({ ...DEFAULT_SETTINGS, ...{ desktopAssistantCommands: false, desktopAssistantCommandApproval: 'full' } });
   expect(screen.getByText('Assistant memory')).toBeTruthy();
   expect(screen.queryByText('Assistant commands')).toBeNull();
+  // There is nothing to choose, but it says what happens.
+  expect(screen.getByText(/runs commands that only read information on its own/)).toBeTruthy();
   expect(screen.queryByRole('radio', { name: /Approve for me|Full access|Ask for approval/ })).toBeNull();
 });

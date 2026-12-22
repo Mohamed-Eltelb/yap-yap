@@ -752,6 +752,15 @@ export function SettingsModal({
                     </div>
 
                     {window.yapyap?.desktopAssistant && (
+                      <div className="py-2.5">
+                        <div className="text-[13.5px] font-medium text-[var(--text-primary)]">Background commands</div>
+                        <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                          The assistant runs commands that only read information on its own. It asks you before any other command.
+                        </p>
+                      </div>
+                    )}
+
+                    {window.yapyap?.desktopAssistant && (
                       <div className="flex items-center justify-between gap-4 py-2.5">
                         <div>
                           <div className="text-[13.5px] font-medium text-[var(--text-primary)]">Assistant memory</div>

@@ -2,7 +2,7 @@
 // frozen copy of them for each task, so changing the settings never redirects a task that has started.
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { checkDesktopAssistantAsked, nextDesktopAssistantAgentStep, translateDesktopAssistantLabel, whichDesktopAssistantMeant, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type FoundOut, type StepAhead } from '../services/providers/engine';
+import { checkDesktopAssistantAsked, ImageModelError, nextDesktopAssistantAgentStep, translateDesktopAssistantLabel, whichDesktopAssistantMeant, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type FoundOut, type StepAhead } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 import { quietAssistantEars } from './desktopAssistantEars';
 import { takeMicrophoneLease } from './microphoneLease';
@@ -130,19 +130,23 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
   }
 
   async function answerStep(event: Extract<AssistantOwnerEvent, { kind: 'agent-step' }>) {
-    const reply = (text?: string) => send({ phase: 'agent-reply', id: event.id, task: event.task, step: event.step, ...(text !== undefined ? { text } : {}) });
+    const reply = (text?: string, error?: string) => send({ phase: 'agent-reply', id: event.id, task: event.task, step: event.step, ...(text !== undefined ? { text } : {}), ...(error ? { error } : {}) });
     const frozen = tasks.get(event.task);
     if (!frozen) { reply(); return; }
     frozen.request?.abort();
     const request = frozen.request = new AbortController();
     let text: string | undefined;
+    let error: string | undefined;
     try {
       text = await plannedReply(event, frozen, request.signal);
       request.signal.throwIfAborted();
       text ??= await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
         event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl, ...(event.closerPngDataUrl ? { closerPngDataUrl: event.closerPngDataUrl } : {}) } : undefined, event.heard, frozen.image, undefined, frozen.found ??= []);
-    } catch { /* main says that there was no answer */ }
-    if (!request.signal.aborted) reply(text);
+    } catch (reason) {
+      // Main tries again after any other failure, and says itself that there was no answer.
+      if (reason instanceof ImageModelError && reason.final) error = reason.message;
+    }
+    if (!request.signal.aborted) reply(text, error);
   }
 
   async function answerCheck(event: Extract<AssistantOwnerEvent, { kind: 'agent-check' | 'agent-meant' | 'agent-label' }>) {

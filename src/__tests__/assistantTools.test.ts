@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ProviderConfig } from '../types/app';
 import { ASSISTANT_TOOLS, assistantPictureLimit, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor } from '../services/providers/assistantTools';
 import { createDefaultProviders } from '../services/providers/catalog';
 import { nextDesktopAssistantAgentStep, type DesktopAssistantImageTarget } from '../services/providers/engine';
@@ -193,4 +194,71 @@ it('works without tools with a model that does not take them, and remembers that
   const before = fetch.mock.calls.length;
   await step('b');
   expect(fetch.mock.calls.slice(before).some(([, init]) => 'tools' in JSON.parse(init.body))).toBe(false);
+});
+
+it('types into the field that was just clicked, also when the call names it again', () => {
+  const click = call('click', { element: 'e3', english: 'Name', effect: 'Focus it', risky: false });
+  expect(reply(click, call('type_text', { element: 'e3', text: 'Sam', replace: true, press_enter: true })).next)
+    .toEqual([{ action: 'type', text: 'Sam', replace: true }, { action: 'keys', combo: 'enter', english: 'Enter' }]);
+  // Another field needs a new look.
+  expect(reply(click, call('type_text', { element: 'e4', text: 'Sam' })).next).toBeUndefined();
+});
+
+describe('one step with tools', () => {
+  const provider = (id: string) => ({ id, name: id, apiKey: 'k', llmModel: 'text' }) as unknown as ProviderConfig;
+  const seen = { window: { title: 'x', process: 'chat' }, elements: [], windows: [] } as unknown as Parameters<typeof nextDesktopAssistantAgentStep>[3];
+  const bodies: Record<string, unknown>[] = [];
+  const urls: string[] = [];
+  const step = async (id: string, base: string, replies: [number, unknown][], model = 'm' + Math.random()) => {
+    bodies.length = urls.length = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string }) => {
+      urls.push(url);
+      bodies.push(JSON.parse(init.body));
+      const [status, json] = replies[Math.min(bodies.length, replies.length) - 1];
+      return new Response(JSON.stringify(json), { status });
+    }));
+    try {
+      return JSON.parse(await nextDesktopAssistantAgentStep(provider(id), 'mute me', [], seen, new AbortController().signal, [], undefined, [], { provider: provider(id), model, base, destination: 'The AI' }));
+    } finally { vi.unstubAllGlobals(); }
+  };
+  const groq = 'https://api.groq.com/openai/v1';
+  const wrote = (content: string, finish_reason = 'stop'): [number, unknown] => [200, { choices: [{ message: { content }, finish_reason }] }];
+  const scrolls: [number, unknown] = [200, { choices: [{ message: { tool_calls: [{ function: { name: 'scroll', arguments: '{"direction":"up"}' } }] }, finish_reason: 'tool_calls' }] }];
+
+  it('does not take “I will click Mute now” for being done', async () => {
+    expect(await step('groq', groq, [wrote('I will click Mute now.'), scrolls])).toMatchObject({ action: 'scroll' });
+    expect(JSON.parse((bodies[1].messages as { content: { text: string }[] }[])[1].content[0].text)).toMatchObject({ you_wrote: 'I will click Mute now.' });
+    // Written twice, it is what the model has to say.
+    expect(await step('groq', groq, [wrote('You are muted.')])).toEqual({ action: 'done', message: 'You are muted.' });
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('gives a reply that was cut off more room', async () => {
+    expect(await step('groq', groq, [wrote('Well, the', 'length'), scrolls])).toMatchObject({ action: 'scroll' });
+    expect(bodies.map((body) => body.max_tokens)).toEqual([4096, 8192]);
+  });
+
+  it.each([[402, { error: { message: 'No money left' } }], [401, { error: { message: 'Wrong key' } }], [400, { error: { message: 'Your credit balance is too low' } }],
+    [429, { error: { message: 'You exceeded your current quota', code: 'insufficient_quota' } }]])('says at once why when trying again cannot help: %s', async (status, json) => {
+    await expect(step('groq', groq, [[status, json]])).rejects.toMatchObject({ message: `The AI couldn’t answer: ${json.error.message}`, final: true });
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('keeps the tools of a model that cannot be made to use one', async () => {
+    expect(await step('groq', groq, [[400, { error: { message: 'tool_choice: required is not supported' } }], scrolls])).toMatchObject({ action: 'scroll' });
+    expect(bodies.map((body) => body.tool_choice)).toEqual(['required', 'auto']);
+    // The newest Claude models refuse anything else.
+    await step('anthropic', 'https://api.anthropic.com/v1', [[200, { content: [{ type: 'tool_use', name: 'scroll', input: { direction: 'up' } }] }]]);
+    expect(bodies[0].tool_choice).toEqual({ type: 'auto' });
+  });
+
+  it('asks OpenAI where its newer models take tools', async () => {
+    const called: [number, unknown] = [200, { output: [{ type: 'reasoning', summary: [] }, { type: 'function_call', name: 'scroll', arguments: '{"direction":"up"}' }] }];
+    expect(await step('openai', 'https://api.openai.com/v1', [[200, { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [] }], called])).toMatchObject({ action: 'scroll' });
+    expect(urls[0]).toBe('https://api.openai.com/v1/responses');
+    expect(bodies.map((body) => body.max_output_tokens)).toEqual([4096, 8192]);
+    expect((bodies[0].tools as object[])[0]).toMatchObject({ type: 'function', strict: false, name: 'answer' });
+    await step('openai', 'https://proxy.example/v1', [scrolls]);
+    expect(urls[0]).toBe('https://proxy.example/v1/chat/completions');
+  });
 });

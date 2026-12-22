@@ -165,8 +165,8 @@ describe('agent mode in the main prompt', () => {
 
   // The hash is of today's prompt, with the clock sentence taken out. A change to the wording for everyone else must be on purpose.
   it.each([
-    [{ previous: [], commands: true }, '83b375e623007ede4900ffbf3ec42ec5469f97e3e2e54156fab6e4a4c39d56ca'],
-    [{ previous: [], commands: false, appNotFound: true as const }, 'a415d7c8f894768728a88e983360318000d8d18cb65fe1abaa447f2be9777ebf'],
+    [{ previous: [], commands: true }, '09278cf14f0006b99a0c6c4b3f81a37284552ca91c2f64c57eac6a1e98f567f4'],
+    [{ previous: [], commands: false, appNotFound: true as const }, '0824b35a0041f16eb0aab891d51a965ff37760714d158d3b3b64e21dd6aee5b5'],
   ])('leaves the prompt byte for byte as it was when agent is not set (%j)', async (desktopAssistant, hash) => {
     await processTranscriptWithLlm('hi', 'ask', groq, { targetLanguages: [], dictionaryWords: [], smartCleanup: true, desktopAssistant });
     const system = systemOf(fetch as unknown as ReturnType<typeof vi.fn>).replace(/It is now .*? UTC\)\./, 'It is now T.');

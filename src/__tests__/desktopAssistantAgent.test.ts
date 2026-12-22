@@ -572,6 +572,12 @@ describe('deleting one of several', () => {
     expect(await run('Settings', undefined, point)).toEqual([1, 0, 0]);
   });
 
+  it('says why the AI gave no answer, without trying again, when that cannot help', async () => {
+    const t = setup([], { hooks: { decide: vi.fn(async () => ({ error: 'Groq couldn’t answer: no credits left' })) } });
+    expect(await t.run()).toMatchObject({ outcome: 'failed', message: 'Groq couldn’t answer: no credits left' });
+    expect(t.hooks.decide).toHaveBeenCalledTimes(1);
+  });
+
   it('speaks of deleting for good only when something is deleted', async () => {
     const subscribe = JSON.stringify({ action: 'click', element: 'e2', risky: true, english: 'Subscribe', effect: 'Subscribe' });
     const seen: AgentObservation = { ...page, elements: [el({ id: 'e1', kind: 'Text', name: 'This permanently changes your plan to $49 a month' }), el({ id: 'e2', kind: 'Button', name: 'Subscribe' })] };

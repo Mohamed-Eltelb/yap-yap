@@ -5,13 +5,14 @@ import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/d
 import type { ModelObservation } from '../../electron/desktopAssistantAgentActions';
 import { createDefaultProviders } from '../services/providers/catalog';
 import type { ProviderConfig } from '../types/app';
+import { ImageModelError } from '../services/providers/engine';
 import { desktopAssistantAgentDestinations, sameWords } from '../utils/desktopAssistantAgentOwner';
 import { useDesktopAssistant, ASSISTANT_END_OF_SPEECH_MS } from '../utils/useDesktopAssistant';
 
 const mocks = vi.hoisted(() => ({ record: vi.fn(), transcribe: vi.fn(), answer: vi.fn(), next: vi.fn(), check: vi.fn() }));
 vi.mock('../services/live', () => ({ startLiveTranscription: vi.fn() }));
 vi.mock('../utils/audioRecorder', () => ({ startAudioRecording: mocks.record }));
-vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, nextDesktopAssistantAgentStep: mocks.next, checkDesktopAssistantAsked: mocks.check }));
+vi.mock('../services/providers/engine', () => ({ ImageModelError: class extends Error { constructor(message: string, readonly final = false) { super(message); } }, transcribeAudio: mocks.transcribe, processTranscriptWithLlm: mocks.answer, nextDesktopAssistantAgentStep: mocks.next, checkDesktopAssistantAsked: mocks.check }));
 
 const openai: ProviderConfig = { ...createDefaultProviders().openai, apiKey: 'fixture-key', llmModel: 'model-a' };
 const imageTarget = (destination: string) => ({ target: { provider: { ...openai }, model: 'eyes', base: 'https://example.com', destination } });
@@ -291,6 +292,11 @@ it('replies without text when the provider fails or the task is unknown', async 
   await step('unknown', 'step-2');
   expect(of('agent-reply')).toEqual([{ phase: 'agent-reply', id: 'a', task, step: 'step-1' }, { phase: 'agent-reply', id: 'a', task: 'unknown', step: 'step-2' }]);
   expect(mocks.next).toHaveBeenCalledOnce();
+  // The reason is only passed on when trying again cannot help.
+  mocks.next.mockRejectedValueOnce(new ImageModelError('busy')).mockRejectedValueOnce(new ImageModelError('No credits left', true));
+  await step(task, 'step-3');
+  await step(task, 'step-4');
+  expect(of('agent-reply').slice(2)).toEqual([{ phase: 'agent-reply', id: 'a', task, step: 'step-3' }, { phase: 'agent-reply', id: 'a', task, step: 'step-4', error: 'No credits left' }]);
 });
 
 it('aborts the request in flight when the task ends, the session is cancelled or the page stops being the owner', async () => {

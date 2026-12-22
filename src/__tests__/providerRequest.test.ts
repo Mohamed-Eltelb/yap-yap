@@ -72,3 +72,12 @@ it('reaches the caller as an abort, never as an empty reply', async () => {
   setTimeout(() => stop.abort(), 5);
   await expect(step).rejects.toMatchObject({ name: 'AbortError' });
 });
+
+it('tells the check about a changed text in all three places of its instructions', async () => {
+  const sent: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => { sent.push(init.body); return new Response('{}', { status: 400 }); }));
+  const provider = { ...createDefaultProviders().groq, apiKey: 'fixture-only' };
+  const step = { does: 'press Enter', app: 'p', window: 'T', fields: [{ name: 'Message', text: 'Hi.', before: 'Hi' }] };
+  await checkDesktopAssistantAsked(provider, { said: ['add a full stop'], step, allowed: [] }, new AbortController().signal).catch(() => undefined);
+  for (const part of ['before: what the field held until', 'includes saving the change', 'compare before with text']) expect(sent[0]).toContain(part);
+});

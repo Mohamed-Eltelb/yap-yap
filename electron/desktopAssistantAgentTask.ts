@@ -73,7 +73,7 @@ type Task = {
   already?: AgentAlready;
   /** The task was stopped during a step. These are its last words, once the step has said what it had done. */
   lastWords?: string;
-  step?: { id: string; done(text?: string): void; again?(): void };
+  step?: { id: string; done(text?: string, error?: string): void; again?(): void };
   /** What the microphone picked up while the task worked. */
   heard: AgentHeard[];
   /** Until when more words count as the rest of the request. */
@@ -273,9 +273,9 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         const turn = host.turn();
         if (current !== task || signal.aborted || !turn || turn.session !== task.session) return resolve(undefined);
         const id = randomUUID();
-        const done = (text?: string) => {
+        const done = (text?: string, error?: string) => {
           if (task.step?.id === id) task.step = undefined;
-          resolve(text);
+          resolve(text ?? (error ? { error } : undefined));
         };
         signal.addEventListener('abort', () => done(), { once: true });
         show('Working out the next step');
@@ -444,7 +444,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     },
     reply(msg: Extract<AssistantOwnerUpdate, { phase: 'agent-reply' }>) {
       if (!current || msg.task !== current.task || !current.step || msg.step !== current.step.id) return;
-      current.step.done(typeof msg.text === 'string' ? msg.text : undefined);
+      current.step.done(typeof msg.text === 'string' ? msg.text : undefined, typeof msg.error === 'string' ? msg.error : undefined);
     },
     /** Words that were picked up while the task works. They never interrupt it, unless they say so. */
     heard(msg: Extract<AssistantOwnerUpdate, { phase: 'task-heard' }>) {

@@ -55,7 +55,7 @@ export type AgentChoice = { chose: string };
 export type AgentHooks = {
   /** Everything picked up while the task works, oldest first. A new array each time something is added. */
   heard?(): readonly AgentHeard[];
-  decide(task: string, steps: AgentStep[], observation: AgentObservation, signal: AbortSignal): Promise<string | undefined>;
+  decide(task: string, steps: AgentStep[], observation: AgentObservation, signal: AbortSignal): Promise<string | { error: string } | undefined>;
   /** Whether the user's own words asked for a step, as the AI's raw reply. */
   asked(question: AskedQuestion, signal: AbortSignal): Promise<string | undefined>;
   /** Which of the things on the screen the user's answer means, as the AI's raw reply. */
@@ -681,7 +681,7 @@ export async function runDesktopAssistantAgent(
       const wasPlanned = reply !== undefined;
       if (reply === undefined) {
         let decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
-        for (let attempt = 1; attempt < MAX_AI_TRIES && (decided.kind === 'timeout' || (decided.kind === 'ok' && typeof decided.value !== 'string')); attempt++) {
+        for (let attempt = 1; attempt < MAX_AI_TRIES && (decided.kind === 'timeout' || (decided.kind === 'ok' && decided.value === undefined)); attempt++) {
           hooks.progress(SAY.slowConnection);
           if (!(await sleep(PAUSE_MS * attempt))) return endedResult();
           decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
@@ -689,7 +689,7 @@ export async function runDesktopAssistantAgent(
         if (decided.kind === 'aborted') return endedResult();
         if (decided.kind === 'timeout') return result('failed', SAY.slowAi);
         if (decided.kind === 'threw') return result('failed', SAY.wentWrong);
-        if (typeof decided.value !== 'string') return result('failed', SAY.noAnswerFromAi);
+        if (typeof decided.value !== 'string') return result('failed', decided.value?.error ? oneLine(decided.value.error, 260) : SAY.noAnswerFromAi);
         ({ reply, planned } = takePlanned(decided.value, current));
         plannedFor = current.window.hwnd;
         plannedAfter = hooks.heard?.();

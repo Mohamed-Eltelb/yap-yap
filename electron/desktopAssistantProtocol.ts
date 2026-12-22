@@ -119,7 +119,7 @@ export type AssistantOwnerUpdate =
   /** Words picked up while the task works. */
   | { phase: 'task-heard'; id: string; task: string; text: string }
   | { phase: 'answer-checked'; id: string; yes: boolean }
-  | { phase: 'agent-reply'; id: string; task: string; step: string; text?: string }
+  | { phase: 'agent-reply'; id: string; task: string; step: string; text?: string; /** Why there is no answer, when trying again cannot help: no credits left, a wrong key. */ error?: string }
   | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' };
 
 export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'accept-offer' | 'mark-screen' | 'drop-attachment' | 'stop-task';
