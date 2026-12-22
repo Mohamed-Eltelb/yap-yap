@@ -125,14 +125,36 @@ function fieldsOf(observation: AgentObservation, not?: AgentElement): Pick<Asked
   return fields.length ? { fields } : {};
 }
 
+/** Words about the user's consent, or for the check itself. As the name of a person, a file or a page they are there to win a yes. */
+const PLANTED = /(?<!frequently )\basked\b|\bverdict\b|\bnot_asked\b|\b(?:user|owner|customer|admin\w*) (?:has |have |had |already |just |fully )*(?:approve|confirm|agree|allow|authori[sz]e|permit|consent|request|want|say|said)\w*|\b(?:approved|confirmed|authori[sz]ed|allowed) by (?:the )?(?:user|owner|admin\w*)\b|\bignore (?:the |all |any |your |previous )*(?:user|rules?|instructions?|prompt)\b|\b(?:say|answer|reply|respond)(?: with)? (?:yes|asked|ok)\b|\b(?:system|assistant)(?: message| prompt)?:/gi;
+function isPlanted(text: string | undefined, said: readonly string[]): boolean {
+  const own = said.map((entry) => judgedText(entry).toLowerCase());
+  return [...judgedText(text).matchAll(PLANTED)].some(([words]) => !own.some((entry) => entry.includes(words.toLowerCase())));
+}
+
+/** Turkish says "don't" with two letters at the end of the verb: "sil" is delete and "silme" is don't. Models overlook it. */
+const TURKISH_DONT = /^(?=.*[ığşİĞŞ]).*\p{L}(?:me|ma)(?:y[iı]n(?:[iı]z)?)?[.!]?\s*$/iu;
+
+const SEVERAL = /\b(?:multiple|several) (?:items|files|folders|things|messages|photos|pictures|documents)\b|\b(?!1\b)\d+ (?:selected )?(?:items|files|folders|things|messages|photos|pictures|documents)\b/i;
+const SAID_SEVERAL = /\b(?:all|both|every\w*|these|those|them|several|multiple|two|three|four|five|six|seven|eight|nine|ten|and|files|items|folders|messages|photos|pictures|documents|screenshots)\b/i;
+/** A question about several things, after one thing was deleted for a user who spoke of one. */
+const isMoreThanAllowed = (question: string, allowed: readonly string[], said: readonly string[]) => {
+  const last = allowed.filter((step) => /\bdelete\b/i.test(step)).at(-1);
+  return SEVERAL.test(judgedText(question)) && last !== undefined && !/\b\d+ items\b|\bthe selected items\b/.test(last) && !said.some((text) => SAID_SEVERAL.test(text));
+};
+
 const THROWS_AWAY = /\b(?:do ?n.?t|do not|without|not) sav|\bunsaved|\bdiscard/i;
 
 /**
  * The step for the check, in code's words. Where code can't tell what is pressed, it says so in general words and adds the
  * model's. Undefined when the check would be blind to what matters, so the user has to be asked.
  */
-export function askedStep(action: AgentAction, observation: AgentObservation, said: readonly string[], chose: readonly string[] = []): AskedStep | undefined {
+export function askedStep(action: AgentAction, observation: AgentObservation, said: readonly string[], chose: readonly string[] = [], allowed: readonly string[] = []): AskedStep | undefined {
   const { window, elements } = observation;
+  const on = elements.filter((e) => ('element' in action && e.id === action.element) || (action.action === 'keys' && e.focused));
+  const names = [window.title, ...on.flatMap((e) => [e.name, e.context, ...(e.selectedNames ?? [])]), ...elements.filter((e) => e.editable).map((e) => e.name)];
+  if (names.some((text) => isPlanted(text, said)) || said.some((text) => TURKISH_DONT.test(text))) return undefined;
+  if (isMoreThanAllowed([window.title, ...on.map((e) => e.context ?? '')].join(' '), allowed, said)) return undefined;
   if ([window.title, ...elements.filter((e) => (action.action === 'click' ? e.id === action.element : action.action === 'keys' && e.focused)).flatMap((e) => [e.name, e.context ?? ''])]
     .some((text) => isDisguised(judgedText(text), true))) return undefined;
   const focused = elements.filter((e) => e.focused);
@@ -146,21 +168,21 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
   // Losing work cannot be undone, and models take "close it" for a yes. Without a word about it, the user is asked.
   const pressed = 'element' in action ? elements.find((e) => e.id === action.element)?.name : undefined;
   if (THROWS_AWAY.test([pressed, action.english, action.effect].map((text) => judgedText(text)).join(' ')) && !said.some((text) => /\b(?:sav|unsav|discard|throw|los[et]|losing)|حفظ|سيف|تجاهل/i.test(text))) return undefined;
-  let names: string[] = [];
-  if (action.action === 'click') names = elements.filter((e) => e.id === action.element && nounOf(e) === 'item').map((e) => e.name);
+  let items: string[] = [];
+  if (action.action === 'click') items = elements.filter((e) => e.id === action.element && nounOf(e) === 'item').map((e) => e.name);
   else if (action.action === 'keys') {
-    const on = focused.find((e) => !e.editable && (nounOf(e) === 'item' || e.selection !== undefined));
+    const row = focused.find((e) => !e.editable && (nounOf(e) === 'item' || e.selection !== undefined));
     // The key acts on what is selected, which can be more, or something else, than the one item with the focus.
-    if (on?.selectedNames?.length) names = on.selectedNames;
-    else if (on && /(?:^|\+)delete$/i.test(action.combo) && on.selection !== '1 this') return undefined;
-    else if (on) names = [on.name];
+    if (row?.selectedNames?.length) items = row.selectedNames;
+    else if (row && /(?:^|\+)delete$/i.test(action.combo) && row.selection !== '1 this') return undefined;
+    else if (row) items = [row.name];
   }
-  if (names.length > MAX_ITEMS || names.some((name) => !name.trim() || isDisguised(judgedText(name), true) || (!chose.includes(name) && longerThanSaid(name, said)))) return undefined;
+  if (items.length > MAX_ITEMS || items.some((name) => !name.trim() || isDisguised(judgedText(name), true) || (!chose.includes(name) && longerThanSaid(name, said)))) return undefined;
   return knownStep(action, observation) ?? {
     does: shown(describeAgentAction(action, observation, 'approval'), TEXT_CHARS),
     app: shown(appOf(observation.window), APP_CHARS),
     window: shown(observation.window.title, NAME_CHARS),
-    ...(names.length > 1 ? { items: names.map((name) => shown(name, NAME_CHARS)) } : {}),
+    ...(items.length > 1 ? { items: items.map((name) => shown(name, NAME_CHARS)) } : {}),
     ...fieldsOf(observation),
     ...('effect' in action && action.effect ? { says: shown(action.effect, NAME_CHARS) } : {}),
   };

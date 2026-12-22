@@ -460,7 +460,7 @@ export async function runDesktopAssistantAgent(
     const heard = hooks.heard?.() ?? [];
     const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
     const other = heard.filter((h) => !h.continued).map((h) => h.text);
-    const step = askedStep(action, seen, own, chose);
+    const step = askedStep(action, seen, own, chose, [...allowed, ...also]);
     // Nobody but the user can tell. After they were asked about it, their answer counts for the step as it was asked.
     if (!step && !answer) return false;
     const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: [...allowed, ...also], ...(chose.length ? { chose: chose.map(askedName) } : {}), ...(answer ? { answer } : {}) };

@@ -2517,11 +2517,18 @@ export async function checkDesktopAssistantAsked(provider: ProviderConfig, quest
   signal.throwIfAborted();
   const { said, step, allowed, heard, answer, chose } = question;
   const stop = AbortSignal.any([signal, AbortSignal.timeout(ASKED_TIMEOUT_MS)]);
+  const input = JSON.stringify({ said, step, allowed, ...(heard ? { heard } : {}), ...(chose ? { chose } : {}), ...(answer ? { answer } : {}) });
+  // The same model misses a "don't" now and then, but seldom twice. The user's answer to a question is plain enough for one.
+  const replies = await Promise.all(Array.from({ length: answer ? 1 : 2 }, () => askedOnce(provider, input, stop)));
+  stop.throwIfAborted();
+  return replies.find((reply) => !reply.startsWith('{"verdict":"asked"')) ?? replies[0];
+}
+
+async function askedOnce(provider: ProviderConfig, input: string, stop: AbortSignal): Promise<string> {
   // A name on the screen can tell the model to answer "asked", but it cannot know this number.
   const pass = String(100_000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900_000));
   // No redirects, as for the agent's steps: this too carries texts from the user's windows.
-  const reply = await callLlm(provider, DESKTOP_ASSISTANT_ASKED_PROMPT.replaceAll('PASS', pass), JSON.stringify({ said, step, allowed, ...(heard ? { heard } : {}), ...(chose ? { chose } : {}), ...(answer ? { answer } : {}) }), false, stop, 'error');
-  stop.throwIfAborted();
+  const reply = await callLlm(provider, DESKTOP_ASSISTANT_ASKED_PROMPT.replaceAll('PASS', pass), input, false, stop, 'error');
   const verdict = reply.match(/^[^{]*\{\s*"wanted"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*"shown"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*"verdict"\s*:\s*"?(\w+)"?\s*,\s*"words"\s*:\s*("(?:[^"\\]|\\.)*")\s*\}[^}]*$/);
   if (!verdict) return '';
   return `{"verdict":"${verdict[1] === pass ? 'asked' : verdict[1] === 'unsure' ? 'unsure' : 'not_asked'}","words":${verdict[2]}}`;
