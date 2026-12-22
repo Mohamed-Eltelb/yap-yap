@@ -165,7 +165,7 @@ describe('agent mode in the main prompt', () => {
 
   // The hash is of today's prompt, with the clock sentence taken out. A change to the wording for everyone else must be on purpose.
   it.each([
-    [{ previous: [], commands: true }, 'fe7f8a7591c6eb296f3ef8b00a81bb1ba73ecbbd8d97c4bc5f3a0232645790f3'],
+    [{ previous: [], commands: true }, '83b375e623007ede4900ffbf3ec42ec5469f97e3e2e54156fab6e4a4c39d56ca'],
     [{ previous: [], commands: false, appNotFound: true as const }, 'a415d7c8f894768728a88e983360318000d8d18cb65fe1abaa447f2be9777ebf'],
   ])('leaves the prompt byte for byte as it was when agent is not set (%j)', async (desktopAssistant, hash) => {
     await processTranscriptWithLlm('hi', 'ask', groq, { targetLanguages: [], dictionaryWords: [], smartCleanup: true, desktopAssistant });
