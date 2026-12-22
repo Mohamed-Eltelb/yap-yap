@@ -58,6 +58,7 @@ public class FakeKind { public string ProgrammaticName; }
 public class FakeBox { public bool IsEmpty; public double Left, Top, Right, Bottom, Width, Height; }
 public class FakePattern {
   public FakeElement Of;
+  public void ScrollIntoView() { World.Send("reveal:" + Of.Name); }
   public void Select() { World.Send("select:" + Of.Name); }
   public void Invoke() { World.Send("invoke:" + Of.Name); }
   public void Expand() { World.Send("expand:" + Of.Name); }
@@ -518,6 +519,10 @@ const cases: Case[] = [
   { name: 'the mouse moved before the wheel turns', ...scroll, then: on('focused', 1, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
   { name: 'scrolling over a box inside a spinner', ...scroll, before: "$spin = New-Fake 'spin' @{ Kind = 'Spinner' }; [World]::Under = New-Fake 'inner' @{ Parent = $spin }", said: 'VALUE 500,400', sent: [] },
   { name: 'scrolling with the focus in a box inside a list', ...scroll, before: "$combo = New-Fake 'combo' @{ Kind = 'ComboBox' }; [World]::Focus = New-Fake 'inner' @{ Parent = $combo }", said: 'VALUE 500,400', sent: [] },
+
+  { name: 'lets the app scroll a control into view, and presses nothing', mode: 'reveal', before: '$target = $next; $next.IsOffscreen = $true', said: 'OK', sent: ['reveal:Next'], tail: ['held', 'front'] },
+  { name: 'reveals no control that has changed', mode: 'reveal', before: '$target = $next', then: PAY, said: 'STALE', sent: [] },
+  { name: 'says when the app cannot scroll to it', mode: 'reveal', before: '$target = $search', said: 'HIDDEN', sent: [] },
 
   // What needs no AI
   { name: 'scrolls where the mouse is, and does not move it', mode: 'instant', env: { DIRECTION: 'down', NOTCHES: '5' }, said: 'OK', sent: ['wheel:-600'], tail: ['top', 'held', 'front'] },

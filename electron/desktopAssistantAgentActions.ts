@@ -17,6 +17,8 @@ export type AgentElement = {
   submenu?: true;
   /** Greyed out. */
   disabled?: true;
+  /** Scrolled out of view. */
+  offscreen?: true;
   value?: string;
   /** There is more text than `value` holds. */
   valueCut?: true;

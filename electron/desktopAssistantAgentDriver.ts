@@ -203,7 +203,7 @@ function parseReading(output: string): Reading | undefined {
   const focused = parsed.find((e) => e.element.focused);
   const rest = parsed.filter((e) => e !== focused && !e.element.focused);
   const ordered = [...(focused ? [focused] : []), ...rest.filter((e) => !e.offscreen), ...rest.filter((e) => e.offscreen)];
-  const elements = ordered.slice(0, MAX_ELEMENTS).map((e, i) => ({ id: `e${i + 1}`, ...e.element }));
+  const elements = ordered.slice(0, MAX_ELEMENTS).map((e, i) => ({ id: `e${i + 1}`, ...e.element, ...(e.offscreen ? { offscreen: true as const } : {}) }));
 
   return {
     observation: {
@@ -800,6 +800,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         return await runAction('instant', { window: { hwnd } }, env, signal);
       } finally { if (order.do === 'scroll') deps.letThrough?.(false); }
     },
+    reveal: (element, observation, signal) => runAction('reveal', observation, { YAPYAP_AGENT_TARGET: element.stamp }, signal),
     nothingAt(action, observation) {
       const shot = observation.screenshot;
       if ((action.action !== 'click_at' && action.action !== 'hover') || !shot || action.x === undefined || action.y === undefined) return false;

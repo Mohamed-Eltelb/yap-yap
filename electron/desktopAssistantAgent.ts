@@ -37,6 +37,8 @@ export type AgentDriver = {
   act(action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult>;
   /** Scrolls the window in front, or presses keys that only move around in it, without reading it first. */
   instant?(order: InstantOrder, signal: AbortSignal): Promise<AgentActResult>;
+  /** Scrolls a control into view, and nothing else. */
+  reveal?(element: AgentElement, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult>;
   /** Whether the picture shows nothing at all where this step points. */
   nothingAt?(action: AgentAction, observation: AgentObservation): boolean;
   userMovedMouse(): boolean;
@@ -299,6 +301,10 @@ function isSoAlready(action: AgentAction, seen: AgentObservation, said: readonly
   if (target.on !== undefined) return target.on ? wanted === name : reverse(wanted, name);
   return reverse(name, wanted) || reverse(wanted, name);
 }
+
+/** The number Windows gives a control, which stays the same when it moves. */
+const controlKey = (e: AgentElement) => `${e.stamp.split('|')[0]} ${e.kind} ${e.name}`;
+const sameControl = (one: AgentElement, other: AgentElement) => controlKey(one) === controlKey(other) && one.automationId === other.automationId && one.context === other.context;
 
 type Planned = { action?: unknown; element?: unknown; next?: unknown; control?: { kind: string; name: string } };
 
@@ -616,6 +622,9 @@ export async function runDesktopAssistantAgent(
     /** What the last step typed. */
     let wrote: string | undefined;
     let pastPress: { seen: AgentObservation; effect?: string } | undefined;
+    /** Controls that were scrolled into view, and the step that waits for the last of them. */
+    const revealed = new Set<string>();
+    let waits: { control: AgentElement; step: string } | undefined;
     /** The row that was pointed at instead of being pressed. */
     let pointedAt: string | undefined;
     let comebacks = 0;
@@ -708,6 +717,14 @@ export async function runDesktopAssistantAgent(
       // What was planned ahead was planned for that window, and for what the user had said by then.
       // Talk does not interrupt a drawing: it is finished first, and what was said is dealt with then.
       if (plannedFor !== current.window.hwnd || (plannedAfter !== hooks.heard?.() && !draws(planned))) planned = [];
+      if (waits) {
+        // Ids are given anew with every look, and it stands somewhere else now. It has to be the very same control.
+        const { control, step } = waits;
+        waits = undefined;
+        const found = current.elements.find((e) => !e.offscreen && sameControl(e, control));
+        if (found && plannedFor === current.window.hwnd && plannedAfter === hooks.heard?.()) planned.unshift(JSON.stringify({ ...JSON.parse(step), element: found.id }));
+        else planned = [];
+      }
       let reply = forNow(planned.shift(), current);
       const wasPlanned = reply !== undefined;
       if (reply === undefined) {
@@ -737,6 +754,19 @@ export async function runDesktopAssistantAgent(
         // The window has not changed, so the model gets another try on the same observation.
         remember('your last reply', `Not usable: ${parsed.error}. Reply with one JSON action.`);
         continue;
+      }
+      const wanted = ['click', 'hover', 'type'].includes(parsed.action.action) ? current.elements.find((e) => e.id === (parsed.action as { element?: string }).element) : undefined;
+      // Shown first, so that everything after this, a question to the user too, is about something in view.
+      if (wanted?.offscreen && driver.reveal && !revealed.has(controlKey(wanted))) {
+        revealed.add(controlKey(wanted));
+        const shown = await race((s) => driver.reveal!(wanted, current, s), undefined, LAST_WORD_MS);
+        if (shown.kind === 'aborted') return endedResult();
+        if (shown.kind === 'ok' && shown.value?.ok) {
+          waits = { control: wanted, step: JSON.stringify(parsed.action) };
+          plannedFor = current.window.hwnd;
+          observation = undefined;
+          continue;
+        }
       }
       const replaced = parsed.action.action === 'type' && parsed.action.replace ? typeTargets(parsed.action, current).map((e) => seenText(e)?.text ?? '').join('').replace(/[\u200b\ufeff]/g, '').trim() : '';
       // This was written before the field and its text could be seen, so the model looks at what would be lost first.

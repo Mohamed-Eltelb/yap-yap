@@ -150,6 +150,38 @@ describe('keeping at it', () => {
     expect(await run('read this', zoom, zoom, zoom)).toBe(3);
   });
 
+  describe('a control that is out of view', () => {
+    const below = (more: Partial<AgentElement> = {}) => ({ ...page, elements: [el({ id: 'e2', stamp: '7,1|0,900,10,910|x', kind: 'Button', name: 'Next', offscreen: true, ...more })] });
+    const step = '{"action":"click","element":"e2","english":"Next","effect":"Go on","risky":false}';
+    const go = async (after: AgentObservation, revealed: AgentActResult = { ok: true }) => {
+      const reveal = vi.fn(async (): Promise<AgentActResult> => revealed);
+      const observe = vi.fn(async () => (reveal.mock.calls.length && revealed.ok ? after : below()));
+      const t = setup([step, done('ok')], { driver: { observe, reveal } });
+      await t.run();
+      return { t, reveal };
+    };
+
+    it('is scrolled into view and then pressed, without asking the AI again', async () => {
+      const { t, reveal } = await go(below({ id: 'e9', stamp: '7,1|0,100,10,110|y', offscreen: undefined }));
+      expect(reveal).toHaveBeenCalledTimes(1);
+      expect(t.driver.act.mock.calls[0][0]).toMatchObject({ action: 'click', element: 'e9' });
+      expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+    });
+
+    it('is not replaced by another one of the same name', async () => {
+      const { t } = await go(below({ stamp: '7,2|0,100,10,110|y', offscreen: undefined }));
+      // The AI looks again instead.
+      expect(t.hooks.decide.mock.calls.length).toBeGreaterThan(1);
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('is tried as before when the app cannot scroll to it', async () => {
+      const { t, reveal } = await go(below(), { ok: false, kind: 'failed', reason: 'x' });
+      expect(reveal).toHaveBeenCalledTimes(1);
+      expect(t.driver.act.mock.calls[0][0]).toMatchObject({ action: 'click', element: 'e2' });
+    });
+  });
+
   it('shows the closer picture to the next decision only', async () => {
     const act = vi.fn<AgentDriver['act']>(async (action) => (action.action === 'look_closer' ? { ok: true, closer: 'near' } : { ok: true }));
     const observe = vi.fn(async () => ({ ...at('1'), screenshot: { pngDataUrl: 'p', width: 100, height: 100, window: { left: 0, top: 0, right: 100, bottom: 100 } } }));

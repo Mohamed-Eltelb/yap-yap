@@ -1224,6 +1224,17 @@ function Invoke-Scroll {
   Stop-With 'OK'
 }
 
+# Lets the app itself scroll a control into view. This presses and chooses nothing.
+function Invoke-Reveal {
+  $node = Find-Target
+  $pattern = $null
+  if (!$node.Element.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) { Stop-With 'HIDDEN' }
+  Assert-Ready
+  $pattern.ScrollIntoView()
+  Start-Sleep -Milliseconds 250
+  Stop-With 'OK'
+}
+
 # What the user said in a few plain words, such as "scroll down" or "next tab". Nothing was read before it.
 function Invoke-Instant {
   if ($env:YAPYAP_AGENT_KEYS) {
@@ -1412,6 +1423,7 @@ try {
     'keys' { Invoke-Keys }
     'scroll' { Invoke-Scroll }
     'instant' { Invoke-Instant }
+    'reveal' { Invoke-Reveal }
     'switch' { Invoke-Switch }
     'open' { Invoke-Open }
   }
