@@ -40,7 +40,7 @@ import { SettingsSubdialog } from './SettingsSubdialog';
 import { SourceCategoriesDialog } from './SourceCategoriesDialog';
 import { OtherAppIcons, type ImportSource } from './OtherAppIcons';
 import { Toggle } from './Toggle';
-import { DesktopAssistantSetting } from './DesktopAssistantSetting';
+import { DesktopAssistantInstructions, DesktopAssistantSetting } from './DesktopAssistantSetting';
 import { isDesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
 import { AgentDisclosure, AgentSummary } from './AgentDisclosure';
 import { clearAssistantMemory } from '../utils/desktopAssistantMemory';
@@ -758,6 +758,11 @@ export function SettingsModal({
                           The assistant runs commands that only read information on its own. It asks you before any other command.
                         </p>
                       </div>
+                    )}
+
+                    {window.yapyap?.desktopAssistant && (
+                      <DesktopAssistantInstructions value={settings.desktopAssistantInstructions ?? ''}
+                        onChange={desktopAssistantInstructions => onUpdateSettings({ desktopAssistantInstructions })} />
                     )}
 
                     {window.yapyap?.desktopAssistant && (

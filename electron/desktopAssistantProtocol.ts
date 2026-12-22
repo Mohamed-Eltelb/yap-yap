@@ -18,6 +18,9 @@ export type AgentDestinations = { text: string; image?: string;
 export const DESKTOP_ASSISTANT_SHORTCUTS = ['off', 'Control+Shift+F10', 'Control+Shift+F11'] as const;
 export type DesktopAssistantShortcut = (typeof DESKTOP_ASSISTANT_SHORTCUTS)[number];
 
+/** How much the user can write about how they like things done. It goes along with every request. */
+export const DESKTOP_ASSISTANT_WISHES_MAX = 1000;
+
 export function isDesktopAssistantShortcut(value: unknown): value is DesktopAssistantShortcut {
   return typeof value === 'string' && (DESKTOP_ASSISTANT_SHORTCUTS as readonly string[]).includes(value);
 }

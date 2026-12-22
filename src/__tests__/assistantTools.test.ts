@@ -108,6 +108,21 @@ it('tries again after a break in the connection', async () => {
   expect(fetch.mock.calls[0][1]).toMatchObject({ redirect: 'error', credentials: 'omit' });
 });
 
+it('sends the user’s own instructions with a step, and nothing about them when there are none', async () => {
+  const fetch = vi.fn(async () => answered(scrolled));
+  vi.stubGlobal('fetch', fetch);
+  const sent = async (wishes?: string) => {
+    fetch.mockClear();
+    await nextDesktopAssistantAgentStep(target('w').provider, 'mute me', [], observation, new AbortController().signal, [], undefined, [], target('w'), undefined, undefined, undefined, wishes);
+    return String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body);
+  };
+  const without = await sent();
+  expect(without).not.toContain('user_preferences');
+  expect(await sent('  ')).toBe(without);
+  expect(await sent('Use Outlook for email.')).toContain('Use Outlook for email.');
+  expect((await sent('x'.repeat(5_000))).length).toBeLessThan(without.length + 1_500);
+});
+
 it('looks things up by itself, keeps what it found, and sends nothing private', async () => {
   const uses = (question: string) => ({ choices: [{ message: { tool_calls: [{ function: { name: 'look_up', arguments: JSON.stringify({ question }) } }] } }] });
   const replies = [uses('How do I mute in Discord?'), { choices: [{ message: { content: 'Ctrl+Shift+M' } }] }, uses('Who is sam@example.com?'), scrolled];

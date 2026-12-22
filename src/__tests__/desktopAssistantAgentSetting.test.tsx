@@ -57,7 +57,7 @@ it('says in short what it sees and where that goes, and the rest on request', ()
 it('names everything that is sent, and where, from the providers in use', () => {
   show({ imageProvider: 'gemini' });
   const [sent, microphone, acts, picture, rest, hidden] = [...everything().querySelectorAll('p')].map(p => p.textContent!);
-  expect(sent).toMatch(/^For every request and every step, Yap Yap sends this to Google Gemini · gemini-3\.8-flash: your request, recent questions and answers, also from earlier days, the steps so far/);
+  expect(sent).toMatch(/^For every request and every step, Yap Yap sends this to Google Gemini · gemini-3\.8-flash: your request, your instructions, recent questions and answers, also from earlier days, the steps so far/);
   expect(microphone).toContain('goes to your speech provider');
   expect(acts).toContain('clicks and types without asking');
   for (const item of ['text it typed', 'what the microphone hears', 'your answers to its questions', 'title, text, buttons', 'whichever window is in front', 'That can include parts scrolled out of view', 'internal names', 'field contents', 'names of your open apps']) expect(sent).toContain(item);

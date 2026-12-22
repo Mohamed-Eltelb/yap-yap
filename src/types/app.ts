@@ -176,6 +176,8 @@ export interface SettingsState {
   appearance: AppearanceMode;
   launchAtLogin: boolean;
   desktopAssistantShortcut?: import('../../electron/desktopAssistantProtocol').DesktopAssistantShortcut;
+  /** How the user likes the Desktop Assistant to do things, in their own words. */
+  desktopAssistantInstructions?: string;
   autoPaste: boolean;
   /** Leaves the dictation on the clipboard after delivery. Off restores what was there before. */
   keepOnClipboard: boolean;

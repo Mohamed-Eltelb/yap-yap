@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { DESKTOP_ASSISTANT_SHORTCUTS, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
+import { useEffect, useRef, useState } from 'react';
+import { DESKTOP_ASSISTANT_SHORTCUTS, DESKTOP_ASSISTANT_WISHES_MAX, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
 import { SelectMenu } from './SelectMenu';
 
 /** "Control+Shift+F10" as ["Ctrl", "Shift", "F10"]. */
@@ -60,6 +60,37 @@ export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: Desk
           onChange={onChange}
         />
       </div>
+    </div>
+  );
+}
+
+/** How the user likes things done, in their own words. Saved when they leave the field. */
+export function DesktopAssistantInstructions({ value, onChange }: { value: string; onChange: (text: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const save = () => { const text = draft.trim(); setDraft(text); if (text !== value) onChange(text); };
+  // Closing Settings with the keyboard leaves no field first.
+  const latest = useRef(save);
+  latest.current = save;
+  useEffect(() => () => latest.current(), []);
+  return (
+    <div className="py-2.5">
+      <label htmlFor="desktop-assistant-instructions" className="text-[13.5px] font-medium text-[var(--text-primary)]">Assistant instructions</label>
+      <p id="desktop-assistant-instructions-about" className="text-[12px] text-[var(--text-secondary)] mt-0.5 mb-2">
+        What it should always know or prefer. It goes along with your requests, and never replaces your yes to something that matters.
+      </p>
+      <textarea
+        id="desktop-assistant-instructions"
+        aria-describedby="desktop-assistant-instructions-about"
+        className="w-full resize-y px-3 py-2 rounded-xl bg-[var(--bg-input)] border border-[var(--border-strong)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--text-primary)]/15"
+        rows={3}
+        maxLength={DESKTOP_ASSISTANT_WISHES_MAX}
+        dir="auto"
+        value={draft}
+        placeholder="Use Outlook for email. Open links in Firefox. Keep answers short."
+        onChange={event => setDraft(event.target.value)}
+        onBlur={save}
+      />
     </div>
   );
 }

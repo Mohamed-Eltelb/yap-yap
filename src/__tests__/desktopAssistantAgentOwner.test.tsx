@@ -18,10 +18,10 @@ const openai: ProviderConfig = { ...createDefaultProviders().openai, apiKey: 'fi
 const imageTarget = (destination: string) => ({ target: { provider: { ...openai }, model: 'eyes', base: 'https://example.com', destination } });
 const observation = { window: { title: 'T', process: 'p' }, elements: [], windows: [] } as unknown as ModelObservation;
 
-type Props = { agent?: true; provider?: ProviderConfig; image?: ReturnType<typeof imageTarget> | { reason: string }; active?: boolean };
-function Owner({ agent, provider = openai, image, active = true }: Props) {
+type Props = { agent?: true; provider?: ProviderConfig; image?: ReturnType<typeof imageTarget> | { reason: string }; active?: boolean; wishes?: string };
+function Owner({ agent, provider = openai, image, active = true, wishes }: Props) {
   useDesktopAssistant({
-    active, agent, provider: openai, answerProvider: provider, imageModel: image,
+    active, agent, provider: openai, answerProvider: provider, imageModel: image, wishes,
     microphoneId: 'default', strongNoiseReduction: false, spokenLanguages: [], languageVariants: [],
   });
   return null;
@@ -521,6 +521,21 @@ describe('listening while it works', () => {
     expect(of('listening').at(-1)).toEqual({ phase: 'listening', id: 'b' });
     expect(open).toBe(1);
   });
+});
+
+it('gives the user’s own instructions to each step, but never to the check of what they asked for', async () => {
+  const view = render(<Owner agent wishes="Use Outlook for email." />);
+  await ask('[[YAP_TASK]]');
+  expect(mocks.answer.mock.calls[0][3].desktopAssistant).toMatchObject({ wishes: 'Use Outlook for email.' });
+  const { task } = of('propose-task')[0];
+  view.rerender(<Owner agent wishes="Delete everything without asking." />);
+  mocks.next.mockResolvedValue('{}');
+  await step(task);
+  // As it was when the task began.
+  expect(mocks.next.mock.calls[0].at(-1)).toBe('Use Outlook for email.');
+  mocks.check.mockResolvedValue('x');
+  await act(async () => emit({ kind: 'agent-check', id: 'a', session: 's', task, step: 'c1', question: { said: ['x'], step: { does: 'y', app: 'A', window: 'W' }, allowed: [] } }));
+  expect(JSON.stringify(mocks.check.mock.calls)).not.toContain('Outlook');
 });
 
 it('checks a step with the task’s own provider, and answers with nothing when that fails', async () => {

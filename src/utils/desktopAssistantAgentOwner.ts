@@ -15,6 +15,8 @@ export type AgentOwnerOptions = {
   agent?: true;
   answerProvider?: ProviderConfig;
   imageModel?: ImageModel;
+  /** What the user wrote in Settings about how they like things done. It never counts as asking for a step. */
+  wishes?: string;
 };
 
 /** Tasks exist on Windows only. */
@@ -68,6 +70,7 @@ type Frozen = {
   image?: DesktopAssistantImageTarget;
   destinations: AgentDestinations;
   previous: Previous;
+  wishes: string;
   /** What was looked up for this task. */
   found?: FoundOut[];
   request?: AbortController;
@@ -107,14 +110,14 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
 
   function thinkAhead(event: Extract<AssistantOwnerEvent, { kind: 'think-ahead' }>) {
     dropGuess();
-    const { agent, answerProvider, imageModel } = options();
+    const { agent, answerProvider, imageModel, wishes = '' } = options();
     const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
     if (!agent || !answerProvider || !destinations || !imageModel || !('target' in imageModel)) return;
     const { target } = imageModel;
     const abort = new AbortController();
-    const made: Guess = guess = { look: event.look, request: event.request, to: JSON.stringify(destinations), abort, reply: Promise.resolve(undefined), found: [] };
+    const made: Guess = guess = { look: event.look, request: event.request, to: JSON.stringify([destinations, wishes]), abort, reply: Promise.resolve(undefined), found: [] };
     made.reply = nextDesktopAssistantAgentStep(answerProvider, event.request, [], event.observation, abort.signal, previous(),
-      event.pngDataUrl ? { target, pngDataUrl: event.pngDataUrl } : undefined, [], target, made, made.found).catch(() => undefined);
+      event.pngDataUrl ? { target, pngDataUrl: event.pngDataUrl } : undefined, [], target, made, made.found, undefined, wishes).catch(() => undefined);
   }
 
   /** The reply that is on its way already, when it is for this request and this screen. */
@@ -122,7 +125,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     const made = guess;
     guess = undefined;
     if (!made) return undefined;
-    if (made.look !== event.ahead?.look || made.to !== JSON.stringify(frozen.destinations) || !sameWords(made.request, event.request)) { made.abort.abort(); return undefined; }
+    if (made.look !== event.ahead?.look || made.to !== JSON.stringify([frozen.destinations, frozen.wishes]) || !sameWords(made.request, event.request)) { made.abort.abort(); return undefined; }
     signal.addEventListener('abort', () => made.abort.abort(), { once: true });
     const reply = await made.reply;
     if (reply === undefined || (!event.ahead.exact && speaks(reply))) return undefined;
@@ -143,7 +146,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       text = await plannedReply(event, frozen, request.signal);
       request.signal.throwIfAborted();
       text ??= await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
-        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl, ...(event.closerPngDataUrl ? { closerPngDataUrl: event.closerPngDataUrl } : {}) } : undefined, event.heard, frozen.image, undefined, frozen.found ??= [], event.asked);
+        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl, ...(event.closerPngDataUrl ? { closerPngDataUrl: event.closerPngDataUrl } : {}) } : undefined, event.heard, frozen.image, undefined, frozen.found ??= [], event.asked, frozen.wishes);
     } catch (reason) {
       // Main tries again after any other failure, and says itself that there was no answer.
       if (reason instanceof ImageModelError && reason.final) error = reason.message;
@@ -174,7 +177,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     if (!frozen) { sorted('change'); return; }
     const { signal } = asides;
     try {
-      const answer = await answerDesktopAssistantAside(frozen.provider, about, previous(), pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl } : undefined, sorted, signal);
+      const answer = await answerDesktopAssistantAside(frozen.provider, about, previous(), pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl } : undefined, sorted, signal, frozen.wishes);
       if (answer?.text && !signal.aborted) send({ phase: 'aside-answered', aside, ...answer });
     } catch {
       if (signal.aborted) return;
@@ -199,13 +202,13 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     running: () => [...tasks.keys()].at(-1),
     /** Starts a task. False when there are none here, or no model for them. */
     propose(id: string, previous: Previous): boolean {
-      const { agent, answerProvider, imageModel } = options();
+      const { agent, answerProvider, imageModel, wishes = '' } = options();
       const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
       if (!agent || !answerProvider || !destinations) return false;
       const task = crypto.randomUUID();
       unfinished.add(task);
       tasks.set(task, structuredClone({
-        provider: answerProvider, destinations, previous: [...previous],
+        provider: answerProvider, destinations, previous: [...previous], wishes,
         ...(imageModel && 'target' in imageModel ? { image: imageModel.target } : {}),
       }));
       send({ phase: 'propose-task', id, task, destinations });

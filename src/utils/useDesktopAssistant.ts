@@ -361,7 +361,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         const tasks: { agent?: true } = latest.current.agent && !handed ? { agent: true } : {};
         const askModel = (needsTask?: true) => processTranscriptWithLlm(transcript!, 'ask', provider, {
           targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
-          desktopAssistant: { previous: previous(), appNotFound, commands: latest.current.commands, ...tasks, ...(needsTask ? { needsTask } : {}) },
+          desktopAssistant: { previous: previous(), appNotFound, commands: latest.current.commands, wishes: latest.current.wishes, ...tasks, ...(needsTask ? { needsTask } : {}) },
           signal: AbortSignal.any([signal, round.signal]),
           onAnswerPreview: text => {
             if (turn !== current || current.abort.signal.aborted) return;
@@ -511,7 +511,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         const reply = (text: string) => bridge.ownerUpdate({ id: event.id, phase: 'answered', text });
         if (!provider || !PROVIDER_CATALOG[provider.id]?.supportsLlm || !isProviderConfigured(provider)) reply(event.fallback);
         else void explainDesktopAssistantCommand(provider, event.request, event.steps, AbortSignal.timeout(45_000),
-          event.more === true && latest.current.commands === true, () => bridge.ownerUpdate({ id: event.id, phase: 'searching' }), previous())
+          event.more === true && latest.current.commands === true, () => bridge.ownerUpdate({ id: event.id, phase: 'searching' }), previous(), latest.current.wishes)
           .then(({ text, searchedWeb }) => {
             // The output was not enough: the model asks for one more command, shown for approval like the first.
             // A web page can steer the reply, so a command written after a web search always waits for the user, whatever the setting.

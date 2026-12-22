@@ -17,7 +17,7 @@ export function AgentDisclosure({ destinations: { text, image, sees } }: { desti
   return (
     <>
       <p>
-        For every request and every step, Yap Yap sends this to <strong>{image ?? text}</strong>: your request, recent questions and answers, also
+        For every request and every step, Yap Yap sends this to <strong>{image ?? text}</strong>: your request, your instructions, recent questions and answers, also
         from earlier days, the steps so far (with text it typed and your answers to its questions), what the microphone hears, the names of your open apps, and
         the title, text, buttons, other controls (with their internal names) and field contents of whichever window is in
         front. That can include parts scrolled out of view.
