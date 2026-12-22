@@ -591,7 +591,8 @@ export async function runDesktopAssistantAgent(
   /** What was selected when they asked: with "delete this", that is what they mean. */
   let theirs: string[] | undefined;
   /** The deletion that was just done, because its confirmation belongs to it. */
-  let deleted: { process: string; windows: Set<string>; step: number; names: string[] } | undefined;
+  /** `files`: those that were seen in the window `from`, so that it can be seen there that they are gone. */
+  let deleted: { from: string; files: string[]; process: string; windows: Set<string>; step: number; names: string[] } | undefined;
   /** A window that came up right after it. */
   const followsDeletion = (seen: AgentObservation) => deleted !== undefined && steps - deleted.step <= 2 && seen.window.process === deleted.process && !deleted.windows.has(seen.window.hwnd);
   /** What labels in other letters mean, by a translation that knows nothing but the label. */
@@ -651,7 +652,7 @@ export async function runDesktopAssistantAgent(
     let soAlready = 0;
     /** The last press, when the model said that it completes the task. */
     let removing: { name: string; hwnd: string; heard: readonly AgentHeard[] | undefined } | undefined;
-    let finishing: { pressed: AgentElement; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined ; seen: AgentObservation} | undefined;
+    let finishing: { pressed?: AgentElement; /** The files it deleted. */ removed?: string[]; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined ; seen: AgentObservation} | undefined;
     /** The window that the task works in. */
     let home: { hwnd: string; process: string; app: string } | undefined;
     /** A step of the task has just worked, so the window that is in front now is the one it leads to. */
@@ -700,7 +701,9 @@ export async function runDesktopAssistantAgent(
       if (closer) { current.closer = closer; closer = undefined; }
 
       if (pastPress && history.at(-1)?.outcome === 'ok') {
-        const changed = whatCame(pastPress.seen, current);
+        // After a dialog, what counts is how the window behind it was before that: the deleted file is gone there.
+        const past = pastPress.seen.window.hwnd === current.window.hwnd ? pastPress.seen : [...before].reverse().find(({ seen }) => seen.window.hwnd === current.window.hwnd)?.seen;
+        const changed = past ? whatCame(past, current) : '';
         const effect = oneLine(pastPress.effect, 100);
         history.push({ ...history.pop()!, outcome: `ok${effect ? `, to: ${effect.replace(/\.$/, '')}` : ''}.${changed ? ` ${changed}` : ''}` });
       }
@@ -749,9 +752,11 @@ export async function runDesktopAssistantAgent(
         return result('done', `“${askedName(removing.name)}” is deleted.`);
       }
       if (finishing) {
-        const { pressed: past, message, hwnd, heard, seen: finishedFrom } = finishing;
+        const { pressed: past, removed, message, hwnd, heard, seen: finishedFrom } = finishing;
         finishing = undefined;
-        if (current.window.hwnd === hwnd && heard === hooks.heard?.() && (current.elements.some((e) => isSwitchedOver(past, e)) || showsChoice(past, finishedFrom, current))) return result('done', message);
+        // Asked once more, models have gone looking for another file of that name.
+        if (removed && current.window.hwnd === hwnd && heard === hooks.heard?.() && current.elements.length && !current.elements.some((e) => removed.includes(e.name))) return result('done', message);
+        if (past && current.window.hwnd === hwnd && heard === hooks.heard?.() && (current.elements.some((e) => isSwitchedOver(past, e)) || showsChoice(past, finishedFrom, current))) return result('done', message);
       }
 
       // What was planned ahead was planned for that window, and for what the user had said by then.
@@ -836,6 +841,9 @@ export async function runDesktopAssistantAgent(
           action = { action: 'keys', combo: 'delete', risky: true, english: action.english, effect: action.effect, ...(action.goal ? { goal: action.goal } : {}), ...(action.finish ? { finish: action.finish } : {}) } as AgentAction;
         }
       }
+      // "Delete it" means the Recycle Bin, where it can be had back, unless they said that it is to be gone for good.
+      if (action.action === 'keys' && /^shift\+del(?:ete)?$/i.test(action.combo.replace(/\s/g, '')) && /^explorer(?:\.exe)?$/i.test(current.window.process)
+        && ![task, ...said, ...(hooks.heard?.() ?? []).map(({ text }) => text)].some((words) => /permanent|for good|forever|shift|نهائي|للأبد/i.test(words))) action = { ...action, combo: 'delete' };
       // Models take the first one that fits. Which of several files it is, only the user knows.
       const alike = chose.length || guessed || !hooks.meant ? [] : similarFiles(action, current, [task, ...said]);
       if (alike.length) {
@@ -1111,7 +1119,7 @@ export async function runDesktopAssistantAgent(
         wrote = action.action === 'type' ? action.text : undefined;
         if (action.action === 'type') edited = replaced ? { from: replaced, to: action.text } : behind.trim() ? { from: behind, to: behind + action.text } : undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
-        if (sure && deletes(action, current)) deleted = { process: current.window.process, windows: new Set([current.window.hwnd, ...current.windows.map((w) => w.hwnd)]), step: steps, names: actsOn(action, current) };
+        if (sure && deletes(action, current)) deleted = { from: current.window.hwnd, files: action.action === 'keys' && actsOn(action, current).every((name) => current.elements.some((e) => e.name === name)) ? actsOn(action, current) : [], process: current.window.process, windows: new Set([current.window.hwnd, ...current.windows.map((w) => w.hwnd)]), step: steps, names: actsOn(action, current) };
         if (sure && isPlainDelete(action, current, [task, ...said.slice(1)], theirs)) removing = { name: theirs![0], hwnd: current.window.hwnd, heard: hooks.heard?.() };
         if (action.action === 'zoom' && !action.keep && !said.some((words) => ASKS_FOR_ZOOM.test(words))) {
           zoomed = { seen: current, by: (zoomed?.seen.window.hwnd === current.window.hwnd ? zoomed.by : 0) + (action.direction === 'in' ? 1 : -1) * AGENT_ZOOM_STEPS };
@@ -1123,8 +1131,9 @@ export async function runDesktopAssistantAgent(
           pressed = [...pressed, describeAgentAction(action, current, 'approval')].slice(-MAX_BEFORE);
           pressedAfter = hooks.heard?.();
           const target = action.action === 'click' ? current.elements.find((e) => e.id === action.element) : undefined;
-          const message = action.action === 'click' ? oneLine(action.finish, MAX_MESSAGE_CHARS) : '';
-          if (target && message && !planned.length) finishing = { pressed: target, message, hwnd: current.window.hwnd, heard: plannedAfter, seen: current };
+          const message = oneLine('finish' in action ? (action as { finish?: unknown }).finish : undefined, MAX_MESSAGE_CHARS);
+          if (message && !planned.length && deleted?.files.length && ((sure && deletes(action, current)) || confirms)) finishing = { removed: deleted.files, message, hwnd: deleted.from, heard: plannedAfter, seen: current };
+          else if (target && message && !planned.length) finishing = { pressed: target, message, hwnd: current.window.hwnd, heard: plannedAfter, seen: current };
         }
         // What comes up under the mouse has to be seen first.
         if (outcome.note || glued || action.action === 'hover') planned = [];

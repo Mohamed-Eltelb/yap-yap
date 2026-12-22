@@ -102,6 +102,49 @@ async function start(t: { begin: () => Promise<AgentResult> }) {
 
 const STOPPED = 'Stopped. Nothing else was done.';
 
+it('moves files to the Recycle Bin, and deletes them for good only when that was asked for', async () => {
+  const files: AgentObservation = { ...page, window: { hwnd: '1', title: 'Desktop', process: 'explorer' }, elements: [el({ id: 'e1', kind: 'ListItem', name: 'List.txt', focused: true, selection: '1 this' })] };
+  const combo = async (task: string) => {
+    const t = setup([JSON.stringify({ action: 'keys', combo: 'shift+delete', risky: true, english: 'File', effect: 'Delete it' }), done('ok')], { observation: files, task, hooks: { ask: vi.fn(async () => 'yes'), asked: vi.fn(async () => JSON.stringify({ verdict: 'asked', words: task })) } });
+    await t.run();
+    return t.driver.act.mock.calls[0][0];
+  };
+  expect(await combo('delete this file')).toMatchObject({ combo: 'delete' });
+  expect(await combo('permanently delete this file')).toMatchObject({ combo: 'shift+delete' });
+});
+
+describe('a deletion that the AI says completes the task', () => {
+  const files = (...names: string[]): AgentObservation => ({ ...page, window: { hwnd: '1', title: 'Files', process: 'explorer' }, elements: [...names.map((name, i) => el({ id: `e${i + 1}`, kind: 'ListItem', name, ...(name === 'rimraf.js' ? { focused: true, selection: '1 this' } : {}) })), el({ id: 'e9', kind: 'Button', name: 'Delete' })] });
+  const dialog: AgentObservation = { ...page, window: { hwnd: '2', title: 'Delete File', process: 'explorer', dialog: true }, elements: [el({ id: 'e1', kind: 'Text', name: 'Are you sure you want to move rimraf.js to the Recycle Bin?' }), el({ id: 'e2', kind: 'Button', name: 'Yes' })] };
+  const del = JSON.stringify({ action: 'click', element: 'e9', risky: true, english: 'Delete', effect: 'Delete the file', finish: 'It is deleted.' });
+  const yes = JSON.stringify({ action: 'click', element: 'e2', risky: true, english: 'Yes', effect: 'Confirm the deletion', finish: 'It is deleted.' });
+  const run = async (script: string[], ...looks: AgentObservation[]) => {
+    let i = 0;
+    const t = setup([...script, done('asked again')], { task: 'delete the rimraf file', driver: { observe: vi.fn(async () => looks[Math.min(i++, looks.length - 1)]) }, hooks: { asked: vi.fn(async () => JSON.stringify({ verdict: 'asked', words: 'delete the rimraf file' })) } });
+    return (await t.run()).message;
+  };
+
+  it('ends it once the file is gone, so that no other one is looked for', async () => {
+    expect(await run([del], files('rimraf.js', 'a.txt'), files('a.txt'))).toBe('It is deleted.');
+    expect(await run([del, yes], files('rimraf.js', 'a.txt'), dialog, files('a.txt'))).toBe('It is deleted.');
+  });
+
+  it('does not take it for done while the file is there, or in another window', async () => {
+    expect(await run([del], files('rimraf.js', 'a.txt'))).toBe('asked again');
+    expect(await run([del], files('rimraf.js', 'a.txt'), { ...files('a.txt'), window: { hwnd: '3', title: 'Other', process: 'explorer' } })).toBe('asked again');
+  });
+});
+
+it('tells the AI what is gone in the window behind a dialog once that is closed', async () => {
+  const files: AgentObservation = { ...page, window: { hwnd: '1', title: 'Files', process: 'app' }, elements: [el({ id: 'e1', kind: 'Button', name: 'Remove' }), el({ id: 'e2', kind: 'ListItem', name: 'List.txt' })] };
+  const dialog: AgentObservation = { ...page, window: { hwnd: '2', title: 'Sure?', process: 'app', dialog: true }, elements: [el({ id: 'e1', kind: 'Button', name: 'OK' })] };
+  const looks = [files, dialog, { ...files, elements: files.elements.slice(0, 1) }];
+  let i = 0;
+  const t = setup([SAFE, SAFE, done('ok')], { driver: { observe: vi.fn(async () => looks[Math.min(i++, 2)]) } });
+  await t.run();
+  expect(t.hooks.decide.mock.calls[2][1].at(-1)!.outcome).toContain('Gone: “List.txt”');
+});
+
 it('does nothing while the user types, so the focus stays with them, and thinks again after it', async () => {
   let typing = false;
   const t = setup([async () => { typing = true; return SAFE; }, SAFE, done('ok')], { hooks: { typing: () => typing } });

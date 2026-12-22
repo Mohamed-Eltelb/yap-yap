@@ -247,6 +247,27 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       expect(t.state()).not.toHaveProperty('typing');
     });
 
+    it('gives the focus back to the window that had it when the click on the panel took it', async () => {
+      const t = listening();
+      // The mouse comes over the panel while the user's window is still in front.
+      mocks.events.get('desktop-assistant:hit-regions')!(frame(t.panel), [{ left: -5, top: -5, right: 5000, bottom: 5000 }]);
+      mocks.front = '101';
+      t.press('type-open');
+      t.press('type', 'mute me');
+      expect(mocks.forward).toHaveBeenCalledWith('999');
+    });
+
+    it('leaves the focus with the user\'s window when a task makes the panel passive', async () => {
+      const t = listening();
+      const real = t.panel.setFocusable.bind(t.panel);
+      // As Electron does: the window under the panel comes to the front.
+      t.panel.setFocusable = on => { real(on); mocks.front = '555'; };
+      mocks.forward.mockImplementation(((hwnd: string) => { mocks.front = hwnd; return true; }) as never);
+      await t.begin();
+      expect(t.panel.focusable).toBe(false);
+      expect(mocks.front).toBe('999');
+    });
+
     it('listens again when the field is closed, and not while muted', () => {
       const t = listening();
       t.press('type-open');
@@ -608,6 +629,7 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
   it('takes the focus off the panel before it looks', async () => {
     const t = setup();
     t.panel.focused = true;
+    mocks.front = '101';
     const focused: boolean[] = [];
     t.driver.observe.mockImplementation(async () => { focused.push(t.panel.focused); return undefined; });
     await t.begin();

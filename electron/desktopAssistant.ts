@@ -200,7 +200,7 @@ export function createDesktopAssistant(deps: {
       if (!overlay || overlay.isDestroyed()) return;
       setPanelFocusable(!passive);
       // If the user clicked the panel before, the window behind it is the one the task is about.
-      if (passive && overlay.isFocused()) overlay.blur();
+      if (passive && overlay.isFocused() && foregroundWindow() === ownWindow()) overlay.blur();
     },
     typing: () => typing && Boolean(overlay && !overlay.isDestroyed() && overlay.isFocused()) && typedLately(),
     showPointer: own => pointer.show(own),
@@ -362,6 +362,8 @@ export function createDesktopAssistant(deps: {
     const outside = mouseAtWork || !cursorOverHud(screen.getCursorScreenPoint(), overlay.getContentBounds(), hitRegions, 0);
     if (outside === ignoreMouse) return;
     ignoreMouse = outside;
+    // A click on the panel can take the focus before anything hears of it.
+    if (!outside) noteExternalWindow();
     overlay.setIgnoreMouseEvents(outside, { forward: true });
   }
 
@@ -407,7 +409,7 @@ export function createDesktopAssistant(deps: {
     const idle = state.phase === 'starting' || state.phase === 'listening';
     if (!idle && !(state.phase === 'thinking' && agentTask.active())) return;
     const before = foregroundWindow();
-    if (before && before !== '0' && before !== ownWindow()) typedOver = before;
+    typedOver = before && before !== '0' && before !== ownWindow() ? before : typedOver ?? lastExternalWindow;
     const opened = !typing;
     typing = true;
     // Otherwise Escape would end the session or the task instead of closing the field.
@@ -728,7 +730,10 @@ export function createDesktopAssistant(deps: {
   /** Off while a click on the panel must not take the focus from the window being worked on. */
   function setPanelFocusable(on: boolean) {
     if (!overlay || overlay.isDestroyed()) return;
+    const before = foregroundWindow();
     overlay.setFocusable(on);
+    // Electron also takes the focus away from the panel then, and gives it to whatever lies under it, even when another window has it.
+    if (before && before !== '0' && before !== ownWindow() && foregroundWindow() !== before) bringForward(before);
     // On Windows that also gives a focusable window a taskbar button, which the panel never has.
     overlay.setSkipTaskbar(true);
   }
