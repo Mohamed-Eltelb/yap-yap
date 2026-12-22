@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { version } from '../../package.json';
-import { addCapturedKey, findShortcutConflict, pauseHoldCombo, reservedShortcut, ShortcutSlot, shortcutModes, shortcutsOverlap } from '../../electron/shortcutBindings';
+import { addCapturedKey, assistantCombo, findShortcutConflict, pauseHoldCombo, reservedShortcut, ShortcutSlot, shortcutModes, shortcutsOverlap } from '../../electron/shortcutBindings';
 import { transformShortcuts } from '../services/transforms';
 import { formatKeyName } from '../utils/shortcutKeys';
 import {
@@ -290,6 +290,7 @@ export function SettingsModal({
       const combo = [...pressed.keys()];
       const platform = window.yapyap?.platform;
       const conflict = findShortcutConflict(settings.shortcuts, capturingTarget, combo, platform)
+        || shortcutsOverlap(assistantCombo(settings.desktopAssistantShortcut), combo, platform)
         || transformShortcuts(settings.transformPickerShortcut, settings.transforms).some((binding) =>
           shortcutsOverlap(binding.combo, combo, platform));
       setCapturingTarget(null);
@@ -513,6 +514,11 @@ export function SettingsModal({
                     })()}
                     <DesktopAssistantSetting
                       shortcut={isDesktopAssistantShortcut(settings.desktopAssistantShortcut) ? settings.desktopAssistantShortcut : 'off'}
+                      isUsed={combo => Boolean(findShortcutConflict(settings.shortcuts, undefined, combo, window.yapyap?.platform))
+                        || transformShortcuts(settings.transformPickerShortcut, settings.transforms).some(binding => shortcutsOverlap(binding.combo, combo, window.yapyap?.platform))}
+                      onCapturingChange={onCapturingShortcutChange}
+                      otherCapturing={capturingTarget !== null}
+                      onCapture={() => { setCapturingTarget(null); setShortcutError(null); }}
                       onChange={desktopAssistantShortcut => onUpdateSettings({ desktopAssistantShortcut })}
                     />
                   </div>
@@ -763,6 +769,22 @@ export function SettingsModal({
                     {window.yapyap?.desktopAssistant && (
                       <DesktopAssistantInstructions value={settings.desktopAssistantInstructions ?? ''}
                         onChange={desktopAssistantInstructions => onUpdateSettings({ desktopAssistantInstructions })} />
+                    )}
+
+                    {desktopAssistantAgentAvailable() && (
+                      <div className="flex items-center justify-between gap-4 py-2.5">
+                        <div>
+                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">Assistant pointer speed</div>
+                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">How fast the mouse moves to what it clicks.</p>
+                        </div>
+                        <SelectMenu
+                          label="Assistant pointer speed"
+                          value={settings.desktopAssistantPointerSpeed ?? 'normal'}
+                          className="w-[112px]"
+                          options={[{ value: 'slow', label: 'Slow' }, { value: 'normal', label: 'Normal' }, { value: 'fast', label: 'Fast' }]}
+                          onChange={desktopAssistantPointerSpeed => onUpdateSettings({ desktopAssistantPointerSpeed })}
+                        />
+                      </div>
                     )}
 
                     {window.yapyap?.desktopAssistant && (

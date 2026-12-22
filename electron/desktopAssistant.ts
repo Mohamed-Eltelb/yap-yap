@@ -27,6 +27,7 @@ import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
 import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } from './desktopAssistantControlClick';
 import { instantOrder, type InstantBefore, type InstantOrder } from './desktopAssistantInstant';
+import { setPointerSpeed } from './desktopAssistantGlideScript';
 import { nativeWindowId } from './windowFocus';
 import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
@@ -555,9 +556,13 @@ export function createDesktopAssistant(deps: {
   function configure(value: unknown): boolean {
     if (!isDesktopAssistantShortcut(value)) return false;
     if (value === shortcut && registeredShortcut) return true;
-    if (registeredShortcut) globalShortcut.unregister(registeredShortcut);
+    const before = registeredShortcut;
+    if (before) globalShortcut.unregister(before);
     shortcut = value;
-    return registerShortcut();
+    if (registerShortcut()) return true;
+    // The one they had goes on working when another app owns the new one.
+    if (before) { shortcut = before; registerShortcut(); }
+    return false;
   }
 
   async function openCommand(id: string, selected: DesktopAssistantCommand) {
@@ -1317,7 +1322,7 @@ export function createDesktopAssistant(deps: {
   function handleUpdate(value: unknown) {
     if (!value || typeof value !== 'object') return;
     const msg = value as AssistantOwnerUpdate;
-    if (msg.phase === 'agent-setting') { agentTask.ownerSetting(msg); return; }
+    if (msg.phase === 'agent-setting') { setPointerSpeed(msg.pointerSpeed); agentTask.ownerSetting(msg); return; }
     if (msg.phase === 'agent-reply') { agentTask.reply(msg); return; }
     if (msg.phase === 'task-heard') { agentTask.heard(msg); return; }
     if (msg.phase === 'aside-sorted') { agentTask.sorted(msg); return; }

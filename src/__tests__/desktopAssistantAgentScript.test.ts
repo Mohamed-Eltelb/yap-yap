@@ -208,7 +208,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'RENAME', 'SIDEWAYS', 'NOTCHES', 'TABS') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'RENAME', 'SIDEWAYS', 'NOTCHES', 'TABS', 'GLIDE') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -523,6 +523,8 @@ const cases: Case[] = [
   { name: 'lets the app scroll a control into view, and presses nothing', mode: 'reveal', before: '$target = $next; $next.IsOffscreen = $true', said: 'OK', sent: ['reveal:Next'], tail: ['held', 'front'] },
   { name: 'reveals no control that has changed', mode: 'reveal', before: '$target = $next', then: PAY, said: 'STALE', sent: [] },
   { name: 'says when the app cannot scroll to it', mode: 'reveal', before: '$target = $search', said: 'HIDDEN', sent: [] },
+
+  { name: 'glides faster when the user wants that, with the same checks', mode: 'hover', env: { GLIDE: '2' }, before: '$target = $next', then: on('sleep', 1, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
 
   // What needs no AI
   { name: 'scrolls where the mouse is, and does not move it', mode: 'instant', env: { DIRECTION: 'down', NOTCHES: '5' }, said: 'OK', sent: ['wheel:-600'], tail: ['top', 'held', 'front'] },

@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
 import { desktopAssistantHighlightLabel } from './desktopAssistantActions';
 import { isRiskyDesktopAssistantControl } from './desktopAssistantRequest';
-import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
+import { GLIDE_SCRIPT, GLIDE_TYPE, glideEnv } from './desktopAssistantGlideScript';
 import { foregroundWindow } from './win32';
 
 type Phase = 'inspect' | 'invoke';
@@ -117,7 +117,7 @@ async function runProbe(hwnd: string, label: string, phase: Phase, signal: Abort
   if (!exe) return '';
   const result = await promisify(execFile)(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', script], {
     cwd: path.dirname(exe), shell: false, windowsHide: true, timeout: 6_000, maxBuffer: 4096, signal, encoding: 'utf8',
-    env: { ...process.env, YAPYAP_CLICK_WINDOW: hwnd, YAPYAP_CLICK_LABEL: label, YAPYAP_CLICK_PHASE: phase, YAPYAP_CLICK_STAMP: stamp ?? '' },
+    env: { ...process.env, ...glideEnv(), YAPYAP_CLICK_WINDOW: hwnd, YAPYAP_CLICK_LABEL: label, YAPYAP_CLICK_PHASE: phase, YAPYAP_CLICK_STAMP: stamp ?? '' },
   });
   return result.stdout.trim();
 }

@@ -1,6 +1,6 @@
 // The renderer's half of agent mode. Main drives the mouse and keyboard; this page holds the AI providers. It keeps a
 // frozen copy of them for each task, so changing the settings never redirects a task that has started.
-import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
+import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate, DesktopAssistantPointerSpeed } from '../../electron/desktopAssistantProtocol';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { answerDesktopAssistantAside, checkDesktopAssistantAsked, ImageModelError, nextDesktopAssistantAgentStep, translateDesktopAssistantLabel, whichDesktopAssistantMeant, resolveDesktopAssistantImageModel, type DesktopAssistantImageTarget, type FoundOut, type StepAhead } from '../services/providers/engine';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
@@ -17,6 +17,7 @@ export type AgentOwnerOptions = {
   imageModel?: ImageModel;
   /** What the user wrote in Settings about how they like things done. It never counts as asking for a step. */
   wishes?: string;
+  pointerSpeed?: DesktopAssistantPointerSpeed;
 };
 
 /** Tasks exist on Windows only. */
@@ -190,13 +191,13 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
   return {
     /** Tells main where tasks go, when that changed. Call it after every render. */
     settingChanged() {
-      const { agent, answerProvider, imageModel } = options();
+      const { agent, answerProvider, imageModel, pointerSpeed } = options();
       if (!agent) return;
       const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
-      const now = JSON.stringify(destinations ?? null);
+      const now = JSON.stringify([destinations, pointerSpeed]);
       if (now === said) return;
       said = now;
-      send({ phase: 'agent-setting', on: true, ...(destinations ? { destinations } : {}) });
+      send({ phase: 'agent-setting', on: true, ...(destinations ? { destinations } : {}), ...(pointerSpeed ? { pointerSpeed } : {}) });
     },
     /** The task that runs now, if any. */
     running: () => [...tasks.keys()].at(-1),

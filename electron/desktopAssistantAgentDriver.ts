@@ -20,6 +20,7 @@ import {
   type AgentScreenshot,
 } from './desktopAssistantAgentActions';
 import { AGENT_BOOTSTRAP, AGENT_CODE_EDITORS, AGENT_NO_TYPING, AGENT_SCRIPT, NEAR_TEXTS } from './desktopAssistantAgentScript';
+import { glideEnv } from './desktopAssistantGlideScript';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
 import { foregroundWindow, appWindowShown, releaseMouseButton } from './win32';
 
@@ -447,7 +448,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
 
   const runAction = async (mode: string, observation: { window: { hwnd: string } }, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>): Promise<AgentActResult> => {
     if (!leftAt) return WORDS.MOVED;
-    const all = { YAPYAP_AGENT_WINDOW: observation.window.hwnd, YAPYAP_AGENT_CURSOR: `${leftAt.x},${leftAt.y}`, ...(pointing ? { YAPYAP_AGENT_SIDEWAYS: '1' } : {}), ...env };
+    const all = { ...glideEnv(), YAPYAP_AGENT_WINDOW: observation.window.hwnd, YAPYAP_AGENT_CURSOR: `${leftAt.x},${leftAt.y}`, ...(pointing ? { YAPYAP_AGENT_SIDEWAYS: '1' } : {}), ...env };
     if (Object.values(all).some((value) => value.length > MAX_ENV_CHARS || value.includes('\0'))) return no('failed', 'That is too long to send.');
     if (signal.aborted) return WORDS.CANCELLED;
     let output = '';

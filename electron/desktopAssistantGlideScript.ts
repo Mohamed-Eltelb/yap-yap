@@ -1,6 +1,17 @@
+import type { DesktopAssistantPointerSpeed } from './desktopAssistantProtocol';
+
 // The PowerShell that moves the real mouse to a control and clicks it, shared by the assistant's single click and by
 // agent mode, so both stop the same way when the user takes the mouse. It knows nothing about controls: the caller
 // passes the check that decides, after the glide, whether the click may still happen.
+
+/** Moves of 15 ms on the way to a control. */
+const GLIDES: Record<DesktopAssistantPointerSpeed, number> = { slow: 45, normal: 20, fast: 7 };
+let glide = GLIDES.normal;
+export function setPointerSpeed(speed: DesktopAssistantPointerSpeed | undefined): void {
+  glide = speed && Object.hasOwn(GLIDES, speed) ? GLIDES[speed] : GLIDES.normal;
+}
+/** For every script that moves the mouse. */
+export const glideEnv = () => ({ YAPYAP_AGENT_GLIDE: String(glide) });
 
 /** The user32 calls, compiled once because each Add-Type costs time. A test can define a class with the same name instead, and no real mouse moves. */
 export const GLIDE_TYPE = String.raw`
@@ -53,9 +64,10 @@ function Move-YapYapPointer([int]$x, [int]$y) {
     $from = $script:yapYapLeftAt
   }
   $script:yapYapLeftAt = $from
-  for ($step = 1; $step -le 20; $step++) {
+  $glide = if ($env:YAPYAP_AGENT_GLIDE -match '^[1-9]\d?$') { [int]$env:YAPYAP_AGENT_GLIDE } else { 20 }
+  for ($step = 1; $step -le $glide; $step++) {
     if (!(Test-YapYapPointer $script:yapYapLeftAt)) { return $false }
-    $t = $step / 20
+    $t = $step / $glide
     $ease = 1 - [Math]::Pow(1 - $t, 3)
     [YapYapDesk]::MoveTo([int]($from[0] + ($x - $from[0]) * $ease), [int]($from[1] + ($y - $from[1]) * $ease))
     # Read back, because Windows pulls a point that falls between two displays onto one of them.

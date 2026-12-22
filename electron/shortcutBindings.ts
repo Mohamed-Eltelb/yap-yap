@@ -99,6 +99,29 @@ export function transformAccelerator(combo: string[]): string | undefined {
   return accelerator;
 }
 
+const ASSISTANT_SHORTCUT = /^(?=.*\+)(?:Control\+)?(?:Alt\+)?(?:Shift\+)?(?:Super\+)?(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Space)$/;
+
+/** Whether the Desktop Assistant can have this Electron accelerator, such as "Control+Shift+F10". */
+export function isAssistantAccelerator(value: unknown): value is string {
+  return typeof value === 'string' && ASSISTANT_SHORTCUT.test(value) && !reservedShortcut(assistantCombo(value));
+}
+
+/** Its keys, to compare with the other shortcuts. Empty when it has none. */
+export function assistantCombo(accelerator: string | undefined): string[] {
+  return !accelerator || accelerator === 'off' ? [] : accelerator.split('+').map((key) => (key === 'Control' ? 'Ctrl' : key === 'Super' ? 'Meta' : key));
+}
+
+/** What the shortcut editor recorded, as that accelerator. Undefined when the assistant cannot use it. */
+export function assistantAccelerator(combo: string[]): string | undefined {
+  if (combo.includes('Right Alt')) return;
+  const keys = electronKeys(combo);
+  if (!keys) return;
+  const modifiers = ([['commandorcontrol', 'Control'], ['alt', 'Alt'], ['shift', 'Shift'], ['super', 'Super']] as const).filter(([key]) => keys.includes(key));
+  const others = keys.filter((key) => !['alt', 'shift', 'commandorcontrol', 'super'].includes(key));
+  const accelerator = [...modifiers.map(([, name]) => name), ...others.map((key) => (key === 'space' ? 'Space' : key.toUpperCase()))].join('+');
+  return others.length === 1 && isAssistantAccelerator(accelerator) ? accelerator : undefined;
+}
+
 export function usableTransformShortcuts(
   shortcuts: ShortcutGroup, bindings: TransformShortcut[], platform?: string,
 ): TransformShortcut[] {

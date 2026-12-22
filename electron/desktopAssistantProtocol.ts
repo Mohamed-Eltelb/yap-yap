@@ -1,3 +1,4 @@
+import { isAssistantAccelerator } from './shortcutBindings';
 import type { DesktopAssistantDiagnostic, DesktopAssistantSettings } from './desktopAssistantActions';
 import type { AgentStep } from './desktopAssistantAgent';
 import type { AskedQuestion, MeantQuestion } from './desktopAssistantAgentAsked';
@@ -15,14 +16,18 @@ export type AgentDestinations = { text: string; image?: string;
   /** The model that decides reads pictures itself, so it gets one with every step. Otherwise only when a window tells little. */
   sees?: true };
 
-export const DESKTOP_ASSISTANT_SHORTCUTS = ['off', 'Control+Shift+F10', 'Control+Shift+F11'] as const;
-export type DesktopAssistantShortcut = (typeof DESKTOP_ASSISTANT_SHORTCUTS)[number];
+/** "off", or an Electron accelerator such as "Control+Shift+F10". */
+export type DesktopAssistantShortcut = string;
+
+/** How fast the mouse glides to what it clicks. The checks before a click are the same at each speed. */
+export const DESKTOP_ASSISTANT_POINTER_SPEEDS = ['slow', 'normal', 'fast'] as const;
+export type DesktopAssistantPointerSpeed = (typeof DESKTOP_ASSISTANT_POINTER_SPEEDS)[number];
 
 /** How much the user can write about how they like things done. It goes along with every request. */
 export const DESKTOP_ASSISTANT_WISHES_MAX = 1000;
 
 export function isDesktopAssistantShortcut(value: unknown): value is DesktopAssistantShortcut {
-  return typeof value === 'string' && (DESKTOP_ASSISTANT_SHORTCUTS as readonly string[]).includes(value);
+  return value === 'off' || isAssistantAccelerator(value);
 }
 
 /** `plain`: the message is the model's or the screen's words during a task, so it is never rendered as Markdown. */
@@ -131,7 +136,7 @@ export type AssistantOwnerUpdate =
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }
   /** `approval`: what runs without a card, see propose-command. */
   /** Whether this page can run tasks, and where they would go. Main starts nothing without it. */
-  | { phase: 'agent-setting'; on: boolean; destinations?: AgentDestinations }
+  | { phase: 'agent-setting'; on: boolean; destinations?: AgentDestinations; pointerSpeed?: DesktopAssistantPointerSpeed }
   /** The model says the request is an on-screen task. `task` is a fresh id; the task itself is always the user's own words. */
   | { phase: 'propose-task'; id: string; task: string; destinations: AgentDestinations }
   /** The microphone is on, or off again, while the assistant works. */

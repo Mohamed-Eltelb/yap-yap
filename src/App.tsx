@@ -203,6 +203,7 @@ export function App() {
     ...desktopAssistantModels(appState.providers, appState.settings),
     agent: desktopAssistantAgentAvailable() || undefined,
     commands: true,
+    pointerSpeed: appState.settings.desktopAssistantPointerSpeed,
     wishes: appState.settings.desktopAssistantInstructions,
     dictionaryWords: assistantDictionary,
     memoryRetention: appState.settings.historyRetention,

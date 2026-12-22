@@ -1,43 +1,46 @@
 import { useEffect, useRef, useState } from 'react';
-import { DESKTOP_ASSISTANT_SHORTCUTS, DESKTOP_ASSISTANT_WISHES_MAX, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
-import { SelectMenu } from './SelectMenu';
+import { X } from 'lucide-react';
+import { DESKTOP_ASSISTANT_WISHES_MAX, type DesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
+import { assistantAccelerator, assistantCombo } from '../../electron/shortcutBindings';
+import { useShortcutCapture } from '../utils/useShortcutCapture';
 
 /** "Control+Shift+F10" as ["Ctrl", "Shift", "F10"]. */
-export const shortcutKeys = (shortcut: string) => shortcut.replace('Control', 'Ctrl').split('+');
-const keysOf = shortcutKeys;
+export const shortcutKeys = (shortcut: string) => assistantCombo(shortcut).map(key => (key === 'Meta' ? 'Win' : key));
 
-/** "Control+Shift+F10" as "Ctrl + Shift + F10". */
-export const formatDesktopAssistantShortcut = (shortcut: string) => keysOf(shortcut).join(' + ');
+const UNAVAILABLE = 'Another app uses this shortcut. Pick another, or use Ask assistant in the sidebar.';
 
-// The field shows keycaps like the other shortcut rows; the open menu lists the keys as quieter text.
-const shortcutOptions = DESKTOP_ASSISTANT_SHORTCUTS.map(item => item === 'off'
-  ? { value: item, label: 'Off', display: <span className="yy-shortcut-off">Off</span>, menuDisplay: <span className="yy-shortcut-option">Off</span> }
-  : {
-    value: item,
-    label: formatDesktopAssistantShortcut(item),
-    display: <span className="yy-shortcut-keys">{keysOf(item).map(key => <span key={key} className="yy-keycap">{key}</span>)}</span>,
-    menuDisplay: (
-      <span className="yy-shortcut-option">
-        {keysOf(item).map((key, index) => <span key={key}>{index > 0 && <span className="yy-shortcut-plus">+</span>}{key}</span>)}
-      </span>
-    ),
-  });
-
-/**
- * The Desktop Assistant's row in the Shortcuts section. It looks like the other shortcut rows,
- * but picks from the shortcuts the assistant can register instead of recording keys.
- */
-export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: DesktopAssistantShortcut; onChange: (item: DesktopAssistantShortcut) => void }) {
+/** The Desktop Assistant's row in the Shortcuts section, which records keys like the rows around it. */
+export function DesktopAssistantSetting({ shortcut, onChange, isUsed, onCapturingChange, otherCapturing = false, onCapture }: {
+  shortcut: DesktopAssistantShortcut; onChange: (item: DesktopAssistantShortcut) => void;
+  /** Whether Yap Yap uses these keys for something else. */
+  isUsed?: (combo: string[]) => boolean; onCapturingChange?: (capturing: boolean) => void;
+  /** Only one row records at a time. */
+  otherCapturing?: boolean; onCapture?: () => void;
+}) {
   const api = window.yapyap?.desktopAssistant;
   const [message, setMessage] = useState('');
+  const [capturing, setCapturing] = useState(false);
+  const set = shortcut !== 'off';
   useEffect(() => {
     if (!api) return;
     let current = true;
     void api.configure(shortcut).then(ok => {
-      if (current) setMessage(ok ? '' : 'That shortcut is unavailable. Pick another, or use Ask assistant in the sidebar.');
+      if (current) setMessage(ok ? '' : UNAVAILABLE);
     }).catch(() => { if (current) setMessage('Could not register the shortcut.'); });
     return () => { current = false; };
   }, [api, shortcut]);
+  useEffect(() => { if (otherCapturing) setCapturing(false); }, [otherCapturing]);
+  useShortcutCapture(capturing && !otherCapturing, {
+    onCancel: () => setCapturing(false),
+    onCapturingChange,
+    onCombo: combo => {
+      const next = assistantAccelerator(combo);
+      if (!next) { setMessage('Use Ctrl, Shift or the left Alt with a letter, number, Space or function key. For example, Ctrl + Shift + Space.'); return; }
+      if (isUsed?.(assistantCombo(next))) { setMessage('This shortcut is already in use.'); return; }
+      // Kept only when Windows gives it to Yap Yap. Otherwise the one before goes on working.
+      void api?.configure(next).then(ok => { if (ok) onChange(next); else setMessage(UNAVAILABLE); }).catch(() => setMessage('Could not register the shortcut.'));
+    },
+  });
   if (!api) return null;
   return (
     <div className="yy-shortcut-row">
@@ -51,14 +54,21 @@ export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: Desk
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)] mt-0.5">{message}</p>}
       </div>
       <div className="yy-shortcut-controls">
-        <SelectMenu<DesktopAssistantShortcut>
-          id="desktop-assistant-shortcut"
-          label="Desktop Assistant shortcut"
-          className="yy-shortcut-select"
-          value={shortcut}
-          options={shortcutOptions}
-          onChange={onChange}
-        />
+        <div className="yy-shortcut-field" data-capturing={capturing}>
+          <button type="button" className="yy-shortcut-edit"
+            aria-label={`Edit Desktop Assistant shortcut: ${capturing ? 'Press keys' : set ? shortcutKeys(shortcut).join(' + ') : 'none'}`}
+            onClick={() => { setMessage(''); onCapture?.(); setCapturing(true); }}>
+            {capturing ? <span role="status" className="yy-shortcut-prompt">Press keys…</span>
+              : set ? shortcutKeys(shortcut).map(key => <span key={key} className="yy-keycap">{key}</span>)
+                : <span className="yy-shortcut-hold">Set shortcut</span>}
+          </button>
+          {set && (
+            <button type="button" className="yy-shortcut-remove" aria-label="Remove Desktop Assistant shortcut"
+              onClick={() => { setCapturing(false); setMessage(''); onChange('off'); }}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

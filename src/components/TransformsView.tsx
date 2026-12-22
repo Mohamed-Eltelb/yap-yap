@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Pencil, X } from 'lucide-react';
-import { addCapturedKey, findShortcutConflict, shortcutsOverlap, transformAccelerator } from '../../electron/shortcutBindings';
+import { assistantCombo, findShortcutConflict, shortcutsOverlap, transformAccelerator } from '../../electron/shortcutBindings';
 import { BUILT_IN_TRANSFORMS, MAX_TRANSFORM_NAME, MAX_TRANSFORM_PROMPT, transformShortcuts, type TransformPreset } from '../services/transforms';
 import type { SettingsState } from '../types/app';
-import { formatKeyName } from '../utils/shortcutKeys';
+import { useShortcutCapture } from '../utils/useShortcutCapture';
 import { SettingsSubdialog } from './SettingsSubdialog';
 import { WindowControls } from './YapLogo';
 
@@ -29,37 +29,18 @@ export function TransformsView({ settings, onUpdateSettings, onCapturingShortcut
   const [capturing, setCapturing] = useState<'picker' | 'preset'>();
   const [shortcutError, setShortcutError] = useState('');
 
-  useEffect(() => {
-    if (!capturing) return;
-    window.yapyap?.setShortcutEditorOpen?.(true);
-    onCapturingShortcutChange(true);
-    const pressed = new Map<string, number>();
-    const cancel = () => setCapturing(undefined);
-    const platform = window.yapyap?.platform;
-    const keyDown = (event: KeyboardEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.key === 'Escape') {
-        cancel();
-        return;
-      }
-      const name = platform === 'darwin' && event.key === 'Meta' ? 'Ctrl'
-        : platform === 'darwin' && event.key === 'Control' ? 'Unsupported modifier'
-          : formatKeyName(event);
-      addCapturedKey(pressed, name, event.timeStamp);
-    };
-    const keyUp = (event: KeyboardEvent) => {
-      if (!pressed.size) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const combo = [...pressed.keys()];
-      cancel();
+  useShortcutCapture(Boolean(capturing), {
+    onCancel: () => setCapturing(undefined),
+    onCapturingChange: onCapturingShortcutChange,
+    onCombo: (combo) => {
+      const platform = window.yapyap?.platform;
       if (!transformAccelerator(combo)) {
         setShortcutError('Use an available modifier with a letter, number, or function key. For example, Ctrl or Cmd + Shift + F8.');
         return;
       }
       const target = capturing === 'picker' ? null : draft?.id;
       const conflict = findShortcutConflict(shortcuts, undefined, combo, platform)
+        || shortcutsOverlap(assistantCombo(settings.desktopAssistantShortcut), combo, platform)
         || transformShortcuts(transformPickerShortcut, transforms).some((binding) =>
           binding.id !== target && shortcutsOverlap(binding.combo, combo, platform));
       if (conflict) {
@@ -68,18 +49,8 @@ export function TransformsView({ settings, onUpdateSettings, onCapturingShortcut
       }
       if (capturing === 'picker') onUpdateSettings({ transformPickerShortcut: combo });
       else setDraft((current) => current && { ...current, shortcut: combo });
-    };
-    window.addEventListener('keydown', keyDown, true);
-    window.addEventListener('keyup', keyUp, true);
-    window.addEventListener('blur', cancel);
-    return () => {
-      window.removeEventListener('keydown', keyDown, true);
-      window.removeEventListener('keyup', keyUp, true);
-      window.removeEventListener('blur', cancel);
-      window.yapyap?.setShortcutEditorOpen?.(false);
-      onCapturingShortcutChange(false);
-    };
-  }, [capturing, draft?.id, onCapturingShortcutChange, onUpdateSettings, shortcuts, transformPickerShortcut, transforms]);
+    },
+  });
 
   const edit = (preset: TransformPreset | undefined) => {
     setCapturing(undefined);

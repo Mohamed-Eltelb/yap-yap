@@ -176,6 +176,7 @@ export interface SettingsState {
   appearance: AppearanceMode;
   launchAtLogin: boolean;
   desktopAssistantShortcut?: import('../../electron/desktopAssistantProtocol').DesktopAssistantShortcut;
+  desktopAssistantPointerSpeed?: import('../../electron/desktopAssistantProtocol').DesktopAssistantPointerSpeed;
   /** How the user likes the Desktop Assistant to do things, in their own words. */
   desktopAssistantInstructions?: string;
   autoPaste: boolean;
