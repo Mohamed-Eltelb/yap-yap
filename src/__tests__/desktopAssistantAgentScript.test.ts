@@ -58,6 +58,7 @@ public class FakeKind { public string ProgrammaticName; }
 public class FakeBox { public bool IsEmpty; public double Left, Top, Right, Bottom, Width, Height; }
 public class FakePattern {
   public FakeElement Of;
+  public void Select() { World.Send("select:" + Of.Name); }
   public void Invoke() { World.Send("invoke:" + Of.Name); }
   public void Expand() { World.Send("expand:" + Of.Name); }
   public void Collapse() { World.Send("collapse:" + Of.Name); }
@@ -325,6 +326,8 @@ const cases: Case[] = [
   { name: 'a list to choose from is none', mode: 'observe', before: "$pick = New-Fake 'pick' @{ Kind = 'ComboBox'; Name = 'Pick'; HasValue = $true; Text = 'old' }", said: /^(?!.*"editable":true[^}]*"name":"Pick")(?!.*"name":"Pick"[^}]*"editable":true).*"name":"Pick"/, sent: [] },
   // The fallback for a covered control
   { name: 'a covered button is activated without the mouse', ...click, then: COVER, said: ['PRESSED', 'OK 150,320'], sent: ['invoke:Next'], tail: ['read:next', 'held', 'front', 'cursor'] },
+  { name: 'a covered file is selected and not opened', ...click, before: "[World]::Path = 'C:\\Windows\\explorer.exe'; $target = $next; $next.Kind = 'ListItem'", then: COVER, said: ['PRESSED', 'OK 150,320'], sent: ['select:Next'] },
+  { name: 'a covered row of another app does what a click does', ...click, before: "$target = $next; $next.Kind = 'ListItem'", then: COVER, said: ['PRESSED', 'OK 150,320'], sent: ['invoke:Next'] },
   { name: 'a covered button that was renamed just before the fallback', ...click, then: all(COVER, on('point', 2, PAY)), said: 'STALE 150,320', sent: [] },
   { name: 'a covered button renamed during the last walk of the fallback', ...click, then: all(COVER, on('read:root', 3, PAY)), said: 'STALE 150,320', sent: [] },
   { name: 'a covered button in a dialog that appeared before the fallback', ...click, then: all(COVER, on('point', 2, DIALOG)), said: 'STALE 150,320', sent: [] },

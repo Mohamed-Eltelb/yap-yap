@@ -835,9 +835,13 @@ function Invoke-Click {
   }
   if ($said -ne 'covered') { Stop-With $(if ($said -eq 'clicked') { 'OK' } else { $said }) }
   # Something lies over the control, so it is activated without the mouse.
+  $now = Read-Again $element
   $pattern = $null
   $verb = $null
-  if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $verb = 'Invoke' }
+  # A click selects a file. Invoking one opens it, and with that starts a program.
+  if (@('ListItem', 'DataItem') -contains $now.Kind -and (Get-ProcessName ([YapYapAgent]::ProcessOf($hwnd))) -eq 'explorer' -and
+    $element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $verb = 'Select' }
+  elseif ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $verb = 'Invoke' }
   elseif ($element.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $verb = 'Toggle' }
   elseif ($element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $verb = 'Select' }
   elseif ($element.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {

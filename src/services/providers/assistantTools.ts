@@ -205,6 +205,14 @@ export async function picturePixels(pngDataUrl: string): Promise<ImageData | und
   return context.getImageData(0, 0, canvas.width, canvas.height);
 }
 
+/** The same for a question about a picture whose size only the picture itself tells. */
+export async function questionPicture(pngDataUrl: string, type?: 'image/webp' | 'image/jpeg'): Promise<string> {
+  try {
+    const { naturalWidth: width, naturalHeight: height } = await loadPicture(pngDataUrl);
+    return (await assistantPicture(pngDataUrl, { width, height }, type)).dataUrl;
+  } catch { return pngDataUrl; }
+}
+
 /** A part of the window as the model gets it, enlarged when it is small. */
 export async function closerPicture(pngDataUrl: string, type: 'image/webp' | 'image/jpeg' = 'image/webp'): Promise<AssistantPicture | undefined> {
   try {

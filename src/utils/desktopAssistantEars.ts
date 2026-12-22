@@ -23,6 +23,9 @@ let quiet: (() => Promise<void>) | undefined;
 /** For a dictation: resolves once the microphone is free. Undefined when nothing listens, so that it waits for nothing. */
 export const quietAssistantEars = () => quiet?.();
 
+/** Speech recognition writes music and noise down as “[music]”, “(coughs)” or “♪”. When that is all, nobody said anything. */
+export const isNoise = (words: string) => !/[\p{L}\p{N}]/u.test(words.replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*/g, ''));
+
 export function createDesktopAssistantEars(options: () => EarsOptions, heard: (text: string) => void, changed: (on: boolean) => void) {
   type Round = {
     /** Ends everything at once. */
@@ -97,7 +100,7 @@ export function createDesktopAssistantEars(options: () => EarsOptions, heard: (t
         round.waiting++;
         order = order.then(() => text).then(words => {
           round.waiting--;
-          if (!words || signal.aborted) return;
+          if (isNoise(words) || signal.aborted) return;
           if (round.rest) round.rest.push(words); else heard(words);
         });
       } catch {

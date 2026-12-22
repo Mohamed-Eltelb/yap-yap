@@ -9,7 +9,7 @@ import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
 import { webUrl } from '../../../electron/webUrl';
 import { canvasUnits, drawingChange, drawingControls, drawingFault, drawingMarks, DRAWING_PROMPT, drawingSteps, planProblem, planWith, type DrawingCanvas, type DrawingMark, type PixelColor } from './assistantDrawing';
-import { assistantDrawing, closerPicture, picturePixels, assistantPicture, assistantSent, assistantToolBody, assistantMoreTokens, readAssistantReply, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
+import { assistantDrawing, closerPicture, questionPicture, picturePixels, assistantPicture, assistantSent, assistantToolBody, assistantMoreTokens, readAssistantReply, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
 import { desktopAssistantActionInstructions, DESKTOP_ASSISTANT_TASK_MARKER } from '../../../electron/desktopAssistantActions';
 import type { ModelObservation } from '../../../electron/desktopAssistantAgentActions';
 import type { AssistantAside } from '../../../electron/desktopAssistantProtocol';
@@ -2719,7 +2719,9 @@ export async function answerDesktopAssistantAside(
   const place = about ? { about } : {};
   if (needs === 'screen') {
     if (!look) return { text: answer || 'I can’t see that right now.' };
-    const seen = await requestImageModel(ASIDE_LOOK_PROMPT, JSON.stringify({ question: words, working_on: goal, doing }), look.pngDataUrl, look.target, signal, { timeoutMs: 30_000, maxTokens: 2048 });
+    // Sent like the pictures of the steps, because on a slow connection a sharper one is what they would wait for.
+    const picture = await questionPicture(look.pngDataUrl, look.target.provider.id === 'custom' ? 'image/jpeg' : 'image/webp');
+    const seen = await requestImageModel(ASIDE_LOOK_PROMPT, JSON.stringify({ question: words, working_on: goal, doing }), picture, look.target, signal, { timeoutMs: 30_000, maxTokens: 2048, made: true });
     return { text: seen.replace(/\[\[YAP_[^\]]*(?:\]\])?/gi, '').trim().slice(0, 600), ...place };
   }
   if (needs === 'web') return { text: (await lookUp(provider, answer, signal)).answer };
