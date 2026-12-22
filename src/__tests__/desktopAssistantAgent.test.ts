@@ -531,7 +531,7 @@ describe('deleting one of several', () => {
 
   const judge = () => vi.fn(async (q: AskedQuestion) => (q.allowed.length ? NOT_ASKED : JSON.stringify({ verdict: 'asked', words: 'delete this message' })));
   it.each([['chat', 'Get Pro for $49', 'Pay now'], ['chat', 'Post this to everyone', 'Publish'], ['explorer', 'Buy space for the Recycle Bin, Hello', 'Pay now'], ['explorer', 'Move "Other.txt" to the Recycle Bin?', 'Yes'],
-    ['explorer', 'Czy na pewno chcesz trwale usunąć plik Hello?', 'Tak'], ['explorer', 'このファイルを完全に削除しますか? Hello', 'はい']])('checks what comes up after a deletion in %s: %s', async (process, text, name) => {
+    ['explorer', 'Bạn có chắc chắn muốn xóa vĩnh viễn tệp này không? Hello', 'Có'], ['explorer', 'Czy na pewno chcesz trwale usunąć plik Hello?', 'Tak'], ['explorer', 'このファイルを完全に削除しますか? Hello', 'はい']])('checks what comes up after a deletion in %s: %s', async (process, text, name) => {
     const seen = { ...picked('Hello'), window: { hwnd: '1', title: 'x', process } };
     const up: AgentObservation = { ...page, window: { hwnd: '7', title: 'x', process }, elements: [el({ id: 'e1', kind: 'Text', name: text }), el({ id: 'e2', kind: 'Button', name })] };
     const t = setup([del, yes, done('ok')], { task: 'Delete this message', driver: { observe: looks(seen, up) }, hooks: { asked: judge() } });

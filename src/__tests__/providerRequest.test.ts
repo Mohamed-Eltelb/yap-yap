@@ -80,4 +80,9 @@ it('tells the check about a changed text in all three places of its instructions
   const step = { does: 'press Enter', app: 'p', window: 'T', fields: [{ name: 'Message', text: 'Hi.', before: 'Hi' }] };
   await checkDesktopAssistantAsked(provider, { said: ['add a full stop'], step, allowed: [] }, new AbortController().signal).catch(() => undefined);
   for (const part of ['before: what the field held until', 'includes saving the change', 'compare before with text']) expect(sent[0]).toContain(part);
+  // The rules for several files only come along when there are several.
+  expect(sent[0]).not.toContain('With among');
+  sent.length = 0;
+  await checkDesktopAssistantAsked(provider, { said: ['delete the hard file'], step: { does: 'press Delete', app: 'p', window: 'T' }, allowed: [], among: ['Hard 2.txt', 'Hard.txt'] }, new AbortController().signal).catch(() => undefined);
+  expect(sent[0]).toContain('With among');
 });

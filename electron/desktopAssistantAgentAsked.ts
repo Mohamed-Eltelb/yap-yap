@@ -220,13 +220,13 @@ export function meantReply(reply: unknown, count: number): number[] {
 }
 
 /** It cannot be brought back then, which is more than "delete it" says. */
-const FOR_GOOD = /\bpermanent|\bforever\b|\bfor good\b|\bcan ?(?:no|')t be (?:undone|recovered|restored)|endg[uü]ltig|\btrwale|完全に|永久|彻底|徹底|영구|d[eé]finitiv|permanente|kal[ıi]c[ıi]|навсегда|نهائي/iu;
+const FOR_GOOD = /\bpermanent|\bforever\b|\bfor good\b|\bcan ?(?:no|')t be (?:undone|recovered|restored)|endg[uü]ltig|\btrwale|完全に|永久|彻底|徹底|영구|d[eé]finitiv|permanente|kal[ıi]c[ıi]|навсегда|назавжди|остаточно|نهائي|دائم|לצמיתות|\bdefinitief|\bpermanen|vĩnh viễn|\btrvale|végleg|pysyvästi|οριστικ|स्थायी|ถาวร/iu;
 
-const ABOUT_DELETING = /delet|eras|\bremov|trash|recycl|lösch|supprim|borrar|elimin|exclu|\bsil|usu[nw]|удал|حذف|مسح|削除|删除|刪除|삭제/iu;
+const ABOUT_DELETING = /delet|eras|\bremov|trash|recycl|lösch|supprim|borrar|elimin|exclu|\bsil|usu[nw]|удал|حذف|مسح|削除|删除|刪除|삭제|x[óo][aá]\b|xoá|verwijder|hapus|smaz|odstran|töröl|poist|διαγρα|हटा|ลบ|видал|מחק|\bslet|ta bort/iu;
 
 /** Whether a file would be gone although the user only asked to delete it. They count on the Recycle Bin. */
 export const losesFile = (observation: AgentObservation, said: readonly string[]): boolean =>
-  /^explorer(?:\.exe)?$/i.test(observation.window.process) && deletesForGood(observation) && ABOUT_DELETING.test(askedDialog(observation)) && !said.some((text) => FOR_GOOD.test(text));
+  /^explorer(?:\.exe)?$/i.test(observation.window.process) && deletesForGood(observation) && !said.some((text) => FOR_GOOD.test(text));
 
 /** What OneDrive throws away waits in its own recycle bin. */
 export const deletesForGood = ({ window, elements }: AgentObservation): boolean => {
