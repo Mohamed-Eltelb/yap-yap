@@ -93,7 +93,7 @@ export const ASSISTANT_TOOL_PROMPT = [
   '- They only talk to you ("can you hear me?", "hello", "thanks", "what can you do?"): call answer with a few words. Press nothing, whatever is on the screen.',
   '- It answers what you asked or offered in the last entry of previous, such as which folder you should count files in: go on with that. When it was about a command, call hand_over.',
   '- They ask something that the screen shows ("am I muted?", "what is this?", "what do I do now?", "who wrote that?"): look, and call answer with the answer itself, such as what the next step is and what they can choose from. For a question, press nothing and ask nothing back.',
-  '- They want something done: do it, one call after another, until it is done. Look at the result as they would: put right whatever is not as they asked, and go on until it is. Then call answer with one short sentence. Say only what the picture or steps prove.',
+  '- They want something done: do it, until it is done. When this picture already shows the controls for the next steps too, make all those calls now, in order. Look at the result as they would: put right whatever is not as they asked, and go on until it is. Then call answer with one short sentence. Say only what the picture or steps prove.',
   '- They want to be shown where something is: call answer, with notes on it.',
   '- They ask for something that has nothing to do with the screen or an app, such as the weather or a fact about this PC, for a command to be run, or for a page of Windows Settings: call hand_over, and say nothing yourself. The settings of an app are not those of Windows.',
   'Muting, cameras, calls, chats and tabs mean the ones in the app they are using, not Windows Settings.',
@@ -113,6 +113,9 @@ export const ASSISTANT_TOOL_PROMPT = [
 ].join('\n');
 
 const FOLLOWS = new Set(['type', 'keys', 'wait', 'try_words']);
+/** These may name another control of the same picture. The main process finds it again in the window as it is by then. */
+const NAMES_NEXT = new Set(['click', 'type']);
+const MAX_NEXT = 6;
 
 /** One call as the action the main process knows, in order. Pressing Enter after a text is a step of its own. */
 function toActions({ name, args }: AssistantToolCall, picture: AssistantPicture | undefined): Fields[] {
@@ -175,9 +178,12 @@ export function assistantToolReply(calls: readonly AssistantToolCall[], picture?
     const same = given.action === 'type' && element !== undefined && first.action === 'click' && String(first.element) === String(element) && !next.length;
     const action = same ? rest : given;
     // What comes after a step that needs a look has to wait for it.
-    if (next.length === 4 || !FOLLOWS.has(String(action.action)) || action.element !== undefined) break;
+    if (next.length === MAX_NEXT || !(action.element === undefined ? FOLLOWS : NAMES_NEXT).has(String(action.action))) break;
     next.push(action);
   }
+  // "You are muted now" is not the end when the camera comes after it.
+  const unfinished = later.filter(({ action }) => action !== 'done');
+  if (unfinished.length) for (const action of [first, ...next]) if (action !== next.at(-1) || next.length < unfinished.length) delete action.finish;
   return JSON.stringify(next.length && !['done', 'ask_user', 'hand_over'].includes(String(first.action)) ? { ...first, next } : first);
 }
 

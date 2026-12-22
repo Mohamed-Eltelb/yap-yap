@@ -33,8 +33,15 @@ it('plans ahead only what needs no new look', () => {
   expect(reply(call('type_text', { element: 'e5', text: 'hi', replace: true, press_enter: true, effect: 'Send the message', risky: true }))).toEqual({
     action: 'type', element: 'e5', text: 'hi', replace: true, next: [{ action: 'keys', combo: 'enter', english: 'Enter', effect: 'Send the message', risky: true }] });
   const pressed = call('click', { element: 'e1' });
-  expect(reply(pressed, call('type_text', { text: 'a' }), pressed, call('type_text', { text: 'b' })).next).toEqual([{ action: 'type', text: 'a' }]);
-  expect(reply(pressed, call('type_text', { element: 'e2', text: 'a' }))).not.toHaveProperty('next');
+  // What this picture shows can be pressed one after another. A menu that a hover opens is not in it.
+  expect(reply(pressed, call('type_text', { element: 'e2', text: 'a' }), call('click', { element: 'e3' }), call('hover', { element: 'e4' }), pressed).next)
+    .toEqual([{ action: 'type', element: 'e2', text: 'a' }, { action: 'click', element: 'e3' }]);
+  expect(reply(pressed, call('click_at', { x: 1, y: 1 }))).not.toHaveProperty('next');
+  // "You are muted now" is said once the camera is off too, and not when a step had to be left out.
+  const [mute, camera] = ['e1', 'e2'].map(element => call('click', { element, then_say: element }));
+  expect(reply(mute, camera)).toEqual({ action: 'click', element: 'e1', next: [{ action: 'click', element: 'e2', finish: 'e2' }] });
+  expect(reply(mute, call('hover', { element: 'e2' }))).not.toHaveProperty('finish');
+  expect(reply(mute, call('answer', { message: 'ok' }))).toHaveProperty('finish', 'e1');
   expect(reply(call('answer', { message: 'ok' }), call('press_keys', { combo: 'a' }))).toEqual({ action: 'done', message: 'ok' });
 });
 
@@ -215,8 +222,7 @@ it('types into the field that was just clicked, also when the call names it agai
   const click = call('click', { element: 'e3', english: 'Name', effect: 'Focus it', risky: false });
   expect(reply(click, call('type_text', { element: 'e3', text: 'Sam', replace: true, press_enter: true })).next)
     .toEqual([{ action: 'type', text: 'Sam', replace: true }, { action: 'keys', combo: 'enter', english: 'Enter' }]);
-  // Another field needs a new look.
-  expect(reply(click, call('type_text', { element: 'e4', text: 'Sam' })).next).toBeUndefined();
+  expect(reply(click, call('type_text', { element: 'e4', text: 'Sam' })).next).toEqual([{ action: 'type', element: 'e4', text: 'Sam' }]);
 });
 
 describe('one step with tools', () => {

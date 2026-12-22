@@ -98,7 +98,7 @@ export const AGENT_CHECK_MS = 10_000;
 /** The mouse has to be left alone for this long before the task goes on. */
 export const AGENT_MOUSE_STILL_MS = 700;
 /** Steps the model may plan ahead of the next look by the AI. */
-const MAX_PLANNED = 4;
+const MAX_PLANNED = 6;
 /** A drawing is planned as a whole: pick a tool, pick a color, draw, and so on. */
 const MAX_PLANNED_DRAWING = 80;
 /** What the model sees of a long task. */
@@ -309,11 +309,17 @@ function isSoAlready(action: AgentAction, seen: AgentObservation, said: readonly
 const controlKey = (e: AgentElement) => `${e.stamp.split('|')[0]} ${e.kind} ${e.name}`;
 const sameControl = (one: AgentElement, other: AgentElement) => controlKey(one) === controlKey(other) && one.automationId === other.automationId && one.context === other.context;
 
-type Planned = { action?: unknown; element?: unknown; next?: unknown; control?: { kind: string; name: string } };
+type Planned = { action?: unknown; element?: unknown; next?: unknown; control?: PlannedControl };
+/** `text`: what a field held. `controls`: how many the window had, because more of them mean a menu, a dialog or suggestions. */
+type PlannedControl = { kind: string; name: string; automationId?: string; context?: string; text?: string; controls?: number };
+
+const countControls = (seen: AgentObservation) => seen.elements.filter((e) => e.kind !== 'Text').length;
+const matching = (control: PlannedControl, seen: AgentObservation) => seen.elements.filter((e) => e.kind === control.kind && e.name === control.name
+  && (control.controls === undefined || (e.automationId === control.automationId && e.context === control.context)));
 
 /**
- * Takes the steps planned ahead off a reply. They act on whatever has the focus by then, so they never name an element. Only
- * the tools and colors of a drawing do: those are remembered by name, because ids are given anew with every look.
+ * Takes the steps planned ahead off a reply. A control they press is remembered by what it is, because ids are given anew
+ * with every look. The others act on whatever has the focus by then.
  */
 function takePlanned(reply: string, seen: AgentObservation): { reply: string; planned: string[] } {
   try {
@@ -329,9 +335,24 @@ function takePlanned(reply: string, seen: AgentObservation): { reply: string; pl
       });
       return { reply: JSON.stringify(first), planned: next.length <= MAX_PLANNED_DRAWING && drawing.every(Boolean) ? drawing.map((step) => JSON.stringify(step)) : [] };
     }
-    const fits = next.length <= MAX_PLANNED && next.every((step) => step && typeof step === 'object'
-      && ['keys', 'type', 'wait', 'try_words'].includes(step.action) && step.element === undefined && step.next === undefined);
-    return { reply: JSON.stringify(first), planned: fits ? next.map((step) => JSON.stringify(step)) : [] };
+    const planned: string[] = [];
+    if (next.length > MAX_PLANNED) return { reply: JSON.stringify(first), planned };
+    for (const step of next as (Planned | null)[]) {
+      if (!step || typeof step !== 'object' || step.next !== undefined || step.control !== undefined) return { reply: JSON.stringify(first), planned: [] };
+      const { element, ...rest } = step;
+      if (element === undefined) {
+        if (!['keys', 'type', 'wait', 'try_words'].includes(String(step.action))) return { reply: JSON.stringify(first), planned: [] };
+        planned.push(JSON.stringify(step));
+        continue;
+      }
+      const target = ['click', 'type'].includes(String(step.action)) ? seen.elements.find((e) => e.id === element) : undefined;
+      if (!target || target.secret || !(target.name.trim() || target.automationId)) break;
+      const control: PlannedControl = { kind: target.kind, name: target.name, automationId: target.automationId, context: target.context, controls: countControls(seen), ...(step.action === 'type' ? { text: seenText(target)?.text ?? '' } : {}) };
+      // What cannot be told apart now cannot be found again either. The model looks once more there.
+      if (matching(control, seen).length !== 1) break;
+      planned.push(JSON.stringify({ ...rest, control }));
+    }
+    return { reply: JSON.stringify(first), planned };
   } catch {
     return { reply, planned: [] };
   }
@@ -375,7 +396,9 @@ function forNow(planned: string | undefined, seen: AgentObservation): string | u
   if (planned === undefined || !planned.includes('"control"')) return planned;
   const { control, ...step } = JSON.parse(planned) as Planned;
   if (!control) return planned;
-  const found = seen.elements.filter((e) => e.kind === control.kind && e.name === control.name);
+  const found = matching(control, seen);
+  if (control.controls !== undefined && countControls(seen) > control.controls) return undefined;
+  if (control.text !== undefined && found.length === 1 && (seenText(found[0])?.text ?? '') !== control.text) return undefined;
   return found.length === 1 ? JSON.stringify({ ...step, element: found[0].id }) : undefined;
 }
 
@@ -790,7 +813,7 @@ export async function runDesktopAssistantAgent(
       }
       const replaced = parsed.action.action === 'type' && parsed.action.replace ? typeTargets(parsed.action, current).map((e) => seenText(e)?.text ?? '').join('').replace(/[\u200b\ufeff]/g, '').trim() : '';
       // This was written before the field and its text could be seen, so the model looks at what would be lost first.
-      if (wasPlanned && replaced) { planned = []; continue; }
+      if (wasPlanned && replaced && !(parsed.action.action === 'type' && parsed.action.element)) { planned = []; continue; }
       // "See you at six" and "bring snacks" would be sent as "sixbring".
       const behind = parsed.action.action === 'type' && !parsed.action.replace ? typeTargets(parsed.action, current).map((e) => seenText(e)?.text ?? '').join('') : '';
       const glued = parsed.action.action === 'type' && /^[\p{L}\p{N}]/u.test(parsed.action.text) ? /[\p{L}\p{N},;:]+$/u.exec(behind)?.[0].slice(-30) : undefined;
@@ -1082,7 +1105,7 @@ export async function runDesktopAssistantAgent(
         else failures = changes = glances = 0;
         stepped = true;
         if (!current.own) home ??= { hwnd: front.hwnd, process: front.process, app: appOf(front.hwnd) };
-        landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'hover', 'scroll', 'zoom', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
+        landed = { hwnd: driver.front?.(), opens: (!planned.length || (planned[0].includes('"control"') && !draws(planned))) && !['draw', 'take_back', 'type', 'try_words', 'hover', 'scroll', 'zoom', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
         if (action.action !== 'wait_for_change' && action.action !== 'take_back' && !PASSIVE.has(action.action)) failedSteps.clear();
         already = undefined;
         wrote = action.action === 'type' ? action.text : undefined;

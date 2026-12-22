@@ -985,11 +985,67 @@ describe('runDesktopAssistantAgent', () => {
     });
 
     it.each<[string, object]>([
-      ['a click', { action: 'click', element: 'e1' }], ['a named element', { action: 'type', element: 'e1', text: 'b' }], ['more plans', { action: 'keys', combo: 'tab', next: [] }],
+      ['a click on nothing', { action: 'click', element: 'e9' }], ['a point', { action: 'click_at', x: 1, y: 1 }], ['a control made up', { action: 'click', control: { kind: 'Button', name: 'Next' } }], ['more plans', { action: 'keys', combo: 'tab', next: [] }],
     ])('drops a plan with %s in it', async (_name, step) => {
       const t = setup([plan([step]), done('ok')], { observation: field });
       await t.run();
       expect(t.driver.act).toHaveBeenCalledOnce();
+    });
+
+    describe('that name a control', () => {
+      const form = (...els: AgentElement[]): AgentObservation => ({ ...page, elements: els });
+      const button = (id: string, name: string, more: Partial<AgentElement> = {}) => el({ id, kind: 'Button', name, ...more });
+      const field = (id: string, name: string, value = '') => el({ id, name, editable: true, value });
+      const click = (element: string, more = {}) => ({ action: 'click', element, risky: false, english: 'Button', effect: 'Press it', ...more });
+      const several = (first: object, ...next: object[]) => JSON.stringify({ ...first, next });
+      const seen = (...looks: AgentObservation[]) => { let i = 0; return { observe: vi.fn(async () => looks[Math.min(i++, looks.length - 1)]) }; };
+      const pressed = (t: { driver: { act: { mock: { calls: [AgentAction, AgentObservation, ...unknown[]][] } } } }) => t.driver.act.mock.calls.map(([action, o]) => o.elements.find(e => 'element' in action && e.id === action.element)?.name);
+
+      it('finds each again in the window as it is by then, without asking the AI', async () => {
+        const t = setup([several(click('e1'), click('e2'), click('e3')), done('ok')], { driver: seen(
+          form(button('e1', 'Bold'), button('e2', 'Italic'), button('e3', 'OK')), form(button('e1', 'OK'), button('e2', 'Bold'), button('e3', 'Italic')), form(button('e1', 'OK'), button('e2', 'Bold'), button('e3', 'Italic'))) });
+        await t.run();
+        expect(pressed(t)).toEqual(['Bold', 'Italic', 'OK']);
+        expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+      });
+
+      it.each<[string, AgentObservation]>([
+        ['is gone', form(button('e1', 'Bold'))],
+        ['is there twice', form(button('e2', 'Italic'), button('e3', 'Italic'))],
+        ['is another one with that name', form(button('e1', 'Bold'), button('e2', 'Italic', { automationId: 'other' }))],
+        ['is there, but a menu or a dialog came up in the window', form(button('e1', 'Bold'), button('e2', 'Italic'), button('e3', 'Discard'))],
+        ['is in another window', { ...form(button('e1', 'Bold'), button('e2', 'Italic')), window: { ...page.window, hwnd: '2' } }],
+      ])('looks again when the next one %s', async (_name, after) => {
+        const t = setup([several(click('e1'), click('e2')), done('ok')], { driver: seen(form(button('e1', 'Bold'), button('e2', 'Italic')), after) });
+        await t.run();
+        expect(pressed(t)).toEqual(['Bold']);
+        expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+      });
+
+      it('leaves out what could not be told apart to begin with', async () => {
+        const t = setup([several(click('e1'), click('e2')), done('ok')], { observation: form(button('e1', 'Bold'), button('e2', 'More'), button('e3', 'More')) });
+        await t.run();
+        expect(pressed(t)).toEqual(['Bold']);
+      });
+
+      it('fills in several fields, and replaces only the text it has seen', async () => {
+        const type = (element: string, text: string) => ({ action: 'type', element, text, replace: true });
+        const run = async (city: string) => {
+          const t = setup([several(type('e1', 'Ana'), type('e2', 'Lisbon')), done('ok')], { driver: seen(form(field('e1', 'Name'), field('e2', 'City', 'Rome')), form(field('e1', 'Name', 'Ana'), field('e2', 'City', city))) });
+          await t.run();
+          return pressed(t);
+        };
+        expect(await run('Rome')).toEqual(['Name', 'City']);
+        expect(await run('Paris')).toEqual(['Name']);
+      });
+
+      it('asks about a planned step that matters, like about any other', async () => {
+        const t = setup([several(click('e1'), click('e2', { risky: true, english: 'Send', effect: 'Send the message' })), done('ok')], {
+          observation: form(button('e1', 'Bold'), button('e2', 'Send')), hooks: { asked: vi.fn(async () => NOT_ASKED) } });
+        await t.run();
+        expect(t.hooks.ask).toHaveBeenCalledOnce();
+        expect(pressed(t)).toEqual(['Bold']);
+      });
     });
 
     it('drops them when a step failed, another window is in front, or the user said something', async () => {
