@@ -19,6 +19,8 @@ export function YapLogo({ className = 'w-5 h-5' }: { className?: string }) {
 
 export function WindowControls() {
   const isElectron = Boolean(window.yapyap?.isElectron);
+  // macOS draws its own window buttons at the top left.
+  if (window.yapyap?.platform === 'darwin') return null;
 
   const handleMinimize = () => {
     window.yapyap?.minimizeWindow();

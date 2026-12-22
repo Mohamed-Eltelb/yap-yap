@@ -85,13 +85,10 @@ export function Sidebar({
     <aside className="yy-side-surface w-[210px] shrink-0 h-full bg-[var(--bg-sidebar)] flex flex-col justify-between select-none">
       {/* Top Brand + Nav */}
       <div>
-        <div className="px-4 pt-4 pb-3.5 flex items-center gap-2 app-drag">
+        <div className="yy-side-brand px-4 pt-4 pb-3.5 flex items-center gap-2 app-drag">
           <YapLogo className="w-[19px] h-[19px] text-[var(--text-primary)] shrink-0" />
           <span className="text-[15.5px] font-bold tracking-tight text-[var(--text-primary)]">
             Yap Yap
-          </span>
-          <span className="text-[10.5px] font-medium px-1.5 py-[1px] rounded-md bg-[var(--bg-active-nav)] text-[var(--text-secondary)]">
-            BYOK
           </span>
         </div>
 
@@ -126,9 +123,7 @@ export function Sidebar({
         {importApps.length > 0 && (
           <div className="relative group yy-import-card">
             <button type="button" onClick={onOpenImport} aria-haspopup="dialog">
-              {importApps.some((item) => item.icon)
-                ? <OtherAppIcons apps={importApps} />
-                : <Download aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />}
+              <OtherAppIcons apps={importApps} fallback={<Download aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />} />
               <span>
                 <strong>Coming from {importApps.map((item) => item.name).join(' or ')}?</strong>
                 <small>Bring your words, snippets, and styles.</small>

@@ -6,16 +6,21 @@ import {
   globalShortcut,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   powerMonitor,
   screen,
   shell,
+  systemPreferences,
   Tray,
 } from 'electron';
 import { exec, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
+import { getGlobeKeyUsage, pasteWithNativeKeys, setGlobeKeyUsage } from './nativeKeyHook';
+import { restoreGlobeKey, takeOverGlobeKey, type GlobeKeyDeps } from './macGlobeKey';
+import { restartForMacAccess } from './macAccessRestart';
+import { canHookShortcut, keyHookAvailable, pasteWithKeyboard, registerModifierShortcuts, resetModifierShortcuts, setMacFnCapture, setMenuMasking, stopModifierShortcuts, swallowsKeys } from './modifierShortcuts';
 import { removeDuplicateShortcuts, ShortcutGroup, shortcutModes, toElectronAccelerator, transformAccelerator, usableTransformShortcuts, type TransformShortcut } from './shortcutBindings';
 import { retargetLinuxAutostart, setLinuxAutostart } from './linuxAutostart';
 import { startHangWatchdog, waitForReplacedProcess } from './hangWatchdog';
@@ -193,6 +198,9 @@ function syncShortcutSuspension() {
   const suspended = shortcutEditorOpen && isMainWindowFocused();
   globalShortcut.setSuspended(suspended);
   setMenuMasking(!suspended);
+  if (process.platform === 'darwin') {
+    setMacFnCapture(suspended && systemPreferences.isTrustedAccessibilityClient(false));
+  }
 }
 
 let escapeRegistered = false;
@@ -230,6 +238,8 @@ function createMainWindow(options: { startHidden?: boolean } = {}): void {
     icon: appIconPath,
     frame: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    // Line the macOS window buttons up with the sidebar logo and the setup header.
+    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 18, y: 20 } } : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? DARK_BG : LIGHT_BG,
     show: false,
     webPreferences: {
@@ -281,6 +291,9 @@ function createMainWindow(options: { startHidden?: boolean } = {}): void {
     syncShortcutSuspension();
   });
   mainWindow.on('show', () => mainWindow?.webContents.send('window:shown'));
+  // Full screen hides the macOS window buttons, so the room kept for them goes too.
+  mainWindow.on('enter-full-screen', () => mainWindow?.webContents.send('window:full-screen', true));
+  mainWindow.on('leave-full-screen', () => mainWindow?.webContents.send('window:full-screen', false));
   mainWindow.on('focus', syncShortcutSuspension);
   mainWindow.on('blur', syncShortcutSuspension);
   mainWindow.on('hide', syncShortcutSuspension);
@@ -325,6 +338,9 @@ function newHudWindow(): BrowserWindow {
     skipTaskbar: true,
     focusable: false,
     ...(swayHud ? { title: SWAY_HUD_TITLE } : {}),
+    // A macOS panel floats over full-screen apps and shows on every Space (desktop), and
+    // never activates Yap Yap, so the app being dictated into keeps focus.
+    ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -336,6 +352,8 @@ function newHudWindow(): BrowserWindow {
   });
 
   const id = window.id;
+  // Above other apps' floating windows and full-screen menus.
+  if (process.platform === 'darwin') window.setAlwaysOnTop(true, 'screen-saver');
   if (swayHud) window.on('page-title-updated', (event) => event.preventDefault());
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -698,10 +716,14 @@ function updateTrayMenu(transforms: TransformShortcut[]): void {
 }
 
 function createTray(): void {
-  const trayIcon = process.platform === 'win32' ? 'tray.ico' : 'tray.png';
+  // macOS draws only the alpha of a template image, so it needs the black logo on transparency.
+  const trayIcon = process.platform === 'win32' ? 'tray.ico' : process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png';
 
   try {
-    tray = new Tray(path.join(iconsPath, trayIcon));
+    const icon = nativeImage.createFromPath(path.join(iconsPath, trayIcon));
+    // A template image follows the macOS menu bar: dark on a light bar, light on a dark one.
+    if (process.platform === 'darwin') icon.setTemplateImage(true);
+    tray = new Tray(icon);
     tray.setToolTip('Yap Yap — A little yap goes a long way');
     updateTrayMenu([]);
     tray.on('double-click', () => showMainWindow(true));
@@ -710,7 +732,78 @@ function createTray(): void {
   }
 }
 
+let lastShortcuts: { shortcuts: ShortcutGroup; transforms: TransformShortcut[] } | undefined;
+let hookShortcutCount = 0;
+
+type MacAccess = { accessibility: boolean; keyHookFailed: boolean };
+let lastAccessibility: boolean | undefined;
+
+const globeKeyBackupPath = () => path.join(app.getPath('userData'), 'globe-key-backup.json');
+const globeKey: GlobeKeyDeps = {
+  get: getGlobeKeyUsage,
+  set: setGlobeKeyUsage,
+  readBackup: () => {
+    try {
+      const value = JSON.parse(fs.readFileSync(globeKeyBackupPath(), 'utf8'));
+      return Number.isInteger(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  writeBackup: (usage) => fs.writeFileSync(globeKeyBackupPath(), JSON.stringify(usage)),
+  clearBackup: () => fs.rmSync(globeKeyBackupPath(), { force: true }),
+};
+
+/** While Yap Yap's hook owns Fn, the Globe key does nothing of its own (see macGlobeKey.ts). */
+function syncGlobeKey(fnInUse: boolean): void {
+  if (process.platform !== 'darwin') return;
+  try {
+    if (fnInUse) takeOverGlobeKey(globeKey);
+    else restoreGlobeKey(globeKey);
+  } catch (error) {
+    console.warn('Yap Yap could not change the Globe key setting', error);
+  }
+}
+
+/**
+ * What a Mac lets Yap Yap do. Its own key hook (Fn, and keeping shortcut keys from apps) and
+ * pasting need Accessibility. Ad-hoc signed updates can make macOS ask for Accessibility again.
+ */
+/**
+ * Each ad-hoc signed build is a new app to macOS, so a switch left on for an earlier install
+ * looks allowed in the list but no longer applies. Asked only while Yap Yap is not allowed,
+ * so clearing Yap Yap's own entry loses nothing; macOS then lists this build to switch on.
+ */
+async function openAccessibilitySettings(): Promise<void> {
+  if (app.isPackaged && !systemPreferences.isTrustedAccessibilityClient(false)) {
+    await new Promise<void>((resolve) => {
+      execFile('tccutil', ['reset', 'Accessibility', 'com.yapyap.desktop'], { timeout: 5000 }, () => resolve());
+    });
+  }
+  // Adds Yap Yap to the list, so the user only has to switch it on.
+  systemPreferences.isTrustedAccessibilityClient(true);
+  void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+}
+
+async function readMacAccess(): Promise<MacAccess | null> {
+  if (process.platform !== 'darwin') return null;
+  const accessibility = systemPreferences.isTrustedAccessibilityClient(false);
+  const justAllowed = lastAccessibility === false && accessibility;
+  lastAccessibility = accessibility;
+  if (justAllowed && !swallowsKeys() && hookShortcutCount > 0 && lastShortcuts) {
+    // Allowed since the hook started: start Yap Yap's own hook now, without a restart. Only
+    // once, so a hook that cannot start never has every shortcut re-registered again and again.
+    stopModifierShortcuts();
+    registerAppShortcuts(lastShortcuts.shortcuts, lastShortcuts.transforms);
+  }
+  if (justAllowed && shortcutEditorOpen) syncShortcutSuspension();
+  // Allowed, but the hook still could not start: Fn does nothing until Yap Yap restarts.
+  const keyHookFailed = accessibility && hookShortcutCount > 0 && !swallowsKeys();
+  return { accessibility, keyHookFailed };
+}
+
 function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformShortcut[]): boolean {
+  lastShortcuts = { shortcuts, transforms };
   const unique = removeDuplicateShortcuts(shortcuts, process.platform);
   globalShortcut.unregisterAll();
   escapeRegistered = false;
@@ -754,6 +847,7 @@ function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformSho
     unavailable.push(id);
   }
   mainWindow?.webContents.send('transform-shortcuts:unavailable', unavailable);
+  hookShortcutCount = modifierShortcuts.length;
   try {
     registerModifierShortcuts(modifierShortcuts, {
       appStatus: () => {
@@ -761,11 +855,13 @@ function registerAppShortcuts(shortcuts: ShortcutGroup, transforms: TransformSho
         return status === 'recording' || status === 'processing' ? status : 'idle';
       },
       onPhase: (phase) => mainWindow?.webContents.send('shortcut:phase', phase),
+      onEditorFnKey: (down) => mainWindow?.webContents.send('shortcut:fn-key', down),
       onStop: () => mainWindow?.webContents.send('hud:action', { type: 'stop' } satisfies HudAction),
       onTogglePause: () => mainWindow?.webContents.send('hud:action', {
         type: hudPayload.state?.paused ? 'resume' : 'pause',
       } satisfies HudAction),
     }, maskCombos);
+    syncGlobeKey(swallowsKeys() && modifierShortcuts.some(({ combo }) => combo.includes('Fn')));
     // uiohook only observes keys, so there the chord is also claimed to keep it from
     // the focused app (Alt+Space would open its window menu). Yap Yap's own Windows
     // hook swallows the chord itself, and a claim would also take Left Alt+Space.
@@ -1073,6 +1169,10 @@ function pasteIntoFocusedField(hudTarget?: HudPasteTarget, sequence?: number): P
 
   return new Promise((resolve) => {
     if (process.platform === 'darwin') {
+      if (pasteWithNativeKeys()) {
+        resolve(hudTarget ? 'unverified' : 'confirmed');
+        return;
+      }
       exec(
         'osascript -e \'tell application "System Events" to keystroke "v" using command down\'',
         { timeout: 5000 },
@@ -1097,7 +1197,10 @@ async function installedAppIcon(id: OtherAppData['app']): Promise<string | undef
   for (const file of appExecutables(id)) {
     if (!fs.existsSync(file)) continue;
     try {
-      const icon = await app.getFileIcon(file, { size: 'normal' });
+      // On macOS getFileIcon gives the generic icon for the file type, not the app's own.
+      const icon = process.platform === 'darwin'
+        ? await nativeImage.createThumbnailFromPath(file, { width: 64, height: 64 })
+        : await app.getFileIcon(file, { size: 'normal' });
       if (!icon.isEmpty()) return icon.toDataURL();
     } catch {
       // Try the next place it may be installed.
@@ -1288,6 +1391,20 @@ app.whenReady().then(() => {
     if (!fromMainFrame(event)) return false;
     if (isWayland) updateTrayMenu(transforms);
     return registerAppShortcuts(shortcuts, transforms);
+  });
+
+  ipcMain.handle('mac-access:get', (event) => fromMainFrame(event) ? readMacAccess() : null);
+  ipcMain.handle('mac-access:open', (event, pane: unknown) => {
+    if (!fromMainFrame(event) || process.platform !== 'darwin') return;
+    if (pane === 'accessibility') {
+      void openAccessibilitySettings();
+    } else if (pane === 'microphone') {
+      void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone');
+    }
+  });
+  ipcMain.handle('mac-access:restart', (event) => {
+    if (!fromMainFrame(event) || process.platform !== 'darwin' || isQuitting) return false;
+    return restartForMacAccess(app, hudPayload.state?.status);
   });
 
   ipcMain.on('shortcuts:editor', (event, open: boolean) => {
@@ -1823,6 +1940,7 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   clearInterval(hudOrderTimer);
   stopModifierShortcuts();
+  syncGlobeKey(false);
 });
 
 app.on('before-quit', (event) => {

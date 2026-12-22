@@ -16,6 +16,8 @@
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
+    "predev": "node native/macos/build-for-host.cjs",
+    "prebuild:electron": "node native/macos/build-for-host.cjs",
     "dev": "tsc -p tsconfig.electron.json && concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "dev:web": "vite",
     "build": "tsc --noEmit && vite build && tsc -p tsconfig.electron.json",
@@ -24,7 +26,8 @@
     "test": "vitest run",
     "test:live": "vitest run src/__tests__/live/providers.real.test.ts",
     "preview": "vite preview",
-    "build:keyhook": "cmd /c native\\windows\\build.cmd"
+    "build:keyhook": "cmd /c native\\windows\\build.cmd",
+    "build:keyhook:mac": "sh native/macos/build.sh"
   },
   "dependencies": {
     "@sapphi-red/web-noise-suppressor": "^0.4.1",
@@ -101,10 +104,17 @@
       ]
     },
     "mac": {
-      "target": "dmg",
+      "target": [{ "target": "dmg", "arch": ["arm64"] }],
       "artifactName": "Yap-Yap-${version}-macos-arm64.${ext}",
       "category": "public.app-category.productivity",
+      "minimumSystemVersion": "13.0",
       "identity": "-",
+      "extraResources": [
+        {
+          "from": "native/macos/build/yapyap-keys.dylib",
+          "to": "yapyap-keys.dylib"
+        }
+      ],
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
       "extendInfo": {

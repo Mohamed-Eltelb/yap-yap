@@ -2,6 +2,8 @@ import { removeDuplicateShortcuts } from '../../electron/shortcutBindings';
 import { readTransforms, readTransformShortcut } from './transforms';
 import {
   DEFAULT_SETTINGS,
+  PC_SHORTCUTS,
+  defaultShortcuts,
   INITIAL_DICTIONARY,
   createInitialHistory,
 } from '../data/seedData';
@@ -43,9 +45,44 @@ const LEGACY_SEED_DICT_IDS = new Set([
   'd8',
 ]);
 
+function currentPlatform(): string | undefined {
+  return typeof window === 'undefined' ? undefined : window.yapyap?.platform;
+}
+
+/**
+ * Mac shortcuts still on the Right Alt defaults (Yap Yap 1.6.1 and earlier) move to Fn,
+ * which a Mac keyboard has. Shortcuts the user chose are kept.
+ */
+export function withPlatformShortcuts(
+  shortcuts: SettingsState['shortcuts'],
+  platform: string | undefined,
+): SettingsState['shortcuts'] {
+  if (platform !== 'darwin') return shortcuts;
+  const mac = defaultShortcuts(platform);
+  const same = (a: string[][], b: string[][]) => JSON.stringify(a) === JSON.stringify(b);
+  return {
+    dictate: same(shortcuts.dictate, PC_SHORTCUTS.dictate) ? mac.dictate : shortcuts.dictate,
+    translate: same(shortcuts.translate, PC_SHORTCUTS.translate) ? mac.translate : shortcuts.translate,
+    ask: same(shortcuts.ask, PC_SHORTCUTS.ask) ? mac.ask : shortcuts.ask,
+  };
+}
+
+/** Moves a Mac's old defaults to Fn once; after that the user's shortcuts are left alone. */
+export function migrateMacShortcuts(
+  shortcuts: SettingsState['shortcuts'],
+  platform: string | undefined,
+  migrated: boolean,
+): SettingsState['shortcuts'] {
+  return migrated ? shortcuts : withPlatformShortcuts(shortcuts, platform);
+}
+
 export function getInitialState(): PersistedAppState {
   return {
-    settings: DEFAULT_SETTINGS,
+    settings: {
+      ...DEFAULT_SETTINGS,
+      shortcuts: defaultShortcuts(currentPlatform()),
+      macShortcutsMigrated: currentPlatform() === 'darwin' ? true : undefined,
+    },
     providers: createDefaultProviders(),
     history: createInitialHistory(),
     dictionary: INITIAL_DICTIONARY,
@@ -260,10 +297,11 @@ export function sanitizeLoadedState(
       lastSeenVersion: typeof raw.settings?.lastSeenVersion === 'string' && /^\d+\.\d+\.\d+$/.test(raw.settings.lastSeenVersion.trim())
         ? raw.settings.lastSeenVersion.trim()
         : undefined,
-      shortcuts: removeDuplicateShortcuts({
-        ...DEFAULT_SETTINGS.shortcuts,
+      shortcuts: removeDuplicateShortcuts(migrateMacShortcuts({
+        ...defaultShortcuts(currentPlatform()),
         ...(raw.settings?.shortcuts ?? {}),
-      }, typeof window === 'undefined' ? undefined : window.yapyap?.platform),
+      }, currentPlatform(), raw.settings?.macShortcutsMigrated === true), currentPlatform()),
+      macShortcutsMigrated: currentPlatform() === 'darwin' ? true : raw.settings?.macShortcutsMigrated,
     },
     providers: mergedProviders,
     history: assignHistoryIds(realHistory),

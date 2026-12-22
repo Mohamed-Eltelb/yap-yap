@@ -32,6 +32,12 @@ contextBridge.exposeInMainWorld('yapyap', {
   setAppearance: (appearance: 'light' | 'dark' | 'system') =>
     ipcRenderer.send('app:set-appearance', appearance),
   setLaunchAtLogin: (enabled: boolean) => ipcRenderer.invoke('app:set-login-item', enabled),
+  /** macOS only: what the Mac lets Yap Yap do, and the System Settings page to change it. */
+  macAccess: {
+    get: () => ipcRenderer.invoke('mac-access:get') as Promise<{ accessibility: boolean; keyHookFailed: boolean } | null>,
+    open: (pane: 'accessibility' | 'microphone') => ipcRenderer.invoke('mac-access:open', pane),
+    restart: () => ipcRenderer.invoke('mac-access:restart'),
+  },
   setSystemMute: (muted: boolean) => ipcRenderer.invoke('audio:set-mute', muted),
   updateShortcuts: (shortcuts: ShortcutGroup, transforms: TransformShortcut[]) =>
     ipcRenderer.invoke('shortcuts:update', shortcuts, transforms),
@@ -78,6 +84,17 @@ contextBridge.exposeInMainWorld('yapyap', {
     const handler = (_e: Electron.IpcRendererEvent, phase: ShortcutPhase) => cb(phase);
     ipcRenderer.on('shortcut:phase', handler);
     return () => ipcRenderer.removeListener('shortcut:phase', handler);
+  },
+  /** Fn on a Mac, which only Yap Yap's own hook sees, while the shortcut editor records keys. */
+  onFullScreen: (cb: (fullScreen: boolean) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, fullScreen: boolean) => cb(fullScreen === true);
+    ipcRenderer.on('window:full-screen', handler);
+    return () => ipcRenderer.removeListener('window:full-screen', handler);
+  },
+  onShortcutFnKey: (cb: (down: boolean) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, down: boolean) => cb(down === true);
+    ipcRenderer.on('shortcut:fn-key', handler);
+    return () => ipcRenderer.removeListener('shortcut:fn-key', handler);
   },
   onHudShown: (cb: () => void) => {
     const handler = () => cb();

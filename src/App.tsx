@@ -66,21 +66,13 @@ import {
   startAudioRecording,
 } from './utils/audioRecorder';
 import { playInteractionSound } from './utils/sounds';
+import { formatKeyName } from './utils/shortcutKeys';
 import { deliverDictationResult } from './utils/dictationResult';
 import { answerAsPlainText } from './utils/answerText';
 import { createHudHitRectReporter } from './utils/hudMouseGate';
 
 function normalizeKey(e: KeyboardEvent): string {
-  if (e.code === 'AltRight') return 'Right Alt';
-  if (e.code === 'AltLeft') return 'Left Alt';
-  if (e.code === 'ShiftRight') return 'Right Shift';
-  if (e.code === 'ShiftLeft') return 'Left Shift';
-  if (e.code === 'ControlRight') return 'Right Ctrl';
-  if (e.code === 'ControlLeft') return 'Left Ctrl';
-  if (e.code === 'Space') return 'Space';
-  if (e.code.startsWith('Key')) return e.code.slice(3);
-  if (e.code.startsWith('Digit')) return e.code.slice(5);
-  return e.key.length === 1 ? e.key.toUpperCase() : e.key;
+  return formatKeyName(e);
 }
 
 function comboMatches(pressed: Set<string>, combo: string[]): boolean {
@@ -89,7 +81,7 @@ function comboMatches(pressed: Set<string>, combo: string[]): boolean {
   return combo.every((k) => pressed.has(k));
 }
 
-const modifierOnlyKey = /^(?:(?:Left |Right )?(?:Alt|Shift|Ctrl)|Control|Cmd|Meta|Command)$/;
+const modifierOnlyKey = /^(?:(?:Left |Right )?(?:Alt|Shift|Ctrl|Meta|Command)|Control|Cmd|Fn)$/;
 
 /** What setup's Try step draws itself. Errors and notices still float, so a failed try is never silent. */
 const SETUP_MIRRORED_STATUSES: ReadonlySet<HudState['status']> = new Set(['armed', 'recording', 'processing', 'result']);
@@ -1785,7 +1777,7 @@ export function App() {
 
       const { dictate, translate, ask } = appState.settings.shortcuts;
       const matches = (combo: string[]) =>
-        !(globalModifiers && (combo.includes('Right Alt') || combo.every((key) => modifierOnlyKey.test(key.trim())))) &&
+        !(globalModifiers && (combo.includes('Right Alt') || combo.includes('Fn') || combo.every((key) => modifierOnlyKey.test(key.trim())))) &&
         comboMatches(pressed, combo);
       if (ask.some(matches)) {
         e.preventDefault();

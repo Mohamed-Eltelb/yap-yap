@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { version } from '../../package.json';
 import { addCapturedKey, findShortcutConflict, pauseHoldCombo, reservedShortcut, ShortcutSlot, shortcutModes, shortcutsOverlap } from '../../electron/shortcutBindings';
 import { transformShortcuts } from '../services/transforms';
-import { formatKeyName } from '../utils/shortcutKeys';
+import { displayCombo, displayKey, formatKeyName } from '../utils/shortcutKeys';
 import {
   ArrowUpRight,
   ChevronRight,
@@ -109,7 +109,7 @@ export function PauseShortcutRow({ combo }: { combo: string[] }) {
           <span className="yy-shortcut-edit">
             <span className="yy-shortcut-hold">Hold</span>
             {combo.map((key) => (
-              <span key={key} className="yy-keycap">{key}</span>
+              <span key={key} className="yy-keycap">{displayKey(key)}</span>
             ))}
           </span>
         </div>
@@ -304,9 +304,15 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
+    // The page never sees Fn on a Mac, so Yap Yap's own key hook reports it.
+    const stopFn = window.yapyap?.onShortcutFnKey?.((down) => {
+      if (down) addCapturedKey(pressed, 'Fn', performance.now());
+      else if (pressed.has('Fn')) onKeyUp(new KeyboardEvent('keyup', { key: 'Fn' }));
+    });
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
+      stopFn?.();
     };
   }, [open, activeTab, capturingTarget, settings.shortcuts, settings.transforms, settings.transformPickerShortcut, onUpdateSettings]);
 
@@ -447,7 +453,7 @@ export function SettingsModal({
                                     <button
                                       type="button"
                                       className="yy-shortcut-edit"
-                                      aria-label={`Edit ${title} shortcut ${idx + 1}: ${isCapturing ? 'Press keys' : combo.join(' + ')}`}
+                                      aria-label={`Edit ${title} shortcut ${idx + 1}: ${isCapturing ? 'Press keys' : displayCombo(combo)}`}
                                       aria-describedby={errorId}
                                       aria-invalid={errorId ? true : undefined}
                                       onClick={() => startShortcutCapture({ mode, index: idx })}
@@ -457,7 +463,7 @@ export function SettingsModal({
                                       ) : (
                                         combo.map((key, ki) => (
                                           <span key={ki} className="yy-keycap">
-                                            {key}
+                                            {displayKey(key)}
                                           </span>
                                         ))
                                       )}

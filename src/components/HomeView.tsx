@@ -23,6 +23,9 @@ import {
 import { ActivityHeatmap } from './ActivityHeatmap';
 import { PersonalizationChart } from './PersonalizationChart';
 import { WindowControls } from './YapLogo';
+import { displayKey } from '../utils/shortcutKeys';
+import { defaultShortcuts } from '../data/seedData';
+import { MacAccessList, macAccessMissing, useMacAccess } from './MacAccess';
 
 interface Props {
   stats: InsightsStats;
@@ -47,7 +50,9 @@ export function HomeView({
   const saved = formatDurationParts(stats.timeSavedMinutes);
   const totalTime = formatDurationParts(stats.totalDictationMinutes);
 
-  const dictateKeys = settings.shortcuts.dictate[0] ?? ['Right Alt'];
+  const macAccess = useMacAccess(true);
+  const showMacAccess = macAccess && macAccessMissing(macAccess);
+  const dictateKeys = settings.shortcuts.dictate[0] ?? defaultShortcuts(window.yapyap?.platform).dictate[0];
   const translateKeys = settings.shortcuts.translate[0] ?? [];
   const askKeys = settings.shortcuts.ask[0] ?? [];
 
@@ -62,6 +67,13 @@ export function HomeView({
         <h1 className="yy-page-title text-[34px] font-bold tracking-[-0.025em] text-[var(--text-primary)] mb-5">
           A little yap goes a long way
         </h1>
+
+        {showMacAccess && (
+          <section className="yy-mac-access-card mb-5" aria-labelledby="mac-access-title">
+            <h2 id="mac-access-title" className="text-[15px] font-semibold text-[var(--text-primary)]">Finish setting up your Mac</h2>
+            <MacAccessList access={macAccess} />
+          </section>
+        )}
 
         <div className="flex flex-col min-[1080px]:flex-row gap-5 items-start">
           {/* Center Insights Column */}
@@ -213,7 +225,7 @@ export function HomeView({
                 >
                   {dictateKeys.map((k, i) => (
                     <span key={i} className="yy-keycap">
-                      {k}
+                      {displayKey(k)}
                     </span>
                   ))}
                 </button>
@@ -233,7 +245,7 @@ export function HomeView({
                   {translateKeys.length === 0 && <span className="yy-keycap">Start</span>}
                   {translateKeys.map((k, i) => (
                     <span key={i} className="yy-keycap">
-                      {k}
+                      {displayKey(k)}
                     </span>
                   ))}
                 </button>
@@ -253,7 +265,7 @@ export function HomeView({
                   {askKeys.length === 0 && <span className="yy-keycap">Start</span>}
                   {askKeys.map((k, i) => (
                     <span key={i} className="yy-keycap">
-                      {k}
+                      {displayKey(k)}
                     </span>
                   ))}
                 </button>

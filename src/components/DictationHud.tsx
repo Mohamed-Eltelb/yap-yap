@@ -6,6 +6,7 @@ import { AnswerMarkdown } from './AnswerMarkdown';
 import { answerAsPlainText } from '../utils/answerText';
 import { YapLogo } from './YapLogo';
 import { SelectionQuote } from './SelectionQuote';
+import { displayCombo } from '../utils/shortcutKeys';
 
 export interface HudState {
   status: 'idle' | 'armed' | 'recording' | 'processing' | 'cancelled' | 'notice' | 'result' | 'error' | 'update' | 'transform-picker';
@@ -324,7 +325,7 @@ export function DictationHud({
           {hud.shortcutList.map(({ mode, combos }) => (
             <div key={mode} className="yy-hud-shortcut">
               <span>{modeLabels[mode]}</span>
-              <kbd>{combos.map((combo) => combo.join(' + ')).join(' or ')}</kbd>
+              <kbd>{combos.map((combo) => displayCombo(combo)).join(' or ')}</kbd>
             </div>
           ))}
         </section>
@@ -356,7 +357,7 @@ export function DictationHud({
       {hud.status === 'recording' && hud.pauseTip && !hud.paused && (
         <p className="yy-hud-tip" role="status">
           {hud.pauseTip.keys
-            ? <>Hold <kbd>{hud.pauseTip.keys.join(' + ')}</kbd> to pause, or hover {finishIcon} and click {pauseIcon}</>
+            ? <>Hold <kbd>{displayCombo(hud.pauseTip.keys)}</kbd> to pause, or hover {finishIcon} and click {pauseIcon}</>
             : <>Hover {finishIcon} and click {pauseIcon} to pause the recording</>}
         </p>
       )}

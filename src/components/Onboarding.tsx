@@ -4,6 +4,8 @@ import { PROVIDER_CATALOG, PROVIDER_ORDER, isProviderConfigured } from '../servi
 import { STYLE_PRESETS } from '../services/personalization';
 import type { PersistedAppState } from '../services/storage';
 import { startMicrophoneTest } from '../utils/audioRecorder';
+import { defaultShortcuts } from '../data/seedData';
+import { MacAccessList, useMacAccess } from './MacAccess';
 import type { ProviderConfig, ProviderId, SettingsState } from '../types/app';
 import { loudness, type HudState } from './DictationHud';
 import { parseDictionaryImportText, type ImportedWord } from './DictionaryView';
@@ -21,6 +23,8 @@ const STEPS = [
   { id: 'welcome', label: 'Welcome' },
   { id: 'provider', label: 'Connect' },
   { id: 'microphone', label: 'Microphone' },
+  // macOS only: Accessibility for the shortcut and pasting, and the Fn key's own action.
+  { id: 'access', label: 'Permissions' },
   { id: 'try', label: 'Try it' },
   { id: 'writing', label: 'Style' },
   { id: 'done', label: 'Done' },
@@ -85,7 +89,7 @@ interface Props {
 
 /** "Right Alt" and "Space" for a saved shortcut. */
 export function shortcutKeys(combos: string[][] | undefined): string[] {
-  return combos?.[0]?.length ? combos[0] : ['Right Alt'];
+  return combos?.[0]?.length ? combos[0] : defaultShortcuts(window.yapyap?.platform).dictate[0];
 }
 
 /** First-run setup: from a fresh install to a working dictation, full window. Every step can be skipped. */
@@ -93,8 +97,10 @@ export function Onboarding(props: Props) {
   const { state, onFinish } = props;
   const { settings, providers } = state;
   const [step, setStep] = useState<Step>('welcome');
-  const index = STEPS.findIndex((item) => item.id === step);
-  const go = (to: number) => setStep(STEPS[Math.min(STEPS.length - 1, Math.max(0, to))].id);
+  const steps = STEPS.filter((item) => item.id !== 'access' || window.yapyap?.platform === 'darwin');
+  const index = steps.findIndex((item) => item.id === step);
+  const go = (to: number) => setStep(steps[Math.min(steps.length - 1, Math.max(0, to))].id);
+  const access = useMacAccess(step === 'access');
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus({ preventScroll: true }), [step]);
   const { onTryStepChange } = props;
@@ -147,6 +153,13 @@ export function Onboarding(props: Props) {
       ]} />
     ),
     microphone: <MicrophoneScene levels={mic.levels} state={mic.state} device={deviceLabel} />,
+    access: (
+      <DoneScene shortcuts={[
+        { label: 'Dictate', keys: dictateKeys },
+        { label: 'Translate', keys: shortcutKeys(settings.shortcuts.translate) },
+        { label: 'Ask anything', keys: shortcutKeys(settings.shortcuts.ask) },
+      ]} />
+    ),
     try: <TryScene keys={dictateKeys} status={props.hudStatus ?? 'idle'} levels={props.hudLevels ?? []} result={tried} />,
     writing: <WritingScene spoken={spoken} written={written} choice={choice} />,
     done: (
@@ -170,7 +183,7 @@ export function Onboarding(props: Props) {
       <header className="yy-ob-top app-drag">
         <span className="yy-ob-brand"><YapLogo className="w-[19px] h-[19px]" /> Yap Yap</span>
         <ol className="yy-ob-steps" aria-label="Setup steps">
-          {STEPS.slice(0, -1).map((item, at) => (
+          {steps.slice(0, -1).map((item, at) => (
             <li key={item.id} data-state={at < index ? 'done' : at === index ? 'current' : undefined} aria-current={at === index ? 'step' : undefined}>
               <span className="yy-ob-step-mark">{at < index ? <Check size={11} strokeWidth={3} aria-hidden="true" /> : at + 1}</span>
               {item.label}
@@ -189,11 +202,19 @@ export function Onboarding(props: Props) {
             {step === 'welcome' && <WelcomeStep heading={heading} {...props} />}
             {step === 'provider' && <ProviderStep heading={heading} provider={provider} onPick={setProvider} canDictate={canDictate} {...props} />}
             {step === 'microphone' && <MicrophoneStep heading={heading} mic={mic} {...props} />}
+            {step === 'access' && (
+              <>
+                <Intro heading={heading} title="Let Yap Yap work everywhere" lead="macOS asks you to allow this once. Yap Yap checks again on its own." />
+                {access
+                  ? <MacAccessList access={access} explainPrompts />
+                  : <p role="status" className="yy-ob-status">Checking…</p>}
+              </>
+            )}
             {step === 'try' && <TryStep heading={heading} keys={dictateKeys} tried={tried} canDictate={canDictate} />}
             {step === 'writing' && <WritingStep heading={heading} level={level} {...props} />}
             {step === 'done' && (
               <>
-                <Intro heading={heading} title="You’re ready" lead="Yap Yap waits in the tray. Press your shortcut in any app to start." />
+                <Intro heading={heading} title="You’re ready" lead={`Yap Yap waits in the ${window.yapyap?.platform === 'darwin' ? 'menu bar' : 'tray'}. Press your shortcut in any app to start.`} />
                 <ul className="yy-ob-facts">
                   <li>
                     <strong>Snippets</strong>
@@ -433,6 +454,11 @@ function MicrophoneStep({ heading, mic, state, onUpdateSettings }: Props & { hea
       {mic.state !== 'live' && (
         <button type="button" className="yy-ob-secondary" onClick={() => void mic.start()}>
           <Mic size={15} aria-hidden="true" /> {mic.state === 'blocked' ? 'Try again' : 'Test my microphone'}
+        </button>
+      )}
+      {mic.state === 'blocked' && window.yapyap?.platform === 'darwin' && (
+        <button type="button" className="yy-ob-secondary" onClick={() => void window.yapyap?.macAccess?.open('microphone')}>
+          Open Microphone settings
         </button>
       )}
       <p role="status" className="yy-ob-status" data-ok={mic.heard || undefined} data-error={mic.state === 'blocked' || undefined}>

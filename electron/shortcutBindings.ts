@@ -12,9 +12,11 @@ const sidedModifiers = {
 };
 
 function electronKeys(combo: string[]): string[] | null {
+  // Fn (the Globe key on a Mac) is no accelerator key: only Yap Yap's own hook sees it.
+  if (combo.some((key) => key.trim().toLowerCase() === 'fn')) return null;
   const keys = new Set(combo.map((key) => {
     if (key === ' ') return 'space';
-    return key.trim().toLowerCase().replace(/^(left|right) (alt|shift|ctrl)$/, '$2');
+    return key.trim().toLowerCase().replace(/^(left|right) (alt|shift|ctrl|meta)$/, '$2');
   }));
   const mapped = [...keys].map((key) => {
     if (key === 'ctrl' || key === 'control') return 'commandorcontrol';

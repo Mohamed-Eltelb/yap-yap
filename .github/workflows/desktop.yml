@@ -30,6 +30,9 @@ jobs:
       - name: Compile Windows helpers (shortcuts and selection)
         if: runner.os == 'Windows'
         run: npm run build:keyhook
+      - name: Compile macOS helper (shortcuts with Fn)
+        if: runner.os == 'macOS'
+        run: npm run build:keyhook:mac
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -43,6 +46,9 @@ jobs:
         run: |
           mount="$RUNNER_TEMP/yapyap"
           hdiutil attach release/*.dmg -nobrowse -mountpoint "$mount" <<< Y
+          helper="$mount/Yap Yap.app/Contents/Resources/yapyap-keys.dylib"
+          test -f "$helper"
+          lipo "$helper" -verify_arch arm64
           # An invalid signature makes macOS call a downloaded app "damaged".
           codesign --verify --deep --strict --verbose=2 "$mount/Yap Yap.app"
           "$mount/Yap Yap.app/Contents/MacOS/Yap Yap" >"$RUNNER_TEMP/app.log" 2>&1 &

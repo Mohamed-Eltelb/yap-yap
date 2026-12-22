@@ -360,7 +360,7 @@ export function ShareModal({ open, onClose, stats, history, onShowToast }: Props
                     <div>
                       <div className="text-[15px] text-[var(--text-primary)] leading-tight">Share on X</div>
                       <div className="text-[12.5px] text-[var(--text-secondary)] mt-1.5 flex items-center gap-1 flex-wrap">
-                        Press <kbd className="yy-keycap !px-1.5 !py-0 text-[11px]">Ctrl</kbd>
+                        Press <kbd className="yy-keycap !px-1.5 !py-0 text-[11px]">{window.yapyap?.platform === 'darwin' ? 'Command' : 'Ctrl'}</kbd>
                         <kbd className="yy-keycap !px-1.5 !py-0 text-[11px]">V</kbd> to paste the image into your post
                       </div>
                     </div>
