@@ -22,6 +22,11 @@ it('reads only a run marker that ends the reply, and only commands a person can 
   // Command Prompt pipe escapes break PowerShell; they are removed, but never inside quotes.
   expect(desktopAssistantRunProposal("[[YAP_RUN:Get-Process ^| Where-Object { $_.Name -eq 'a^|b' } ^| Select-Object Name]]"))
     .toBe("Get-Process | Where-Object { $_.Name -eq 'a^|b' } | Select-Object Name");
+  // One PowerShell inside another, as for Command Prompt: the \" would break it.
+  expect(desktopAssistantRunProposal(String.raw`[[YAP_RUN:PowerShell -Command "Get-ChildItem \"$env:USERPROFILE\Downloads\" -File | Measure-Object"]]`))
+    .toBe(String.raw`Get-ChildItem "$env:USERPROFILE\Downloads" -File | Measure-Object`);
+  expect(desktopAssistantRunProposal("[[YAP_RUN:powershell.exe -NoProfile -Command 'Get-Item ''a b''']]")).toBe("Get-Item 'a b'");
+  for (const kept of ['powershell -Command "a"; Remove-Item "b"', 'powershell -EncodedCommand "abc"', 'powershell -File "a.ps1"']) expect(desktopAssistantRunProposal(`[[YAP_RUN:${kept}]]`)).toBe(kept);
   expect(desktopAssistantRunProposal('Sure: [[YAP_RUN:whoami]] then more')).toBeUndefined();
   expect(desktopAssistantRunProposal('[[YAP_RUN:]]')).toBeUndefined();
   // The panel renders Markdown, so models sometimes quote the command or fence the marker.

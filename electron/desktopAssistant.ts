@@ -1041,7 +1041,7 @@ export function createDesktopAssistant(deps: {
     else if (no) nextTurn('Not run.');
     else {
       // "Yes, but only in Downloads" makes sense only with what was asked.
-      if (turnRequest && session) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: `${question}\n(Not run. The user said something else.)`.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX) });
+      if (turnRequest && session) sendToOwner({ kind: 'remember', session, question: turnRequest.slice(0, 500), answer: `${question}\n(Not run. The next question is what the user said to it: a change to this command, such as another folder, or something new.)`.slice(0, DESKTOP_ASSISTANT_ANSWER_MAX) });
       commandTurn = undefined;
       turnRequest = undefined;
     }
