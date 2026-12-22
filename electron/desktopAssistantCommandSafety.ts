@@ -1,5 +1,5 @@
 /**
- * Whether a PowerShell command only reads information, so "Approve for me" may run it without asking.
+ * Whether a PowerShell command only reads information, so it may run without asking.
  * Deliberately narrow: anything it does not recognise as reading needs approval. A wrong "no" costs
  * one click; a wrong "yes" could change the user's PC.
  */
@@ -66,10 +66,10 @@ export function isReadOnlyDesktopAssistantCommand(command: string): boolean {
   return true;
 }
 
-export type DesktopAssistantCommandApproval = 'ask' | 'safe' | 'full';
+export type DesktopAssistantCommandApproval = 'ask' | 'safe';
 
 export function isDesktopAssistantCommandApproval(value: unknown): value is DesktopAssistantCommandApproval {
-  return value === 'ask' || value === 'safe' || value === 'full';
+  return value === 'ask' || value === 'safe';
 }
 
 const word = (names: string) => new RegExp(`(?:^|[\\s|;({])(?:${names})(?:\\.exe)?(?=$|[\\s|;)}])`, 'i');
@@ -99,12 +99,10 @@ export function reachesAnotherComputer(command: string): boolean {
 }
 
 /**
- * Whether a command the model proposed may run without the user pressing Run. "Approve for me" runs
- * read-only commands that stay on this PC and do not read a file's contents; "Full access" runs
- * everything, as its setting says. Commands written after a web search always ask (see the owner).
+ * Whether a command the model proposed may run without asking: a read-only one that
+ * stays on this PC and does not read a file's contents. Commands written after a web search always ask (see the owner).
  */
 export function runsWithoutApproval(command: string, approval: DesktopAssistantCommandApproval): boolean {
-  if (approval === 'full') return true;
   return approval === 'safe' && isReadOnlyDesktopAssistantCommand(command)
     && ![...readsFileContents, ...reachesNetwork].some(rule => rule.test(command));
 }

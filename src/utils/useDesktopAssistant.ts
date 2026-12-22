@@ -81,10 +81,8 @@ interface AssistantOptions extends AgentOwnerOptions {
   answerProvider?: ProviderConfig;
   /** The model that answers about a screen area, or why there is none. */
   imageModel?: { target: DesktopAssistantImageTarget } | { reason: string };
-  /** The assistant may suggest PowerShell commands; each one is shown for approval before it runs. */
+  /** The assistant may suggest PowerShell commands. The ones that only read run on their own, the others are asked about. */
   commands?: boolean;
-  /** Which proposed commands run without the user pressing Run. */
-  commandApproval?: 'ask' | 'safe' | 'full';
   /** The user's dictionary, so names like "Typeless" are heard and spelled their way. */
   dictionaryWords?: string[];
   /** How long earlier exchanges are remembered: the same as History. */
@@ -127,7 +125,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         ({ ...(said[i] ? { said: said[i] } : {}), ...(!forTask ? {} : fromScreen ? { task: 'done' as const } : DROPPED.test(answer) ? { task: 'dropped' as const } : {}), question, answer: fromScreen && i < history.length - RECENT ? 'I worked on this on the screen.' : answer }));
     };
     /** What the screen says could steer a command, like a web page could, so one always waits for the user then. */
-    const commandApproval = () => (history.slice(-RECENT).some(entry => entry.fromScreen) ? 'ask' : latest.current.commandApproval ?? 'ask');
+    const commandApproval = () => (history.slice(-RECENT).some(entry => entry.fromScreen) ? 'ask' : 'safe');
     const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current, () => previous(true));
     /** Hears what is said between the end of a request and the end of its task. */
     const ears = createDesktopAssistantEars(() => latest.current, text => {
@@ -184,7 +182,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         else {
           current.transcript = text;
           current.phase = 'awaiting';
-          bridge?.ownerUpdate({ id: current.id, phase: 'transcribed', text, approval: latest.current.commandApproval ?? 'ask' });
+          bridge?.ownerUpdate({ id: current.id, phase: 'transcribed', text, approval: 'safe' });
         }
       } catch {
         if (turn === current && !current.abort.signal.aborted) reportError(current.id, 'failed');
@@ -210,7 +208,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         bridge?.ownerUpdate({ id, phase: 'listening' });
         bridge?.ownerUpdate({ id, phase: 'thinking' });
         ears.start();
-        bridge?.ownerUpdate({ id, phase: 'transcribed', text: leftOver, approval: latest.current.commandApproval ?? 'ask' });
+        bridge?.ownerUpdate({ id, phase: 'transcribed', text: leftOver, approval: 'safe' });
         return;
       }
       if (!picked.provider || !PROVIDER_CATALOG[picked.provider.id]?.supportsStt || !isProviderConfigured(picked.provider)) {

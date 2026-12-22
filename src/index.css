@@ -3022,15 +3022,6 @@ html.dark .yy-personalization-options > div {
   }
 }
 
-/* Full access runs commands that can change or delete things: its name is in red. */
-.yy-style-choice[data-risky] strong {
-  color: #b91c1c;
-}
-
-html.dark .yy-style-choice[data-risky] strong {
-  color: #fca5a5;
-}
-
 /* Snippets: the phrase to say, then the saved text it inserts. */
 .yy-snippet-grid {
   grid-template-columns: minmax(0, 1fr);

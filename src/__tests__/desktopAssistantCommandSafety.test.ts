@@ -57,24 +57,22 @@ it.each([
   expect(isReadOnlyDesktopAssistantCommand(command)).toBe(false);
 });
 
-it('runs everything with Full access, nothing on its own with Ask', () => {
-  expect(runsWithoutApproval('Remove-Item x', 'full')).toBe(true);
+it('runs only what reads on its own, and nothing with Ask', () => {
   expect(runsWithoutApproval('Remove-Item x', 'safe')).toBe(false);
   expect(runsWithoutApproval('ipconfig', 'safe')).toBe(true);
   expect(runsWithoutApproval('ipconfig', 'ask')).toBe(false);
 });
 
-it('keeps file contents out of Approve for me, without calling them a change', () => {
+it('keeps file contents out of what runs on its own, without calling them a change', () => {
   for (const command of ['Get-Content C:/Users/me/notes.txt', 'gc notes.txt', 'cat notes.txt', 'type notes.txt', 'Get-ChildItem | Get-Content']) {
     expect(isReadOnlyDesktopAssistantCommand(command)).toBe(true);
     expect(runsWithoutApproval(command, 'safe')).toBe(false);
-    expect(runsWithoutApproval(command, 'full')).toBe(true);
   }
   // "Content" inside another word or a path is not a file read.
   expect(runsWithoutApproval('Get-ChildItem C:/Content', 'safe')).toBe(true);
 });
 
-it('keeps other file reads out of Approve for me', () => {
+it('keeps other file reads out of what runs on its own', () => {
   for (const command of ['Select-String -Path C:/Users/me/notes.txt -Pattern bank', 'Get-ChildItem C:/Users/me | Select-String bank', 'Format-Hex C:/Users/me/key.bin']) {
     expect(runsWithoutApproval(command, 'safe')).toBe(false);
   }
@@ -82,23 +80,17 @@ it('keeps other file reads out of Approve for me', () => {
   expect(runsWithoutApproval('ipconfig | Select-String IPv4', 'safe')).toBe(true);
 });
 
-it('asks before anything that reaches another machine in Approve for me', () => {
+it('asks before anything that reaches another machine', () => {
   for (const command of ['ping example.com', 'nslookup data.example.com', 'Resolve-DnsName data.example.com', 'Test-Connection example.com',
     'Test-NetConnection example.com -Port 443', 'winget search firefox', "Get-ChildItem '\\\\server\\share'", 'Get-ChildItem //server/share',
     'Get-Service -ComputerName server']) {
     expect(runsWithoutApproval(command, 'safe')).toBe(false);
-    expect(runsWithoutApproval(command, 'full')).toBe(true);
   }
   expect(isReadOnlyDesktopAssistantCommand('ping example.com')).toBe(true);
   expect(reachesAnotherComputer('ping example.com')).toBe(true);
   expect(reachesAnotherComputer('ipconfig /all')).toBe(false);
   expect(runsWithoutApproval('winget list', 'safe')).toBe(true);
   expect(runsWithoutApproval('Get-ChildItem $env:LOCALAPPDATA', 'safe')).toBe(true);
-});
-
-it('makes Approve for me and Full access different', () => {
-  expect(runsWithoutApproval('Stop-Process -Name notepad', 'safe')).toBe(false);
-  expect(runsWithoutApproval('Stop-Process -Name notepad', 'full')).toBe(true);
 });
 
 it('treats only a path that starts with \\\\ as another computer, not a doubled backslash in a local path', () => {

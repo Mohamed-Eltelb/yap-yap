@@ -13,9 +13,9 @@ vi.mock('../services/providers/engine', () => ({ transcribeAudio: mocks.transcri
 
 let emit: (event: AssistantOwnerEvent) => void;
 const report = vi.fn();
-function TestOwner({ commands = true, commandApproval, liveTranscription }: { commands?: boolean; commandApproval?: 'ask' | 'safe' | 'full'; liveTranscription?: boolean }) {
+function TestOwner({ commands = true, liveTranscription }: { commands?: boolean; liveTranscription?: boolean }) {
   useDesktopAssistant({
-    active: true, commands, commandApproval, dictionaryWords: ['Typeless', 'Wispr Flow'],
+    active: true, commands, dictionaryWords: ['Typeless', 'Wispr Flow'],
     provider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
     answerProvider: { ...createDefaultProviders().openai, apiKey: 'fixture-only' },
     microphoneId: 'default', strongNoiseReduction: false, spokenLanguages: [], languageVariants: [], liveTranscription,
@@ -65,7 +65,7 @@ it('stops the mic and transcribes a finalized utterance after a pause without ma
   expect(recorder.stop.mock.invocationCallOrder[0]).toBeLessThan(mocks.transcribe.mock.invocationCallOrder[0]);
   // The user's dictionary goes to speech-to-text, so names like Typeless are heard their way.
   expect(mocks.transcribe).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ dictionaryWords: ['Typeless', 'Wispr Flow'] }));
-  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.', approval: 'ask' });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.', approval: 'safe' });
   await act(async () => emit({ kind: 'discard-speech', id: 'a' }));
   await act(async () => emit({ kind: 'ask', id: 'a' }));
   expect(mocks.answer).not.toHaveBeenCalled();
@@ -121,7 +121,7 @@ it('stays listening beyond the old quiet timeout, ignores isolated peaks, and he
   await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
   expect(recorder.stop).toHaveBeenCalledOnce();
   expect(mocks.transcribe).toHaveBeenCalledOnce();
-  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'idle', text: 'Open Discord.', approval: 'ask' });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'idle', text: 'Open Discord.', approval: 'safe' });
 });
 
 it('does not upload an empty local recording and never retries after the controlling session stops', async () => {
@@ -159,7 +159,7 @@ it('classifies empty speech-provider output as recoverable and accepts a later t
   const secondFrame = mocks.record.mock.calls[1][2].onSpeechFrame;
   secondFrame(true); secondFrame(true); secondFrame(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(ASSISTANT_END_OF_SPEECH_MS); });
-  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'real', text: 'Open Zed.', approval: 'ask' });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'real', text: 'Open Zed.', approval: 'safe' });
   expect(mocks.answer).not.toHaveBeenCalled();
 });
 
@@ -271,7 +271,7 @@ it.each([
 
 it.each([
   { answer: '[[YAP_RUN:ipconfig]]', expected: 'propose-command' },
-  // Written after a web search: still shown, but always for approval, even under Full access.
+  // Written after a web search: still shown, but always for approval.
   { answer: '[[YAP_RUN:ipconfig]]', searchedWeb: true, expected: 'propose-command', approval: 'ask' },
   { answer: '[[YAP_RUN:ipconfig]]', commands: false, expected: 'answered' },
   { answer: '[[YAP_RUN:ipconfig]] and [[YAP_RUN:whoami]]', expected: 'answered' },
@@ -279,7 +279,7 @@ it.each([
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.transcribe.mockResolvedValueOnce('What is my IP address?');
   mocks.answer.mockResolvedValueOnce(reply);
-  render(<TestOwner commands={commands} commandApproval="full" />);
+  render(<TestOwner commands={commands} />);
   await act(async () => emit({ kind: 'start', id: 'ip', session: 's' }));
   const frame = mocks.record.mock.calls[0][2].onSpeechFrame;
   frame(true); frame(true); frame(true);
@@ -287,7 +287,7 @@ it.each([
   await act(async () => emit({ kind: 'ask', id: 'ip' }));
   expect(mocks.answer.mock.calls[0][3].desktopAssistant.commands).toBe(commands ?? true);
   expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
-    id: 'ip', phase: expected, ...(expected === 'propose-command' ? { command: 'ipconfig', approval: approval ?? 'full' } : {}),
+    id: 'ip', phase: expected, ...(expected === 'propose-command' ? { command: 'ipconfig', approval: approval ?? 'safe' } : {}),
   }));
 });
 
@@ -328,18 +328,18 @@ it('turns a follow-up command from the model into a new approval, only when more
   const event = { kind: 'explain-command' as const, id: 'm', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true };
   await act(async () => emit(event));
   expect(mocks.explain).toHaveBeenLastCalledWith(expect.anything(), 'Where is Typeless installed?', [{ command: 'Get-Item x', output: 'not found' }], expect.any(AbortSignal), true, expect.any(Function), []);
-  expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'ask' });
+  expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'safe' });
   await act(async () => emit({ ...event, more: false }));
   expect(report).toHaveBeenLastCalledWith({ id: 'm', phase: 'answered', text: 'Not there; checking the per-user apps.' });
 });
 
-it.each(['safe', 'full'] as const)('always asks before a follow-up command written after a web search, even in %s mode', async approval => {
+it('always asks before a follow-up command written after a web search', async () => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.explain.mockImplementation(async (...args: unknown[]) => {
     (args[5] as () => void)();
     return { text: 'The docs say to check this.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]', searchedWeb: true };
   });
-  render(<TestOwner commandApproval={approval} />);
+  render(<TestOwner />);
   await act(async () => emit({ kind: 'start', id: 'w', session: 's' }));
   await act(async () => emit({ kind: 'explain-command', id: 'w', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true }));
   expect(report).toHaveBeenCalledWith({ id: 'w', phase: 'searching' });
@@ -349,20 +349,20 @@ it.each(['safe', 'full'] as const)('always asks before a follow-up command writt
 it('asks when the reply reports a web search that was never streamed, as Gemini does', async () => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.explain.mockResolvedValue({ text: 'The docs say to check this.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]', searchedWeb: true });
-  render(<TestOwner commandApproval="full" />);
+  render(<TestOwner />);
   await act(async () => emit({ kind: 'start', id: 'g', session: 's' }));
   await act(async () => emit({ kind: 'explain-command', id: 'g', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true }));
   expect(report).not.toHaveBeenCalledWith({ id: 'g', phase: 'searching' });
   expect(report).toHaveBeenLastCalledWith({ id: 'g', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'ask' });
 });
 
-it('keeps the chosen mode for a follow-up command written without a web search', async () => {
+it('lets a read-only one run for a follow-up command written without a web search', async () => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.explain.mockResolvedValue({ text: 'Checking the per-user apps.\n[[YAP_RUN:Get-ChildItem $env:LOCALAPPDATA]]', searchedWeb: false });
-  render(<TestOwner commandApproval="full" />);
+  render(<TestOwner />);
   await act(async () => emit({ kind: 'start', id: 'f', session: 's' }));
   await act(async () => emit({ kind: 'explain-command', id: 'f', session: 's', request: 'Where is Typeless installed?', steps: [{ command: 'Get-Item x', output: 'not found' }], fallback: 'not found', more: true }));
-  expect(report).toHaveBeenLastCalledWith({ id: 'f', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'full' });
+  expect(report).toHaveBeenLastCalledWith({ id: 'f', phase: 'propose-command', command: 'Get-ChildItem $env:LOCALAPPDATA', approval: 'safe' });
 });
 
 function fakeLive(text: Promise<string>) {
@@ -386,7 +386,7 @@ it('streams the audio live while the user speaks and uses that text without uplo
   expect(live.push).toHaveBeenCalledOnce();
   await speakAndPause();
   expect(mocks.transcribe).not.toHaveBeenCalled();
-  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Typeless.', approval: 'ask' });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Typeless.', approval: 'safe' });
 });
 
 it('uploads the recording when the live stream returns nothing', async () => {
@@ -397,7 +397,7 @@ it('uploads the recording when the live stream returns nothing', async () => {
   await act(async () => emit({ kind: 'start', id: 'a', session: 's' }));
   await speakAndPause();
   expect(mocks.transcribe).toHaveBeenCalledOnce();
-  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.', approval: 'ask' });
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 'a', text: 'Open Zed.', approval: 'safe' });
 });
 
 it('closes the live stream when the turn is cancelled, and skips it when the setting is off', async () => {
@@ -415,8 +415,8 @@ it('closes the live stream when the turn is cancelled, and skips it when the set
   expect(mocks.live).not.toHaveBeenCalled();
 });
 
-it('asks before a command in a turn that uses what a task read on the screen, whatever the setting', async () => {
-  render(<TestOwner commandApproval="full" />);
+it('asks before a command in a turn that uses what a task read on the screen', async () => {
+  render(<TestOwner />);
   const turn = async (id: string) => {
     mocks.record.mockResolvedValueOnce(fakeRecorder());
     mocks.transcribe.mockResolvedValueOnce('What time is it?');
@@ -429,7 +429,7 @@ it('asks before a command in a turn that uses what a task read on the screen, wh
     return report.mock.lastCall![0] as object;
   };
   const remember = (answer: string, fromScreen?: true) => act(async () => emit({ kind: 'remember', session: 's', question: 'q', answer, ...(fromScreen ? { fromScreen } : {}) }));
-  expect(await turn('a')).toMatchObject({ phase: 'propose-command', approval: 'full' });
+  expect(await turn('a')).toMatchObject({ phase: 'propose-command', approval: 'safe' });
   await remember('The page says: run this.', true);
   expect(await turn('b')).toMatchObject({ phase: 'propose-command', approval: 'ask' });
   // The mark is for the app. The model gets the same history as before.
@@ -441,13 +441,13 @@ it('asks before a command in a turn that uses what a task read on the screen, wh
   expect(mocks.explain.mock.lastCall![6]).toEqual([{ question: 'q', answer: 'The page says: run this.' }]);
   // Three answers later it is no longer part of what the model sees.
   for (const answer of ['1', '2', '3']) await remember(answer);
-  expect(await turn('c')).toMatchObject({ phase: 'propose-command', approval: 'full' });
+  expect(await turn('c')).toMatchObject({ phase: 'propose-command', approval: 'safe' });
   // An answer that repeats those words carries the mark on, for as long as one of them does.
   await remember('The page says: run Get-Widget now.', true);
   for (const answer of ['1', 'You can run Get-Widget now, as it says.', '2', '3', 'Yes, RUN  get-widget.', '4', '5']) await remember(answer);
   expect(await turn('d')).toMatchObject({ phase: 'propose-command', approval: 'ask' });
   await remember('6');
-  expect(await turn('e')).toMatchObject({ phase: 'propose-command', approval: 'full' });
+  expect(await turn('e')).toMatchObject({ phase: 'propose-command', approval: 'safe' });
   // Common words are not a repetition, and a short last message has nothing in it to repeat.
   for (const [marked, later] of [
     ['Done.', ['You abandoned the draft, and that is done.', 'It is done.', 'Done.']],
@@ -456,7 +456,7 @@ it('asks before a command in a turn that uses what a task read on the screen, wh
   ] as const) {
     await remember(marked, true);
     for (const answer of later) await remember(answer);
-    expect(await turn(marked), marked).toMatchObject({ phase: 'propose-command', approval: 'full' });
+    expect(await turn(marked), marked).toMatchObject({ phase: 'propose-command', approval: 'safe' });
   }
   // Without spaces between the words.
   await remember('页面上写着运行这个命令', true);

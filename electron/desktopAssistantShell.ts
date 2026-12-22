@@ -28,7 +28,7 @@ export type DesktopAssistantShellDeps = {
   killTree?: (pid: number) => void;
   timeoutMs?: number;
   /**
-   * An "Approve for me" run: re-checked as one it may run on its own, loading modules only from folders
+   * A run without asking: re-checked as one it may run on its own, loading modules only from folders
    * that need administrator rights to change (PowerShell's own and Program Files, where Windows keeps
    * PackageManagement's Get-Package), never from the user's Documents.
    */

@@ -100,12 +100,12 @@ export type AssistantOwnerUpdate =
   | { phase: 'propose-app'; id: string; name: string }
   | { phase: 'highlight'; id: string; label: string }
   | { phase: 'picked-control'; id: string; name?: string }
-  /** `approval` is the user's setting: ask for each command, run read-only ones on their own, or run all. */
-  | { phase: 'propose-command'; id: string; command: string; approval?: 'ask' | 'safe' | 'full' }
+  /** `approval`: run a read-only command on its own ("safe"), or ask in any case, as after a web search. */
+  | { phase: 'propose-command'; id: string; command: string; approval?: 'ask' | 'safe' }
   | { phase: 'mark-screen'; id: string }
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }
-  /** `approval` is the user's setting for what runs without a card: see propose-command. */
+  /** `approval`: what runs without a card, see propose-command. */
   /** Whether this page can run tasks, and where they would go. Main starts nothing without it. */
   | { phase: 'agent-setting'; on: boolean; destinations?: AgentDestinations }
   /** The model says the request is an on-screen task. `task` is a fresh id; the task itself is always the user's own words. */
@@ -118,7 +118,7 @@ export type AssistantOwnerUpdate =
   | { phase: 'task-heard'; id: string; task: string; text: string }
   | { phase: 'answer-checked'; id: string; yes: boolean }
   | { phase: 'agent-reply'; id: string; task: string; step: string; text?: string }
-  | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' | 'full' };
+  | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' };
 
 export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'accept-offer' | 'mark-screen' | 'drop-attachment' | 'stop-task';
 

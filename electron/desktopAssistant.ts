@@ -93,7 +93,7 @@ export function createDesktopAssistant(deps: {
   let commandAbort: AbortController | undefined;
   let lastExternalWindow: string | undefined;
   let commandTurn: CommandTurn | undefined;
-  /** The user's approval setting for this turn. Opening an installed app only launches it, so it needs no card unless it is "ask". */
+  /** What this turn may do without asking. Opening an installed app only launches it, so it needs no card unless it is "ask". */
   let turnApproval: DesktopAssistantCommandApproval = 'ask';
   /** What the user asked this turn, so a control can be picked by description. */
   let turnRequest: string | undefined;
@@ -1099,7 +1099,7 @@ export function createDesktopAssistant(deps: {
     return false;
   }
 
-  /** `vetted`: an "Approve for me" run, which the shell re-checks as read-only and runs with system modules only. */
+  /** `vetted`: a run without asking, which the shell re-checks as read-only and runs with system modules only. */
   async function runApprovedCommand(id: string, command: string, vetted = false) {
     const turn = currentCommandTurn(id);
     if (!turn || !canAttemptCommand(turn, command)) return;
@@ -1392,7 +1392,7 @@ export function createDesktopAssistant(deps: {
       const approval = isDesktopAssistantCommandApproval(msg.approval) ? msg.approval : 'ask';
       const turn = currentCommandTurn(id);
       if (!turn || (command && !canAttemptCommand(turn, command))) return;
-      if (command && runsWithoutApproval(command, approval)) void runApprovedCommand(id, command, approval === 'safe');
+      if (command && runsWithoutApproval(command, approval)) void runApprovedCommand(id, command, true);
       else if (command) void confirmAloud(id, { shell: command });
       else nextTurn('I couldn’t show that command clearly, so it won’t run. Ask for a shorter, plain command.');
     } else if (msg.phase === 'transcribed-more' && currentThinkingTurn(id) && working === 'answering' && turnRequest
