@@ -572,6 +572,13 @@ describe('deleting one of several', () => {
     expect([t.driver.act.mock.calls.length, t.hooks.ask.mock.calls.length]).toEqual([acts, asks]);
   });
 
+  it('stops once the one file they meant is gone, without asking the AI what is next', async () => {
+    const t = setup([del, click('e1'), del, done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('List.txt'), picked('List.txt'), picked('Hard.txt')) }, hooks: { asked: vi.fn(async () => NOT_ASKED) } });
+    t.hooks.decide.mockReset().mockResolvedValueOnce(del).mockResolvedValue(JSON.stringify({ action: 'wait', seconds: 0 }));
+    expect(await t.run()).toMatchObject({ outcome: 'done', message: '“List.txt” is deleted.' });
+    expect(t.driver.act.mock.calls.filter(([a]) => a.action === 'keys')).toHaveLength(1);
+  });
+
   it('still checks a plain “delete this” when another file is selected by then', async () => {
     const t = setup([click('e2'), del, done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('List.txt'), picked('Hard.txt')) }, hooks: { asked: vi.fn(async () => NOT_ASKED) } });
     t.hooks.decide.mockReset().mockResolvedValueOnce(JSON.stringify({ action: 'wait', seconds: 0 })).mockResolvedValueOnce(del).mockResolvedValue(done('ok'));

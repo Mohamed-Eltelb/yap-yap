@@ -586,6 +586,7 @@ export async function runDesktopAssistantAgent(
     /** How often the model wanted to press something that would have done the opposite of what it said. */
     let soAlready = 0;
     /** The last press, when the model said that it completes the task. */
+    let removing: { name: string; hwnd: string; heard: readonly AgentHeard[] | undefined } | undefined;
     let finishing: { pressed: AgentElement; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined ; seen: AgentObservation} | undefined;
     /** The window that the task works in. */
     let home: { hwnd: string; process: string; app: string } | undefined;
@@ -669,6 +670,11 @@ export async function runDesktopAssistantAgent(
       }
 
       // The screen proves it, so nobody has to ask the model whether the press worked. Without a proof the model looks.
+      // All they asked for was this one file, and it is gone. Models have gone on to the next one.
+      if (removing && hooks.heard?.() !== removing.heard) removing = undefined;
+      if (removing && current.window.hwnd === removing.hwnd && current.elements.length && !current.elements.some((e) => e.name === removing!.name)) {
+        return result('done', `“${askedName(removing.name)}” is deleted.`);
+      }
       if (finishing) {
         const { pressed: past, message, hwnd, heard, seen: finishedFrom } = finishing;
         finishing = undefined;
@@ -1003,6 +1009,7 @@ export async function runDesktopAssistantAgent(
         if (action.action === 'type') edited = replaced ? { from: replaced, to: action.text } : behind.trim() ? { from: behind, to: behind + action.text } : undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
         if (sure && deletes(action, current)) deleted = { process: current.window.process, windows: new Set([current.window.hwnd, ...current.windows.map((w) => w.hwnd)]), step: steps, names: actsOn(action, current) };
+        if (sure && isPlainDelete(action, current, [task, ...said.slice(1)], theirs)) removing = { name: theirs![0], hwnd: current.window.hwnd, heard: hooks.heard?.() };
         if (action.action === 'zoom' && !action.keep && !said.some((words) => ASKS_FOR_ZOOM.test(words))) {
           zoomed = { seen: current, by: (zoomed?.seen.window.hwnd === current.window.hwnd ? zoomed.by : 0) + (action.direction === 'in' ? 1 : -1) * AGENT_ZOOM_STEPS };
         }
