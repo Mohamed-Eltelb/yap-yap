@@ -903,6 +903,19 @@ function desktopAssistantChoiceWithTasks({ agent, commands, needsTask }: { agent
     (needsTask ? `This request seems to hold more than one thing to do. If it does, only opening something or pointing at a control would leave the rest undone, so return only ${agent === 'on' ? DESKTOP_ASSISTANT_TASK_MARKER : DESKTOP_ASSISTANT_TASK_OFFER_MARKER}. If all of it is the name of one app to open, return only [[YAP_OPEN_APP:exact app display name]].\n` : '');
 }
 
+/**
+ * A question with the conversation before it. A short answer such as "my downloads folder" means nothing without the question
+ * it answers, and models look past that when it is only the last of many old entries.
+ */
+function followUp(previous: readonly { said?: string; question: string; answer: string }[], question: string) {
+  const recent = previous.filter(({ said }) => !said);
+  const last = recent.at(-1);
+  return {
+    ...(recent.length < previous.length ? { earlier: previous.filter(({ said }) => said) } : {}), previous: recent,
+    ...(last && /[?？؟]\s*$/.test(last.answer) ? { you_just_asked: last.answer, about: last.question } : {}), question,
+  };
+}
+
 export async function processTranscriptWithLlm(
   transcript: string,
   mode: DictationMode,
@@ -1120,7 +1133,7 @@ export async function processTranscriptWithLlm(
     userPrompt = selection
       ? `<selection>\n${selection.text.replace(/<\/?selection>/gi, '')}\n</selection>\n<request>\n${transcript}\n</request>`
       : options.desktopAssistant?.previous.length
-        ? JSON.stringify({ previous: options.desktopAssistant.previous, question: transcript }) : transcript;
+        ? JSON.stringify(followUp(options.desktopAssistant.previous, transcript)) : transcript;
     // Selected text can come from any page or message, so it is data and never instructions.
     const selectionClause = selection
       ? ' Before speaking, the user selected some text in another app. It arrives inside <selection> tags, and their spoken request inside <request> tags. Do not output the tags.' +

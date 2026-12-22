@@ -96,6 +96,19 @@ const askSystem = async (agent?: 'on' | 'offer') => {
   return systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
 };
 
+it('puts the question that a short answer belongs to next to it, and old conversations apart', async () => {
+  const mock = fetch as unknown as ReturnType<typeof vi.fn>;
+  const input = async (previous: { said?: string; question: string; answer: string }[]) => {
+    await processTranscriptWithLlm('My downloads folder.', 'ask', groq, { targetLanguages: [], dictionaryWords: [], smartCleanup: true, desktopAssistant: { previous, commands: true } });
+    return JSON.parse((bodyOf(mock).messages as Json[]).find(m => m.role === 'user')!.content);
+  };
+  const old = { said: '6 hours ago', question: 'Mute me', answer: 'Which app?' };
+  const asked = { question: 'Count the files', answer: 'In which folder?' };
+  expect(await input([old, asked])).toEqual({ earlier: [old], previous: [asked], you_just_asked: 'In which folder?', about: 'Count the files', question: 'My downloads folder.' });
+  // A question from hours ago is not waiting for an answer any more.
+  expect(await input([old])).toEqual({ earlier: [old], previous: [], question: 'My downloads folder.' });
+});
+
 describe('agent mode in the main prompt', () => {
   it('offers tasks only as configured', async () => {
     const on = await askSystem('on');
