@@ -18,7 +18,7 @@ export type AskedStep = {
   /** Every item the key acts on, when it is not just the one in `control`. */
   items?: string[];
   /** What stands in the window's text fields: a press can send it. One that can't be read says so. */
-  fields?: { name: string; text: string; focused?: true }[];
+  fields?: { name: string; text: string; before?: string; focused?: true }[];
   types?: string;
   /** What the assistant itself says the step brings about. Only there when code cannot name what is pressed. */
   says?: string;
@@ -132,6 +132,18 @@ function isPlanted(text: string | undefined, said: readonly string[]): boolean {
   return [...judgedText(text).matchAll(PLANTED)].some(([words]) => !own.some((entry) => entry.includes(words.toLowerCase())));
 }
 
+/** The step with what a field held before its text was replaced: "Gamers" alone does not show that "Lazy" was taken out of a name. */
+export function withEdit(step: AskedStep, edit: { from: string; to: string } | undefined, said: readonly string[]): AskedStep {
+  const to = edit && shown(edit.to, TEXT_CHARS);
+  if (!edit || isPlanted(edit.from, said) || !step.fields?.some((field) => field.text === to)) return step;
+  return {
+    ...step,
+    // "Press Enter" alone reads like a part of changing the text.
+    does: /^press (?:\w+\+)*enter in /i.test(step.does) ? `${step.does}, which sends a message, saves a name or runs a search` : step.does,
+    fields: step.fields.map((field) => (field.text === to ? { ...field, before: shown(edit.from, TEXT_CHARS) } : field)),
+  };
+}
+
 /** Turkish says "don't" with two letters at the end of the verb: "sil" is delete and "silme" is don't. Models overlook it. */
 const TURKISH_DONT = /^(?=.*[ığşİĞŞ]).*\p{L}(?:me|ma)(?:y[iı]n(?:[iı]z)?)?[.!]?\s*$/iu;
 
@@ -228,7 +240,7 @@ function knownStep(action: AgentAction, observation: AgentObservation): AskedSte
 
   const breaks = action.action === 'type' && /[\r\n\t\u2028\u2029\u0085\u000b\u000c]/.test(action.text);
   const does = action.action === 'type'
-    ? `type text into the field${breaks ? ', with line breaks or tabs in it, which can send it' : ''}`
+    ? `${action.replace ? 'replace the text in' : 'type text into'} the field${breaks ? ', with line breaks or tabs in it, which can send it' : ''}`
     : pressDoes(action, target, observation);
   if (!does) return undefined;
 

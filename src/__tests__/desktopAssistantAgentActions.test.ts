@@ -69,6 +69,26 @@ describe('parseAgentAction', () => {
     expect(parseAgentAction('{"action":"switch_to","window":"w1"}', o)).toEqual({ action: { action: 'switch_to', window: 'w1' } });
   });
 
+  it('asks what becomes of the text in a field, and replaces only what the model has seen', () => {
+    const at = (more: object) => ({ window: { hwnd: '1', title: 'T', process: 'Discord' }, windows: [], elements: [{ id: 'e1', stamp: 's', kind: 'Edit', name: 'Group name', bounds: { left: 0, top: 0, right: 9, bottom: 9 }, editable: true, focused: true, ...more }] }) as AgentObservation;
+    const type = (more: object, replace?: unknown) => parseAgentAction(JSON.stringify({ action: 'type', element: 'e1', text: 'Unemployed', ...(replace !== undefined ? { replace } : {}) }), at(more));
+    expect(type({ value: 'Unemployed people' })).toMatchObject({ error: expect.stringContaining('"replace"') });
+    expect(type({ value: 'Unemployed people' }, 'yes')).toHaveProperty('error');
+    expect(type({ value: 'Unemployed people' }, true)).toMatchObject({ action: { action: 'type', replace: true } });
+    expect(type({ value: 'Unemployed people' }, false)).toMatchObject({ action: { action: 'type' } });
+    for (const empty of [{}, { value: '' }, { value: '\ufeff\n' }]) expect(type(empty)).toHaveProperty('action');
+    // It sees all of a long text in the field it is in, and only the beginning elsewhere.
+    const long = 'word '.repeat(300);
+    expect(type({ value: long }, true)).toHaveProperty('action');
+    expect(modelObservation(at({ value: long })).elements[0]).toMatchObject({ value: long });
+    expect(type({ value: long, focused: undefined }, true)).toMatchObject({ error: expect.stringContaining('Click into the field first') });
+    expect(modelObservation(at({ value: long, focused: undefined })).elements[0]).toHaveProperty('more');
+    for (const part of [{ value: 'x'.repeat(4001) }, { value: 'x', valueCut: true }, { value: 'card 4111 1111 1111 1111' }]) {
+      expect(type(part, true)).toMatchObject({ error: expect.stringContaining('would lose text') });
+      expect(type(part, false)).toHaveProperty('action');
+    }
+  });
+
   it('never throws and checks the type of every field', () => {
     for (const reply of ['[]', 'null', '7', '"x"', '{}', '{"action":5}', '{"action":"click"}', '{"action":"click","element":3}',
       '{"action":"click","element":"e3","risky":"no"}',

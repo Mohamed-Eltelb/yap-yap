@@ -27,8 +27,8 @@ it('repeats only keys that send and delete nothing', () => {
 
 it('plans ahead only what needs no new look', () => {
   // The Enter carries what it brings about, so that it is judged like any other.
-  expect(reply(call('type_text', { element: 'e5', text: 'hi', press_enter: true, effect: 'Send the message', risky: true }))).toEqual({
-    action: 'type', element: 'e5', text: 'hi', next: [{ action: 'keys', combo: 'enter', english: 'Enter', effect: 'Send the message', risky: true }] });
+  expect(reply(call('type_text', { element: 'e5', text: 'hi', replace: true, press_enter: true, effect: 'Send the message', risky: true }))).toEqual({
+    action: 'type', element: 'e5', text: 'hi', replace: true, next: [{ action: 'keys', combo: 'enter', english: 'Enter', effect: 'Send the message', risky: true }] });
   const pressed = call('click', { element: 'e1' });
   expect(reply(pressed, call('type_text', { text: 'a' }), pressed, call('type_text', { text: 'b' })).next).toEqual([{ action: 'type', text: 'a' }]);
   expect(reply(pressed, call('type_text', { element: 'e2', text: 'a' }))).not.toHaveProperty('next');

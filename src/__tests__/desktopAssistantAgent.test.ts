@@ -3,7 +3,7 @@ import {
   AGENT_DECISION_MS,
   AGENT_MAX_MS,
   AGENT_MAX_STEPS,
-  runDesktopAssistantAgent,
+  runDesktopAssistantAgent, whatChanged,
   type AgentActResult,
   type AgentDriver,
   type AgentHeard,
@@ -598,14 +598,60 @@ describe('runDesktopAssistantAgent', () => {
 
   describe('steps planned ahead', () => {
     const field: AgentObservation = { ...page, elements: [el({ id: 'e1', name: 'Notes', editable: true, focused: true, value: 'x' })] };
-    const plan = (next: object[]) => JSON.stringify({ action: 'type', element: 'e1', text: 'a', next });
+    const plan = (next: object[]) => JSON.stringify({ action: 'type', element: 'e1', text: ' a', replace: false, next });
 
     it('carries them out without asking the AI again, each after a new look', async () => {
-      const t = setup([plan([{ action: 'keys', combo: 'tab' }, { action: 'type', text: 'b' }]), done('ok')], { observation: field });
+      const t = setup([plan([{ action: 'keys', combo: 'tab' }, { action: 'type', text: ' b', replace: false }]), done('ok')], { observation: field });
       await expect(t.run()).resolves.toMatchObject({ outcome: 'done', steps: 4 });
       expect(t.hooks.decide).toHaveBeenCalledTimes(2);
       expect(t.driver.observe).toHaveBeenCalledTimes(4);
       expect(t.driver.act).toHaveBeenCalledTimes(3);
+    });
+
+    it('says which words of a long text changed', () => {
+      expect(whatChanged('Please anser when you have time', 'Please answer when you have time')).toBe('“anser” became “answer”, and the rest is as it was');
+      expect(whatChanged('Lazy Gamers', 'Gamers')).toBe('“Lazy” is gone, and the rest is as it was');
+      expect(whatChanged('See you', 'See you soon')).toBe('“soon” is new, and the rest is as it was');
+      expect(whatChanged('a a', 'a')).toBe('“a” is gone, and the rest is as it was');
+      expect(whatChanged('same', 'same')).toBe('The text is the same as before');
+    });
+
+    it('sends nothing that stands right behind the old text without a space', async () => {
+      const add = (text: string) => setup([JSON.stringify({ action: 'type', element: 'e1', text, replace: false, next: [{ action: 'keys', combo: 'tab' }] }), done('ok')], { observation: field });
+      const glued = add('bring snacks');
+      await glued.run();
+      expect(glued.driver.act).toHaveBeenCalledOnce();
+      expect(glued.hooks.decide.mock.calls[1][1][0].outcome).toContain('right behind “x” without a space');
+      const spaced = add(', bring snacks');
+      await spaced.run();
+      expect(spaced.driver.act).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows the check what a name was before it was changed', async () => {
+      const asked = vi.fn<NonNullable<AgentHooks['asked']>>(async () => JSON.stringify({ verdict: 'not_asked', words: '' }));
+      let value = 'Lazy Gamers';
+      const named = (): AgentObservation => ({ ...page, elements: [el({ id: 'e1', kind: 'Edit', name: 'Group Name', editable: true, focused: true, value }), el({ id: 'e2', kind: 'Button', name: 'Save' })] });
+      const t = setup([JSON.stringify({ action: 'type', element: 'e1', text: 'Gamers', replace: true }), JSON.stringify({ action: 'click', element: 'e2', effect: 'Save the name', risky: true }), done('ok')], {
+        driver: { observe: vi.fn(async () => named()), act: vi.fn(async (a: AgentAction) => { if (a.action === 'type') value = a.text; return { ok: true } as const; }) }, hooks: { asked } });
+      await t.run();
+      expect(asked.mock.calls[0][0].step.fields).toEqual([{ name: 'Group Name', text: 'Gamers', before: 'Lazy Gamers', focused: true }]);
+    });
+
+    it('never replaces text that the model had not seen when it planned to', async () => {
+      const t = setup([JSON.stringify({ action: 'keys', combo: 'tab', next: [{ action: 'type', text: 'b', replace: true }, { action: 'keys', combo: 'enter' }] }), done('ok')], { observation: field });
+      await t.run();
+      expect(t.driver.act.mock.calls.map(([a]) => a.action)).toEqual(['keys']);
+      expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+    });
+
+    it('presses no Enter when the old text stayed, and remembers what was replaced', async () => {
+      const edit = JSON.stringify({ action: 'type', element: 'e1', text: 'Unemployed', replace: true, next: [{ action: 'keys', combo: 'enter' }] });
+      const kept = setup([edit, done('ok')], { observation: field, driver: { act: vi.fn(async () => ({ ok: false, kind: 'failed', reason: 'The old text is still in the field' }) as const) } });
+      await kept.run();
+      expect(kept.driver.act.mock.calls.map(([a]) => a.action)).not.toContain('keys');
+      const worked = setup([edit, done('ok')], { observation: field });
+      await worked.run();
+      expect(worked.hooks.decide.mock.calls[1][1][0]).toEqual({ action: 'Replacing the text in Notes with "Unemployed" in Notepad', outcome: 'ok. Its text before was “x”' });
     });
 
     it.each<[string, object]>([

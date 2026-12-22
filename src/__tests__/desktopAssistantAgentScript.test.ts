@@ -189,13 +189,14 @@ $stamps = {
   function Get-FakeStamp($element) { if (!$element) { return 'none' } return (Get-StampNow (Read-Again $element)) }
   $env:YAPYAP_AGENT_TARGET = if ($target) { Get-FakeStamp $target } else { '' }
   $env:YAPYAP_AGENT_FOCUS = Get-FakeStamp ([World]::Focus)
+  if ($env:YAPYAP_AGENT_REPLACE -eq 'now') { $env:YAPYAP_AGENT_REPLACE = Get-Mark (Get-Text (Read-Again $(if ($target) { $target } else { [World]::Focus })) 100000) }
   if ($env:YAPYAP_AGENT_VALUE -eq 'now') { $env:YAPYAP_AGENT_VALUE = Get-Mark (Get-Text (Read-Again ([World]::Focus)) 100000) }
   [Console]::SetOut([World]::Said)
   [World]::Start()
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -413,6 +414,17 @@ const cases: Case[] = [
 
   // Typing
   { name: 'types in pieces, breaks as Shift+Enter', mode: 'type', env: type('12345678901234567890ab\r\nc\td'), said: ['TYPED', 'OK'], sent: ['text:12345678901234567890', 'text:ab', 'combo:16,13', 'text:c', 'combo:9', 'text:d'], tail: ['focused', 'cursor', 'held', 'front'] },
+  { name: 'replaces the text: selects it all first', mode: 'type', env: { ...type('Unemployed'), REPLACE: 'now' }, before: FILLED, then: on('!text:Unemployed', 1, "$search.Text = 'Unemployed'"), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:Unemployed'] },
+  { name: 'replaces the text of a field without the focus', mode: 'type', env: { ...type('hi'), REPLACE: 'now' }, before: "$target = $message; $message.Text = 'old'", then: on('!text:hi', 1, "$message.Text = 'hi'"), said: ['TYPED', 'OK'], sent: ['focus:message', 'combo:17,65', 'text:hi'] },
+  ...([['after', 'hellonew'], ['before', 'newhello'], ['within', 'helnewlo']] as const).map(([where, text]): Case =>
+    ({ name: `says when the old text stayed ${where} the new one`, mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: on('!text:new', 1, `$search.Text = '${text}'`), said: ['TYPED', 'KEPT'], sent: ['combo:17,65', 'text:new'] })),
+  { name: 'takes a completion or a line end after the new text for no old text', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: on('!text:new', 1, "$search.Text = 'news today'"), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:new'] },
+  { name: 'new text that holds the old one', mode: 'type', env: { ...type('hello all'), REPLACE: 'now' }, before: FILLED, then: on('!text:hello all', 1, "$search.Text = 'hello all'"), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:hello all'] },
+  { name: 'replaces nothing when the text is another one by now', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: "$search.Text = 'hello, one more thing'", said: 'CHANGED', sent: [] },
+  { name: 'the focus moved after all was selected', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: FILLED, then: on('!combo:17,65', 1, '[World]::Focus = $message'), said: 'STALE', sent: ['combo:17,65'] },
+  { name: 'replaces in an empty field', mode: 'type', env: { ...type('new'), REPLACE: 'now' }, before: "$search.Text = ''", said: ['TYPED', 'OK'], sent: ['text:new'] },
+  { name: 'adds at the end of a field that it gives the focus', mode: 'type', env: type(' more'), before: "$target = $message; $message.Text = 'old'", said: ['TYPED', 'OK'], sent: ['focus:message', 'combo:17,35', 'text: more'] },
+  { name: 'adds at the cursor of a field that has the focus', mode: 'type', env: type(' more'), before: FILLED, said: ['TYPED', 'OK'], sent: ['text: more'] },
   { name: 'focuses the field first', mode: 'type', env: type('hi'), before: '$target = $message', said: ['TYPED', 'OK'], sent: ['focus:message', 'text:hi'] },
   { name: 'the field was renamed just before it got the focus', mode: 'type', env: type('hi'), before: '$target = $message', then: on('read:root', 1, "$message.Name = 'Password'"), said: 'STALE', sent: [] },
   { name: 'the focus did not stay in the field', mode: 'type', env: type('hi'), before: '$target = $message', then: on('!focus:message', 1, '[World]::Focus = $search'), said: 'STALE', sent: ['focus:message'] },

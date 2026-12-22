@@ -212,6 +212,23 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     expect(await form('$search.Text')).toBe('');
   }, 20_000);
 
+  it('replaces the text of a field, and adds at its end', async () => {
+    await form("$search.Text = 'Lazy Gamers'; $search.Select(0, 0); $message.Text = \"first line`r`nsecond\"; $message.Select(3, 0)");
+    let observation = await look();
+    expect(await act({ action: 'type', element: id(observation, 'Search'), text: 'Gamers', replace: true }, observation)).toEqual({ ok: true });
+    expect(await form('$search.Text')).toBe('Gamers');
+    // Older boxes with several lines do not know Ctrl+A.
+    observation = await look();
+    expect(await act({ action: 'type', element: id(observation, 'Message'), text: 'new text\nin two lines', replace: true }, observation)).toEqual({ ok: true });
+    expect(await form("$message.Text -replace '\\r\\n', '|'")).toBe('new text|in two lines');
+    // The cursor of a field that only gets the focus now can be anywhere in it.
+    await form("$message.Select(3, 0); [void]$search.Focus()");
+    observation = await look();
+    expect(await act({ action: 'type', element: id(observation, 'Message'), text: ', done' }, observation)).toEqual({ ok: true });
+    expect(await form("$message.Text -replace '\\r\\n', '|'")).toBe('new text|in two lines, done');
+    expect(await log()).not.toContain('send;');
+  }, 30_000);
+
   it('clicks a button, and clicks a point', async () => {
     let observation = await look();
     expect(await act({ action: 'click', element: id(observation, 'Send') }, observation)).toEqual({ ok: true });

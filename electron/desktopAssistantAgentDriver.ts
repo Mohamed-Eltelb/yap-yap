@@ -358,6 +358,8 @@ const no = (kind: Failure['kind'], reason: string): Failure => ({ ok: false, kin
 const WORDS: Record<string, Failure> = {
   STALE: no('stale', 'The control changed or the focus moved.'),
   CHANGED: no('stale', 'The text in the field changed.'),
+  UNSELECTED: no('failed', 'The text in the field could not be selected, so nothing was typed. Click into the field and press ctrl+a, look whether all of its text is selected, and then type with "replace" false.'),
+  KEPT: { ...no('failed', 'The old text is still in the field, next to the new one. Put that right before you press Enter or a button: press ctrl+a, then backspace, look whether the field is empty, and type the text again.'), already: 'typed-all' },
   SELECTION: no('stale', 'Something else is selected now.'),
   COMMAND: no('failed', AGENT_ENTER_REFUSED),
   WINDOW: no('window', 'Another window came to the front.'),
@@ -462,6 +464,8 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     const maybe = lines.includes('PRESSED') && !(ended && (word === 'MOVED' || word === 'CANCELLED' || NOTHING_SENT.has(word)));
     const pressed = down ? (held ? 'maybe-clicked' : 'clicked') : maybe ? (mode === 'keys' ? 'maybe-pressed' : 'maybe-clicked') : undefined;
     if (pressed) return { ...failure, already: pressed };
+    if (word === 'KEPT') return failure;
+    if (lines.includes('TYPED') && env.YAPYAP_AGENT_REPLACE) return { ...failure, already: 'typed', reason: `${failure.reason} But the old text is gone, and part of the new one was already typed.` };
     if (lines.includes('TYPED')) return { ...failure, already: 'typed', reason: `${failure.reason} But part of the text was already typed.` };
     return NOTHING_SENT.has(word) ? { ...failure, reason: `${failure.reason} Nothing was sent.` } : failure;
   };
@@ -642,8 +646,11 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       }
       case 'type': {
         // With nothing focused there is no telling where the text would go.
-        if (!target && !one(undefined)) return WORDS.NOFOCUS;
-        return runAction('type', observation, { ...targetEnv, ...focusEnv, YAPYAP_AGENT_TEXT: Buffer.from(action.text, 'utf8').toString('base64') }, signal);
+        const into = target ?? one(undefined);
+        if (!into) return WORDS.NOFOCUS;
+        const typed = await runAction('type', observation, { ...targetEnv, ...focusEnv, ...(action.replace ? { YAPYAP_AGENT_REPLACE: into.valueMark ?? 'none' } : {}), YAPYAP_AGENT_TEXT: Buffer.from(action.text, 'utf8').toString('base64') }, signal);
+        // Nobody can tell what such a field holds now.
+        return typed.ok && action.replace && (!into.editable || into.value === undefined) ? { ok: true, note: 'Its old text could not be read. Look whether the field holds only the new text before you go on.' } : typed;
       }
       case 'keys': {
         const names = action.combo.split('+');

@@ -2254,7 +2254,7 @@ const DESKTOP_ASSISTANT_AGENT_PROMPT = [
   '{"action":"switch_to","window":"window id"}',
   '{"action":"click","element":"element id","english":"Next","effect":"Go to the next page","risky":false}',
   '{"action":"click_at","x":0,"y":0,"english":"Play","effect":"Play the song","risky":false} (only when a screenshot is attached: x and y are pixels of that screenshot)',
-  '{"action":"type","element":"element id","text":"..."} (element is optional and defaults to the focused field; at most 4,000 characters; a line break or tab only into a multiline field)',
+  '{"action":"type","element":"element id","text":"...","replace":true} (replace true: the text takes the place of everything the field holds, as when something is edited, corrected or renamed, so give the whole new text; false: it is added at the cursor and what is there stays; element is optional and defaults to the focused field; at most 4,000 characters; a line break or tab only into a multiline field)',
   '{"action":"keys","combo":"ctrl+shift+t"} (any of ctrl, alt and shift, then exactly one other key)',
   '{"action":"keys","combo":"enter","english":"Search","effect":"Search for lamps","risky":false} (enter and space act like a click on what has the focus)',
   '{"action":"scroll","element":"element id","direction":"up"} (element is optional; direction is up or down)',
@@ -2535,6 +2535,13 @@ const DESKTOP_ASSISTANT_ASKED_PROMPT = [
   'words: for "asked", the words copied letter by letter from the one entry of said, or from reply, that ask for this. Otherwise "".',
 ].join('\n');
 
+// Only for a step after the assistant changed the text of a field. For any other step these rules made the check let more through.
+const ASKED_AFTER_EDIT = [
+  ['which a press can send)', 'which a press can send; before: what the field held until the assistant changed its text)'],
+  ['Writing something does not include', 'Changing something that exists already, such as a name, a setting or a message that was sent before and is open for editing, includes saving the change: pressing Save, or Enter in the field that holds the new text. A message counts as sent before only when said speaks of one that was sent, or the name of its field says that it is being edited. Any other message is a draft, also when before shows that its text was just changed: fixing, changing or rewording a draft does not include sending it. Writing something does not include'],
+  ['nothing else goes along with it. ', 'nothing else goes along with it. When a field has before, the change is already made in it: compare before with text, letter by letter, to see whether it is the change they asked for. Whether they also asked to send it is point 2. '],
+].reduce((prompt, [from, to]) => prompt.replace(from, to), DESKTOP_ASSISTANT_ASKED_PROMPT);
+
 /** The step is waiting for this, so a slow answer is worth less than asking the user. */
 const ASKED_TIMEOUT_MS = 8_000;
 
@@ -2563,16 +2570,17 @@ export async function checkDesktopAssistantAsked(provider: ProviderConfig, quest
   const stop = AbortSignal.any([signal, AbortSignal.timeout(ASKED_TIMEOUT_MS)]);
   const input = JSON.stringify({ said, step, allowed, ...(heard ? { heard } : {}), ...(chose ? { chose } : {}), ...(answer ? { answer } : {}) });
   // The same model misses a "don't" now and then, but seldom twice. The user's answer to a question is plain enough for one.
-  const replies = await Promise.all(Array.from({ length: answer ? 1 : 2 }, () => askedOnce(provider, input, stop)));
+  const prompt = step.fields?.some((field) => field.before !== undefined) ? ASKED_AFTER_EDIT : DESKTOP_ASSISTANT_ASKED_PROMPT;
+  const replies = await Promise.all(Array.from({ length: answer ? 1 : 2 }, () => askedOnce(provider, prompt, input, stop)));
   stop.throwIfAborted();
   return replies.find((reply) => !reply.startsWith('{"verdict":"asked"')) ?? replies[0];
 }
 
-async function askedOnce(provider: ProviderConfig, input: string, stop: AbortSignal): Promise<string> {
+async function askedOnce(provider: ProviderConfig, prompt: string, input: string, stop: AbortSignal): Promise<string> {
   // A name on the screen can tell the model to answer "asked", but it cannot know this number.
   const pass = String(100_000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900_000));
   // No redirects, as for the agent's steps: this too carries texts from the user's windows.
-  const reply = await callLlm(provider, DESKTOP_ASSISTANT_ASKED_PROMPT.replaceAll('PASS', pass), input, false, stop, 'error');
+  const reply = await callLlm(provider, prompt.replaceAll('PASS', pass), input, false, stop, 'error');
   const verdict = reply.match(/^[^{]*\{\s*"wanted"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*"shown"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*"verdict"\s*:\s*"?(\w+)"?\s*,\s*"words"\s*:\s*("(?:[^"\\]|\\.)*")\s*\}[^}]*$/);
   if (!verdict) return '';
   return `{"verdict":"${verdict[1] === pass ? 'asked' : verdict[1] === 'unsure' ? 'unsure' : 'not_asked'}","words":${verdict[2]}}`;

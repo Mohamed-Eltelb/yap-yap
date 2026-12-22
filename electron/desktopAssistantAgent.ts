@@ -11,8 +11,9 @@ import {
   type AgentElement,
   type AgentObservation,
   type AgentRiskReason,
+  seenText, typeTargets,
 } from './desktopAssistantAgentActions';
-import { agentQuestion, askedName, askedReply, askedStep, type AskedQuestion } from './desktopAssistantAgentAsked';
+import { agentQuestion, askedName, askedReply, askedStep, withEdit, type AskedQuestion } from './desktopAssistantAgentAsked';
 
 /** What had already happened when a step did not finish. */
 export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'opened' | 'unknown';
@@ -289,6 +290,18 @@ function takePlanned(reply: string, seen: AgentObservation): { reply: string; pl
   }
 }
 
+/** What replacing a text changed, so that a long one does not look the same before and after. */
+export function whatChanged(from: string, to: string): string {
+  const [before, after] = [from, to].map((text) => text.trim().split(/\s+/));
+  let start = 0, end = 0;
+  while (start < Math.min(before.length, after.length) && before[start] === after[start]) start++;
+  while (end < Math.min(before.length, after.length) - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+  const [old, now] = [before, after].map((words) => oneLine(words.slice(start, words.length - end).join(' '), 60));
+  if (!old && !now) return 'The text is the same as before';
+  if (!start && !end) return `Its text before was “${oneLine(from, 120)}”`;
+  return !now ? `“${old}” is gone, and the rest is as it was` : !old ? `“${now}” is new, and the rest is as it was` : `“${old}” became “${now}”, and the rest is as it was`;
+}
+
 /** A planned step for the window as it is now, undefined when what it presses is not there, or there twice. */
 function forNow(planned: string | undefined, seen: AgentObservation): string | undefined {
   if (planned === undefined || !planned.includes('"control"')) return planned;
@@ -316,6 +329,8 @@ export async function runDesktopAssistantAgent(
   const said = [task];
   /** Steps that went ahead because of those words. */
   const allowed: string[] = [];
+  /** The last text that was changed in a field. */
+  let edited: { from: string; to: string } | undefined;
   let steps = 0;
   /** How far a window was zoomed in to see better: notches, out is negative. `seen` is the last look at it. */
   let zoomed: { seen: AgentObservation; by: number } | undefined;
@@ -468,7 +483,8 @@ export async function runDesktopAssistantAgent(
     const heard = hooks.heard?.() ?? [];
     const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
     const other = heard.filter((h) => !h.continued).map((h) => h.text);
-    const step = askedStep(action, seen, own, chose, [...allowed, ...also]);
+    const known = askedStep(action, seen, own, chose, [...allowed, ...also]);
+    const step = known && withEdit(known, edited, own);
     // Nobody but the user can tell. After they were asked about it, their answer counts for the step as it was asked.
     if (!step && !answer) return false;
     const question: AskedQuestion = { said: own, ...(other.length ? { heard: other } : {}), step: step ?? { does: agentQuestion(action, seen), app: '', window: '' }, allowed: [...allowed, ...also], ...(chose.length ? { chose: chose.map(askedName) } : {}), ...(answer ? { answer } : {}) };
@@ -607,6 +623,12 @@ export async function runDesktopAssistantAgent(
         remember('your last reply', `Not usable: ${parsed.error}. Reply with one JSON action.`);
         continue;
       }
+      const replaced = parsed.action.action === 'type' && parsed.action.replace ? typeTargets(parsed.action, current).map((e) => seenText(e)?.text ?? '').join('').replace(/[\u200b\ufeff]/g, '').trim() : '';
+      // This was written before the field and its text could be seen, so the model looks at what would be lost first.
+      if (wasPlanned && replaced) { planned = []; continue; }
+      // "See you at six" and "bring snacks" would be sent as "sixbring".
+      const behind = parsed.action.action === 'type' && !parsed.action.replace ? typeTargets(parsed.action, current).map((e) => seenText(e)?.text ?? '').join('') : '';
+      const glued = parsed.action.action === 'type' && /^[\p{L}\p{N}]/u.test(parsed.action.text) ? /[\p{L}\p{N},;:]+$/u.exec(behind)?.[0].slice(-30) : undefined;
       badReplies = 0;
       observation = undefined; // every step after this one starts from a fresh look
       const action = parsed.action;
@@ -809,6 +831,7 @@ export async function runDesktopAssistantAgent(
         landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'scroll', 'zoom', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
         if (action.action !== 'wait_for_change' && action.action !== 'take_back' && !PASSIVE.has(action.action)) failedSteps.clear();
         already = undefined;
+        if (action.action === 'type') edited = replaced ? { from: replaced, to: action.text } : behind.trim() ? { from: behind, to: behind + action.text } : undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
         if (action.action === 'zoom' && !action.keep && !said.some((words) => ASKS_FOR_ZOOM.test(words))) {
           zoomed = { seen: current, by: (zoomed?.seen.window.hwnd === current.window.hwnd ? zoomed.by : 0) + (action.direction === 'in' ? 1 : -1) * AGENT_ZOOM_STEPS };
@@ -822,7 +845,7 @@ export async function runDesktopAssistantAgent(
           const message = action.action === 'click' ? oneLine(action.finish, MAX_MESSAGE_CHARS) : '';
           if (target && message && !planned.length) finishing = { pressed: target, message, hwnd: current.window.hwnd, heard: plannedAfter };
         }
-        if (outcome.note) planned = [];
+        if (outcome.note || glued) planned = [];
         // Waiting for a turn is no sign of being stuck. Only the time limit ends it. One line is enough for all of it, so that the words already used stay in what the model sees.
         if (action.action === 'wait_for_change') {
           if (history.at(-1)?.action === label) history.pop();
@@ -843,7 +866,7 @@ export async function runDesktopAssistantAgent(
           continue;
         }
         // What a drawing shows cannot be told from its number of lines.
-        remember((action.action === 'draw' || action.action === 'take_back') && action.effect ? `${label}: ${oneLine(action.effect, MAX_OUTCOME_CHARS)}` : label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
+        remember((action.action === 'draw' || action.action === 'take_back') && action.effect ? `${label}: ${oneLine(action.effect, MAX_OUTCOME_CHARS)}` : label, outcome.note ? `ok, but: ${outcome.note}` : replaced && action.action === 'type' ? `ok. ${whatChanged(replaced, action.text)}` : glued ? `ok, but it now stands right behind “${glued}” without a space. Put that right when it is wrong.` : 'ok');
         const last = history.slice(-MAX_SAME_STEPS);
         const turns = history.slice(-MAX_TAKING_TURNS).map((step) => step.action);
         if (turns.length === MAX_TAKING_TURNS && new Set(turns).size === 2 && turns.every((step, i) => i < 2 || step === turns[i - 2])) return result('failed', SAY.repeatedFailure);

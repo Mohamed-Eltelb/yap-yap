@@ -631,11 +631,11 @@ function Show-Observation {
       if ($node.Password) { $item.password = $true }
       elseif ($editable -or $node.Kind -eq 'Edit' -or $node.Kind -eq 'ComboBox') {
         $isFocused = $focused -and $node.Id -eq $focused.Id
-        $value = Get-Text $node $(if ($isFocused) { ${MARK_CAP} } else { ${VALUE_CAP} })
+        $value = Get-Text $node $(if ($isFocused) { ${MARK_CAP} } else { ${VALUE_CAP + 1} })
         if ($null -ne $value) {
           $item.value = Get-Short $value $(if ($isFocused) { ${FOCUSED_VALUE_CAP} } else { ${VALUE_CAP} })
-          if ($isFocused) { $item.mark = Get-Mark $value }
           if ($item.value.Length -lt $value.Length) { $item.valueCut = $true }
+          if ($isFocused -or !$item.valueCut) { $item.mark = Get-Mark $value }
         }
       }
       if ($editable -and ($node.Kind -eq 'Document' -or ($node.EditWindow -and ($node.Style -band 4)) -or $item.value -match '[\r\n]')) { $item.multiline = $true }
@@ -883,6 +883,35 @@ function Invoke-Keys {
   Stop-With 'OK'
 }
 
+# For comparing texts: apps add line ends and marks of their own.
+function Get-Flat([string]$text) { return ($text -replace '[\s\u200b\u200e\u200f\u2060\ufeff\ufffc]', '') }
+# What is selected in a field, $null when nobody can tell.
+function Get-Picked($node) {
+  try {
+    $ranges = @($node.Element.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).GetSelection())
+    return Get-Flat $(if ($ranges.Count) { $ranges[0].GetText(${MARK_CAP}) } else { '' })
+  } catch { return $null }
+}
+# Selects all that the field holds, so that what is typed next takes its place.
+function Select-FieldText($node, [string]$old) {
+  Assert-Pointer
+  Assert-Ready
+  if (![YapYapAgent]::Combo(@(0x11, 0x41))) { Stop-With 'LOST' }
+  Start-Sleep -Milliseconds 50
+  $picked = Get-Picked $node
+  if ($null -eq $picked -or $picked -ceq $old) { return }
+  Start-Sleep -Milliseconds 120
+  if ((Get-Picked $node) -ceq $old) { return }
+  # Older fields do not know Ctrl+A. These two work there.
+  $now = Get-Focused
+  if (!$now -or $now.Id -cne $node.Id) { Stop-With 'STALE' }
+  Assert-Pointer
+  Assert-Ready
+  if (![YapYapAgent]::Combo(@(0x11, 0x24)) -or ![YapYapAgent]::Combo(@(0x11, 0x10, 0x23))) { Stop-With 'LOST' }
+  Start-Sleep -Milliseconds 80
+  if ((Get-Picked $node) -cne $old) { Stop-With 'UNSELECTED' }
+}
+
 function Invoke-Type {
   Assert-TypingAllowed
   $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_TEXT))
@@ -901,11 +930,28 @@ function Invoke-Type {
       Assert-Ready
       try { $node.Element.SetFocus() } catch { Stop-With 'NOFOCUS' }
       Start-Sleep -Milliseconds 80
+      $entered = $true
     }
   }
   $first = Get-JudgedFocus $wanted
   if (!$first) { Stop-With 'NOFOCUS' }
   if (Test-RunsTyped $first) { Stop-With 'COMMAND' }
+  $old = ''
+  if (Test-Editable $first) {
+    $held = Get-Text $first ${MARK_CAP}
+    if ($env:YAPYAP_AGENT_REPLACE) {
+      # Only the text that the new one was written for may go.
+      if ($env:YAPYAP_AGENT_REPLACE -cne 'none' -and (Get-Mark $held) -cne $env:YAPYAP_AGENT_REPLACE) { Stop-With 'CHANGED' }
+      $old = Get-Flat $held
+      if ($old -or $null -eq $held) { Select-FieldText $first $old }
+    } elseif ($entered -and (Get-Flat $held)) {
+      # A field that gets the focus this way can have its cursor before the text.
+      Assert-Pointer
+      Assert-Ready
+      if (![YapYapAgent]::Combo(@(0x11, 0x23))) { Stop-With 'LOST' }
+      Start-Sleep -Milliseconds 30
+    }
+  }
   # At most 20 characters at a time, never half of an emoji. A line break or a tab ends a piece, because the focus may move there.
   $breaks = '\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]'
   $pieces = [regex]::Matches($text, $breaks + '|\t|(?:[\ud800-\udbff][\udc00-\udfff]|[^\t\r\n\u000b\u000c\u0085\u2028\u2029]){1,20}')
@@ -930,6 +976,21 @@ function Invoke-Type {
     else { $sent = [YapYapAgent]::Text($piece.Value); $pause = 10 }
     if (!$sent) { Stop-With 'LOST' }
     Start-Sleep -Milliseconds $pause
+  }
+  if ($old) {
+    # The old text next to the new one means that it was not replaced. Whoever presses Enter now would send both.
+    $new = Get-Flat $text
+    for ($i = 0; $i -lt 8; $i++) {
+      $now = Get-Focused
+      if (!$now -or $now.Id -cne $first.Id) { break }
+      $there = Get-Flat (Get-Text $now ${MARK_CAP})
+      $at = $there.IndexOf($new, [StringComparison]::Ordinal)
+      if ($at -ge 0 -and $new) {
+        if ($there.Remove($at, $new.Length) -ceq $old) { Stop-With 'KEPT' }
+        break
+      }
+      Start-Sleep -Milliseconds 50
+    }
   }
   Stop-With 'OK'
 }

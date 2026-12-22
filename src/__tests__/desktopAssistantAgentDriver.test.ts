@@ -285,6 +285,28 @@ it('sends the target and focus stamps with type and keys', async () => {
   expect(runScript).not.toHaveBeenCalled();
 });
 
+it('replaces only the text that was seen, and says what is left when it goes wrong', async () => {
+  const mark = '5:' + 'a'.repeat(64);
+  const field = { ...search, editable: true as const, value: 'hello', mark };
+  const act = async (output: string, element: Raw = field) => {
+    const { driver, runScript } = setup(output);
+    const result = await driver.act({ action: 'type', text: 'hi', replace: true }, seen([element]), signal);
+    return { result, env: runScript.mock.lastCall![1] };
+  };
+  expect(await act('TYPED\nOK')).toEqual({ result: { ok: true }, env: expect.objectContaining({ YAPYAP_AGENT_REPLACE: mark }) });
+  expect((await act('TYPED\nKEPT')).result).toMatchObject({ ok: false, kind: 'failed', already: 'typed-all', reason: expect.stringMatching(/^The old text is still in the field/) });
+  expect((await act('TYPED\nWINDOW')).result).toMatchObject({ kind: 'window', already: 'typed', reason: expect.stringContaining('the old text is gone') });
+  expect((await act('UNSELECTED')).result).toMatchObject({ kind: 'failed', reason: expect.stringContaining('nothing was typed') });
+  // An unreadable field: the model has to look before it sends.
+  const { value: _, mark: __, ...unread } = field;
+  const unknown = await act('TYPED\nOK', unread);
+  expect(unknown.env.YAPYAP_AGENT_REPLACE).toBe('none');
+  expect(unknown.result).toMatchObject({ ok: true, note: expect.stringContaining('could not be read') });
+  const { driver, runScript } = setup('OK');
+  await driver.act({ action: 'type', text: 'hi' }, seen([field]), signal);
+  expect(runScript.mock.lastCall![1]).not.toHaveProperty('YAPYAP_AGENT_REPLACE');
+});
+
 it('types text exactly', async () => {
   const { driver, runScript } = setup('OK');
   await driver.act({ action: 'type', text: 'مرحبا 👋' }, seen([search]), signal);
@@ -293,10 +315,10 @@ it('types text exactly', async () => {
   expect(Buffer.from(sent, 'base64').toString('utf8')).toBe('مرحبا 👋');
   // A line break is Shift+Enter; the script never presses Enter alone while typing.
   const typing = AGENT_SCRIPT.slice(AGENT_SCRIPT.indexOf('function Invoke-Type'), AGENT_SCRIPT.indexOf('function Invoke-Submit'));
-  expect(typing.match(/Combo\([^)]*\)/g)).toEqual(['Combo(@(0x10, 0x0D)', 'Combo(@(0x09)']);
+  expect(typing.match(/Combo\([^)]*\)/g)).toEqual(['Combo(@(0x11, 0x23)', 'Combo(@(0x10, 0x0D)', 'Combo(@(0x09)']);
   // It says that it typed before it does, so being stopped in between cannot hide it.
   expect(typing.indexOf("WriteLine('TYPED')")).toBeGreaterThan(0);
-  expect(typing.indexOf("WriteLine('TYPED')")).toBeLessThan(typing.search(/::(?:Text|Combo)\(/));
+  expect(typing.indexOf("WriteLine('TYPED')")).toBeLessThan(typing.search(/::Text\(/));
   // The longest text still fits in an environment variable; more than that is refused before anything starts.
   await driver.act({ action: 'type', text: 'م'.repeat(4000) }, seen([search]), signal);
   expect(runScript.mock.lastCall![1].YAPYAP_AGENT_TEXT.length).toBeLessThan(32_767);

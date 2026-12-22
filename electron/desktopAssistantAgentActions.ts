@@ -90,7 +90,8 @@ export type AgentAction = (
   | { action: 'wait_for_change'; seconds: number }
   /** A move in a word game: each word with Enter after it, until the place around the point looks different. */
   | { action: 'try_words'; words: string[]; x: number; y: number }
-  | { action: 'type'; element?: string; text: string }
+  /** `replace`: the text takes the place of all that the field holds. Otherwise it goes in at the cursor. */
+  | { action: 'type'; element?: string; text: string; replace?: true }
   | { action: 'keys'; combo: string; times?: number }
   | { action: 'scroll'; element?: string; direction: 'up' | 'down' }
   /** `keep`: the zoom is what the user wants. Otherwise it was for seeing better, and is put back at the end. `times`: only from the app itself. */
@@ -122,6 +123,8 @@ const MAX_TYPE_CHARS = 4000;
 const MAX_WAIT_SECONDS = 5;
 const NAME_CHARS = 80;
 const VALUE_CHARS = 200;
+/** Of the field that has the focus the model sees all it could type itself, because it may have to write that text again. */
+const FOCUSED_VALUE_CHARS = MAX_TYPE_CHARS;
 const LABEL_TEXT_CHARS = 60;
 const STATED_CHARS = 200;
 const GOAL_CHARS = 60;
@@ -499,7 +502,18 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
           return { error: 'type "text" has a line break or tab, but the target is not a multi-line field' };
         }
       }
-      return { action: { action: 'type', ...(element ? { element } : {}), text: value, ...common } };
+      const replace = field('replace');
+      const found = typeTargets({ element }, observation);
+      const held = found.length === 1 && !isSecret(found[0]) ? seenText(found[0]) : undefined;
+      if (held && lineText(held.text)) {
+        if (typeof replace !== 'boolean') return { error: 'the field holds text already, so type needs "replace": true when your text takes the place of all of it, false when it is added at the cursor' };
+        // What the model has not seen it cannot write again, so replacing would lose it.
+        if (replace && !held.whole) {
+          return { error: found[0].focused ? 'the field holds more than you were shown, so replacing all of it would lose text. Click or select the part that has to change, and type with "replace" false. Only when the user wants all of it gone, press ctrl+a first and then type with "replace" false'
+            : 'you were shown only a part of that text. Click into the field first, look at all of its text, and then replace it' };
+        }
+      }
+      return { action: { action: 'type', ...(element ? { element } : {}), text: value, ...(replace === true ? { replace } : {}), ...common } };
     }
     case 'keys': {
       const normal = normalizeCombo(field('combo'));
@@ -902,6 +916,14 @@ function keysRisk(combo: string, observation: AgentObservation, process: string)
   return ['shortcut'];
 }
 
+/** The text of a field as the model gets it, and whether that is all of it. */
+export function seenText(element: AgentElement): { text: string; whole: boolean } | undefined {
+  if (element.value === undefined) return undefined;
+  const plain = redactAgentValue(element.value);
+  const max = element.focused && element.editable ? FOCUSED_VALUE_CHARS : VALUE_CHARS;
+  return { text: cut(plain, max), whole: !element.valueCut && plain === element.value && plain.length <= max };
+}
+
 function typeRisk(action: Extract<AgentAction, { action: 'type' }>, observation: AgentObservation, process: string): AgentRiskReason[] {
   const targets = typeTargets(action, observation);
   const target = targets.length === 1 ? targets[0] : undefined;
@@ -914,7 +936,7 @@ function typeRisk(action: Extract<AgentAction, { action: 'type' }>, observation:
   return [];
 }
 
-const typeTargets = (action: { element?: string }, observation: AgentObservation) =>
+export const typeTargets = (action: { element?: string }, observation: AgentObservation) =>
   action.element !== undefined ? observation.elements.filter((e) => e.id === action.element) : observation.elements.filter((e) => e.focused);
 
 /** The one element a press goes to, if that is known. */
@@ -1053,7 +1075,7 @@ function buildModelObservation(observation: AgentObservation) {
         kind: clean(e.kind, NAME_CHARS),
         name: clean(e.name, NAME_CHARS),
         // A secret field's content never leaves the main process.
-        ...(!secret && e.value !== undefined ? { value: clean(e.value, VALUE_CHARS) } : {}),
+        ...(!secret && e.value !== undefined ? { value: seenText(e)!.text, ...(seenText(e)!.whole ? {} : { more: 'not all of its text is shown' }) } : {}),
         // A button "Mute" that is on unmutes. Models read its name and press it the wrong way round.
         ...(e.on !== undefined ? { on: e.on, press: `turns “${clean(e.name, NAME_CHARS)}” ${e.on ? 'off' : 'on'}` } : {}),
         ...(e.disabled ? { disabled: true as const } : {}),
@@ -1065,7 +1087,7 @@ function buildModelObservation(observation: AgentObservation) {
         ...(e.context ? { context: clean(e.context, NAME_CHARS) } : {}),
       };
     }) as {
-      id: string; kind: string; name: string; on?: boolean; disabled?: true; value?: string; focused?: true; editable?: true; multiline?: true;
+      id: string; kind: string; name: string; on?: boolean; disabled?: true; value?: string; more?: string; focused?: true; editable?: true; multiline?: true;
       secret?: true; automationId?: string; context?: string;
     }[],
     windows: observation.windows.map((w) => ({ id: w.id, app: clean(w.app, NAME_CHARS) })),
@@ -1174,6 +1196,7 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       const target = targets.length === 1 ? targets[0] : undefined;
       if (targets.some(isSecret)) return `${v('Typing', 'Type')} into a protected field${where}`;
       const total = form === 'approval' && typeof action.text === 'string' && action.text.length > LABEL_TEXT_CHARS ? ` (${action.text.length} characters in all)` : '';
+      if (action.replace) return `${v('Replacing', 'Replace')} the text in ${target ? elementName(target) : 'the focused field'} with "${textLabel(action.text)}"${total}${where}`;
       return `${v('Typing', 'Type')} "${textLabel(action.text)}"${total} into ${target ? elementName(target) : 'the focused field'}${where}`;
     }
     case 'keys': {
