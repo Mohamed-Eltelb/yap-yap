@@ -17,6 +17,14 @@ it('turns a call into the action that is checked and carried out', () => {
   expect(assistantToolReply([])).toBeUndefined();
 });
 
+it('repeats only keys that send and delete nothing', () => {
+  const observation = { window: { hwnd: '1', title: 't', process: 'p' }, elements: [], windows: [] };
+  const pressed = (combo: string, times: unknown) => parseAgentAction(assistantToolReply([call('press_keys', { combo, times })])!, observation);
+  expect(pressed('ctrl+z', 32)).toMatchObject({ action: { combo: 'ctrl+z', times: 32 } });
+  expect(pressed('ctrl+z', 9999)).toMatchObject({ action: { times: 100 } });
+  for (const [combo, times] of [['enter', 5], ['delete', 5], ['ctrl+z', 1], ['ctrl+z', '7'], ['ctrl+z', -3]]) expect(pressed(combo as string, times)).not.toHaveProperty('action.times');
+});
+
 it('plans ahead only what needs no new look', () => {
   // The Enter carries what it brings about, so that it is judged like any other.
   expect(reply(call('type_text', { element: 'e5', text: 'hi', press_enter: true, effect: 'Send the message', risky: true }))).toEqual({

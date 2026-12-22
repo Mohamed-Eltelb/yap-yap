@@ -168,7 +168,6 @@ export function createDesktopAssistant(deps: {
       if (passive && overlay.isFocused()) overlay.blur();
     },
     createDriver: destinations => deps.agentDriver ?? createWindowsAgentDriver({
-      openApp: openAppForTask,
       ownWindow: hwnd => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && nativeWindowId(window.getNativeWindowHandle()) === hwnd),
       captureWindow, patchDifference, coverAreas,
       supportsImages: () => Boolean(destinations.image),
@@ -1068,15 +1067,6 @@ export function createDesktopAssistant(deps: {
     if (packaged) return { resolved: { label: packaged.label, launch: () => activateRegisteredDesktopAssistantApp(packaged, canLaunch) } };
     if (classic.status === 'ready') return { resolved: classic };
     return classic.status === 'not-found' ? { missing: true } : { failed: true };
-  }
-
-  /** Opens an app for a task: only one the installed-app list knows by that exact name. */
-  async function openAppForTask(name: string, signal: AbortSignal): Promise<boolean> {
-    const wanted = parseDesktopAssistantAppName('open ' + name);
-    const current = () => !signal.aborted && deps.canStart();
-    const found = wanted && await lookUpApp(wanted, current, current);
-    if (!found || !('resolved' in found) || !current()) return false;
-    return (await found.resolved.launch()).status === 'opened';
   }
 
   async function openInstalledApp(id: string, name: string, review = false) {

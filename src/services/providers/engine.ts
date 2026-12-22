@@ -8,7 +8,8 @@ import type { DictationContext, SelectedText } from '../../../electron/dictation
 import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
 import { webUrl } from '../../../electron/webUrl';
-import { assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor } from './assistantTools';
+import { canvasUnits, drawingActions, DRAWING_PROMPT } from './assistantDrawing';
+import { assistantDrawing, assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
 import { desktopAssistantActionInstructions, DESKTOP_ASSISTANT_TASK_MARKER, DESKTOP_ASSISTANT_TASK_OFFER_MARKER } from '../../../electron/desktopAssistantActions';
 import type { ModelObservation } from '../../../electron/desktopAssistantAgentActions';
 import type { AskedQuestion } from '../../../electron/desktopAssistantAgentAsked';
@@ -2270,8 +2271,25 @@ const AGENT_STEP_TIMEOUT_MS = 40_000;
 /** Models that turned out not to take tools, by address and name. They get the instructions without tools from then on. */
 const withoutTools = new Set<string>();
 
+/** A whole picture, laid out by the text model: the first step, with all others after it. */
+async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, picture: AssistantPicture | undefined, pngDataUrl: string, elements: ModelObservation['elements'], signal: AbortSignal): Promise<string> {
+  const wanted = await assistantDrawing(call, picture, pngDataUrl).catch(() => undefined);
+  const controls = elements.filter((e) => e.name && !e.editable && !e.secret).map(({ id, name, kind }) => ({ id, name, kind }));
+  // An empty drawing is told to the model as one that makes no sense, so it tries another way.
+  let actions: Record<string, unknown>[] | undefined;
+  if (wanted) {
+    const user = JSON.stringify({ draw: wanted.what, canvas: canvasUnits(wanted.canvas), controls });
+    for (let attempt = 0; attempt < 2 && !actions; attempt++) {
+      actions = drawingActions(await callLlm(planner, DRAWING_PROMPT, user, false, signal, 'error'), wanted.canvas, controls, wanted.what);
+    }
+  }
+  signal.throwIfAborted();
+  const [first, ...next] = actions ?? [{ action: 'draw', strokes: [] }];
+  return JSON.stringify({ ...first, ...(typeof call.args.goal === 'string' ? { goal: call.args.goal } : {}), ...(next.length ? { next } : {}) });
+}
+
 /** The next step of a model that sees the screen and works it through tools. Undefined when this model does not take tools. */
-async function nextStepWithTools(target: DesktopAssistantImageTarget, input: { steps: readonly unknown[]; observation: Omit<ModelObservation, 'screenshot'> } & Record<string, unknown>, pngDataUrl: string | undefined, size: { width: number; height: number } | undefined, signal: AbortSignal): Promise<string | undefined> {
+async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssistantImageTarget, input: { steps: readonly unknown[]; observation: Omit<ModelObservation, 'screenshot'> } & Record<string, unknown>, pngDataUrl: string | undefined, size: { width: number; height: number } | undefined, signal: AbortSignal): Promise<string | undefined> {
   const { provider } = target;
   const id = `${target.base} ${target.model}`;
   if (withoutTools.has(id)) return undefined;
@@ -2298,8 +2316,10 @@ async function nextStepWithTools(target: DesktopAssistantImageTarget, input: { s
       status = response.status;
       if (response.ok) assistantSent(content.length, performance.now() - sentAt);
       if (response.ok) {
-        const reply = assistantToolReply(assistantToolCalls(format, await response.json()), picture);
+        const calls = assistantToolCalls(format, await response.json());
         signal.throwIfAborted();
+        if (calls[0]?.name === 'draw_picture') return await planDrawing(planner, calls[0], picture, pngDataUrl ?? '', input.observation.elements, signal);
+        const reply = assistantToolReply(calls, picture);
         if (reply) return reply;
       } else {
         const said = extractErrorMessage(await response.text().catch(() => ''), status);
@@ -2334,7 +2354,7 @@ export async function nextDesktopAssistantAgentStep(
   if (sees) {
     const { screenshot, ...seen } = observation;
     const stop = AbortSignal.any([signal, AbortSignal.timeout(AGENT_STEP_TIMEOUT_MS)]);
-    const reply = await nextStepWithTools(sees, { request: task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop);
+    const reply = await nextStepWithTools(provider, sees, { request: task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop);
     stop.throwIfAborted();
     if (reply !== undefined) return reply;
   }

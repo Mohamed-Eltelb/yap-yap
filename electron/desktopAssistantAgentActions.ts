@@ -74,8 +74,10 @@ export type AgentAction = (
   | { action: 'switch_to'; window: string }
   | { action: 'click'; element: string }
   | { action: 'click_at'; x: number; y: number }
+  /** Each stroke is made with the button held. One of a single point is a click. */
+  | { action: 'draw'; strokes: [number, number][][] }
   | { action: 'type'; element?: string; text: string }
-  | { action: 'keys'; combo: string }
+  | { action: 'keys'; combo: string; times?: number }
   | { action: 'scroll'; element?: string; direction: 'up' | 'down' }
   | { action: 'wait'; seconds: number }
   | { action: 'done'; message: string; notes?: AgentNote[] }
@@ -270,7 +272,12 @@ export function redactAgentValue(value: string): string {
 
 // --- Parsing ---------------------------------------------------------------------------------------------------------
 
-const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user', 'hand_over'];
+const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user', 'hand_over'];
+/** Keys that may be pressed many times in one step: they send, open and delete nothing but typed text. */
+const REPEATABLE = ['ctrl+z', 'ctrl+y', 'backspace', 'tab', 'up', 'down', 'left', 'right'];
+const MAX_TIMES = 100;
+const MAX_STROKES = 300;
+const MAX_STROKE_POINTS = 2_500;
 /** What is left to do while Yap Yap's own window is in front. */
 const OWN_WINDOW_ACTIONS = ['open_app', 'switch_to', 'ask_user', 'done', 'hand_over'];
 const LINE_BREAK_OR_TAB = /[\r\n\u2028\u2029\u0085\u000b\u000c\t]/;
@@ -406,6 +413,19 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       }
       return { action: { action: 'click_at', x, y, ...common } };
     }
+    case 'draw': {
+      const shot = observation?.screenshot;
+      if (!shot) return { error: 'draw needs a screenshot, and there is none this step' };
+      // Dragging there moves files.
+      if (['explorer', ''].includes(processKey(observation.window.process))) return { error: 'draw works only in an app with a canvas, and not in this window' };
+      const strokes = field('strokes');
+      if (!Array.isArray(strokes) || !strokes.length) return { error: 'draw needs shapes that make sense: each with its type and enough points, and boards with four corners, rows and columns. For a whole picture, the point has to be on an empty part of the canvas' };
+      const inside = (point: unknown): point is [number, number] => Array.isArray(point) && point.length === 2 && point.every((n) => typeof n === 'number' && Number.isFinite(n))
+        && point[0] >= 0 && point[1] >= 0 && point[0] < shot.width && point[1] < shot.height;
+      if (!strokes.every((stroke) => Array.isArray(stroke) && stroke.length > 0 && stroke.every(inside))) return { error: 'draw has points outside the window' };
+      if (strokes.length > MAX_STROKES || strokes.flat().length > MAX_STROKE_POINTS) return { error: 'draw has too many shapes for one step; draw it in parts' };
+      return { action: { action: 'draw', strokes, ...common } };
+    }
     case 'type': {
       const value = field('text');
       if (typeof value !== 'string') return { error: 'type needs "text"' };
@@ -429,7 +449,10 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
     }
     case 'keys': {
       const normal = normalizeCombo(field('combo'));
-      return 'error' in normal ? normal : { action: { action: 'keys', combo: normal.combo, ...common } };
+      if ('error' in normal) return normal;
+      const given = field('times');
+      const times = typeof given === 'number' && REPEATABLE.includes(normal.combo) ? Math.min(MAX_TIMES, Math.floor(given)) : 1;
+      return { action: { action: 'keys', combo: normal.combo, ...(times > 1 ? { times } : {}), ...common } };
     }
     case 'scroll': {
       const direction = field('direction');
@@ -836,7 +859,7 @@ function pressedElement(action: AgentAction, observation: AgentObservation): Age
 
 /** A click, or a key that can press what has the focus. */
 export function agentActionPresses(action: AgentAction): boolean {
-  if (action.action === 'click' || action.action === 'click_at') return true;
+  if (action.action === 'click' || action.action === 'click_at' || action.action === 'draw') return true;
   if (action.action !== 'keys') return false;
   const normal = normalizeCombo(action.combo);
   return 'error' in normal || normal.key === 'enter' || normal.key === 'space';
@@ -905,6 +928,7 @@ function judgeStep(action: AgentAction, observation: AgentObservation): AgentRis
 function stepRisk(action: AgentAction, observation: AgentObservation, process: string): AgentRiskReason[] {
   switch (action.action) {
     case 'click_at':
+    case 'draw':
       return ['unknown'];
     case 'click': {
       const matches = observation.elements.filter((e) => e.id === action.element);
@@ -1051,6 +1075,8 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
     }
     case 'click_at':
       return `${v('Clicking', 'Click')} the screen at (${Math.round(action.x)}, ${Math.round(action.y)})${where}`;
+    case 'draw':
+      return `${v('Drawing', 'Draw')} ${action.strokes.length === 1 ? 'a line' : `${action.strokes.length} lines`}${where}`;
     case 'type': {
       const targets = byId(action.element) ?? focused;
       const target = targets.length === 1 ? targets[0] : undefined;
@@ -1064,7 +1090,7 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       if (isPaste(action.combo)) {
         return `${v('Pasting', 'Paste')} your clipboard into ${target ? elementName(target) : 'the focused field'}${where}`;
       }
-      const pressed = `${v('Pressing', 'Press')} ${comboLabel(action.combo)}`;
+      const pressed = `${v('Pressing', 'Press')} ${comboLabel(action.combo)}${action.times ? ` ${action.times} times` : ''}`;
       if (form !== 'approval') return pressed + where;
       const item = agentSelectedItem(action, observation);
       // With nothing selected, only the focus is left to name.

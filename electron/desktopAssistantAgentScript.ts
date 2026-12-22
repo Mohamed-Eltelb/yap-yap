@@ -110,6 +110,33 @@ public static class YapYapAgent {
     foreach (char unit in text) { all.Add(Key(0, unit, 4)); all.Add(Key(0, unit, 4 | 2)); }
     return Send(all.ToArray());
   }
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out POINT point);
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  // One line with the button held, through all points. A single point is a click. False when someone else moved the mouse:
+  // the button is let go of at once.
+  public static bool Stroke(int[] points, uint down, uint up) {
+    if (!Reach(points[0], points[1], 12)) return false;
+    mouse_event(down, 0, 0, 0, UIntPtr.Zero);
+    try {
+      Pause(points.Length == 2 ? 30 : 12);
+      for (int i = 2; i < points.Length; i += 2) {
+        int fromX = points[i - 2], fromY = points[i - 1], x = points[i] - fromX, y = points[i + 1] - fromY;
+        int steps = Math.Max(1, Math.Max(Math.Abs(x), Math.Abs(y)) / 40);
+        for (int step = 1; step <= steps; step++)
+          if (!Reach(fromX + x * step / steps, fromY + y * step / steps, step == steps ? 10 : 3)) return false;
+      }
+      return true;
+    } finally { mouse_event(up, 0, 0, 0, UIntPtr.Zero); Pause(12); }
+  }
+  static bool Reach(int x, int y, int wait) {
+    SetCursorPos(x, y);
+    Pause(wait);
+    POINT at;
+    return GetPhysicalCursorPos(out at) && Math.Abs(at.X - x) <= 3 && Math.Abs(at.Y - y) <= 3;
+  }
+  // Sleeping would take 15 ms at least, which adds up over hundreds of points.
+  static void Pause(int ms) { var watch = System.Diagnostics.Stopwatch.StartNew(); while (watch.ElapsedMilliseconds < ms) System.Threading.Thread.SpinWait(200); }
   public static bool Wheel(int amount) {
     INPUT input = new INPUT(); input.Data.Mouse.Flags = 0x0800; input.Data.Mouse.Data = amount;
     return Send(new INPUT[] { input });
@@ -210,6 +237,31 @@ foreach ($property in @(
 [void]$request.Activate()
 $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
 $rawWalker = [Windows.Automation.TreeWalker]::RawViewWalker
+
+function Get-Shown($elements) {
+  foreach ($element in $elements) {
+    try {
+      $now = $element.Current; $box = $now.BoundingRectangle
+      if ($now.IsOffscreen -or $box.IsEmpty -or $box.Width -lt 4 -or $box.Height -lt 4) { continue }
+      @{ Name = [string]$now.Name; X = [int][Math]::Floor($box.X + $box.Width / 2); Y = [int][Math]::Floor($box.Y + $box.Height / 2) }
+    } catch {}
+  }
+}
+# The apps on the taskbar, without Start, Search and the icons next to the clock.
+function Get-TaskbarApps {
+  $ofKind = [Windows.Automation.PropertyCondition]::new($auto::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+  foreach ($class in 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd') {
+    foreach ($bar in $auto::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($auto::ClassNameProperty, $class))) {
+      Get-Shown ($bar.FindAll('Descendants', $ofKind) | Where-Object { @('StartButton', 'SearchButton', 'TaskViewButton', 'WidgetsButton', 'SystemTrayIcon') -notcontains $_.Current.AutomationId })
+    }
+  }
+}
+function Test-Taskbar([int]$x, [int]$y) { return @('Shell_TrayWnd', 'Shell_SecondaryTrayWnd') -contains [YapYapAgent]::ClassOf([YapYapAgent]::RootAt($x, $y)) }
+# What Windows Search has found so far, best match first.
+function Get-SearchResults([IntPtr]$window) {
+  $ofKind = [Windows.Automation.PropertyCondition]::new($auto::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+  Get-Shown ($auto::FromHandle($window).FindAll('Descendants', $ofKind))
+}
 function Find-ById([int[]]$id) {
   return $root.FindFirst([Windows.Automation.TreeScope]::Subtree, [Windows.Automation.PropertyCondition]::new($auto::RuntimeIdProperty, $id))
 }
@@ -691,6 +743,33 @@ function Invoke-ClickAt {
   Stop-With $(if ($said -eq 'clicked') { 'OK' } elseif ($said -eq 'covered') { 'STALE' } else { $said })
 }
 
+function Invoke-Draw {
+  $strokes = @($env:YAPYAP_AGENT_STROKES -split ';' | ForEach-Object { , [int[]]($_ -split ',') })
+  # The window has to be where it was, with nothing over the ends of the stroke that comes next.
+  $check = {
+    param([int[]]$stroke)
+    if ([YapYapAgent]::Frame($hwnd) -cne $env:YAPYAP_AGENT_FRAME -or [YapYapAgent]::RootAt($stroke[0], $stroke[1]) -ne $hwnd -or [YapYapAgent]::RootAt($stroke[-2], $stroke[-1]) -ne $hwnd) { return 'STALE' }
+    return (Get-Refusal)
+  }
+  foreach ($stroke in $strokes) { $word = & $check $stroke; if ($word) { Stop-With $word } }
+  Wait-Go
+  Assert-Pointer
+  Assert-Ready
+  $script:moving = $true
+  if (!(Move-YapYapPointer $strokes[0][0] $strokes[0][1])) { Stop-With 'MOVED' }
+  foreach ($stroke in $strokes) {
+    if (!(Test-YapYapPointer $script:yapYapLeftAt)) { Stop-With 'MOVED' }
+    $word = & $check $stroke
+    if ($word) { Stop-With $word }
+    Write-YapYapMark 'DOWN'
+    $made = [YapYapAgent]::Stroke($stroke, $yapYapMouseDown, $yapYapMouseUp)
+    Write-YapYapMark 'UP'
+    if (!$made) { Stop-With 'MOVED' }
+    $script:yapYapLeftAt = @($stroke[-2], $stroke[-1])
+  }
+  Stop-With 'OK'
+}
+
 # The focused control has to be the one that was observed, 'none' when nothing had the focus.
 function Get-JudgedFocus([string]$wanted) {
   $node = Get-Focused
@@ -731,6 +810,12 @@ function Invoke-Keys {
   Assert-Pointer
   Assert-Ready
   if (![YapYapAgent]::Combo($keys)) { Stop-With 'LOST' }
+  for ($i = 1; $i -lt [int]$env:YAPYAP_AGENT_TIMES; $i++) {
+    Start-Sleep -Milliseconds 25
+    Assert-Pointer
+    Assert-Ready
+    if (![YapYapAgent]::Combo($keys)) { Stop-With 'LOST' }
+  }
   Stop-With 'OK'
 }
 
@@ -818,6 +903,80 @@ function Invoke-Scroll {
   Stop-With 'OK'
 }
 
+# Opens an app the way a person does: its button on the taskbar, or else Windows Search. Nothing is started by a command.
+function Get-Plain([string]$name) { return ($name.ToLowerInvariant() -replace '[^\p{L}\p{N}]', '') }
+# "Edge" is what people call Microsoft Edge. Any other longer name can be another app: Visual Studio is not Visual Studio Code.
+function Test-AppName([string]$label, [string]$wanted) {
+  $plain = Get-Plain $label
+  return $plain -ceq $wanted -or @('microsoft', 'google', 'mozilla', 'windows') -contains ($plain -replace ([regex]::Escape($wanted) + '$'), '')
+}
+function Close-Search([IntPtr]$window) {
+  if ([YapYapDesk]::Front() -eq $window -and ![YapYapAgent]::Held()) { [void][YapYapAgent]::Combo(@(0x5B)) }
+}
+function Invoke-Open {
+  $name = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_NAME))
+  $wanted = Get-Plain $name
+  if (!$wanted) { Stop-With 'NOTFOUND' }
+  # "Discord - 1 running window pinned"
+  $buttons = @(Get-TaskbarApps | Where-Object { Test-AppName ($_.Name -replace '( - \d+ running windows?)?( pinned)?$', '') $wanted })
+  Assert-Pointer
+  Assert-Ready
+  $script:moving = $true
+  if ($buttons.Count -eq 1) {
+    $x = $buttons[0].X; $y = $buttons[0].Y
+    $said = Invoke-YapYapGlideClick $x $y {
+      $word = Get-Refusal
+      if ($word) { return $word }
+      if (!(Test-Taskbar $x $y)) { return 'covered' }
+    }
+    if ($said -eq 'clicked') { Stop-With 'OK' }
+    # A program that fills the screen can lie over the taskbar.
+    if ($said -ne 'covered') { Stop-With $said }
+    Assert-Ready
+  } else { $script:yapYapLeftAt = $expectedAt }
+  if (![YapYapAgent]::Combo(@(0x5B, 0x53))) { Stop-With 'LOST' }
+  $searching = [IntPtr]::Zero
+  for ($i = 0; $i -lt 60 -and $searching -eq [IntPtr]::Zero; $i++) {
+    Start-Sleep -Milliseconds 50
+    $front = [YapYapDesk]::Front()
+    if (@('searchhost', 'searchapp', 'searchui', 'startmenuexperiencehost') -contains (Get-ProcessName ([YapYapAgent]::ProcessOf($front)))) { $searching = $front }
+    if (Test-Cancelled) { Stop-With 'CANCELLED' }
+  }
+  if ($searching -eq [IntPtr]::Zero) { Stop-With 'NOSEARCH' }
+  # From here on, the search is the window in front that every check asks for.
+  $hwnd = $searching
+  Start-Sleep -Milliseconds 200
+  $word = Get-Refusal
+  if ($word) { Close-Search $searching; Stop-With $word }
+  if (![YapYapAgent]::Text($name)) { Close-Search $searching; Stop-With 'LOST' }
+  $english = [Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'en'
+  for ($i = 0; $i -lt 40; $i++) {
+    Start-Sleep -Milliseconds 100
+    $word = Get-Refusal
+    if ($word) { Close-Search $searching; Stop-With $word }
+    # "Paint, App, Press right to switch preview". A file or a page with that name is no app.
+    $found = @(Get-SearchResults $searching | Where-Object {
+      $label, $kind = ($_.Name -split ',\s*')
+      (Test-AppName $label $wanted) -and (!$english -or @($kind)[0] -eq 'App')
+    })
+    if (!$found.Count) { continue }
+    $x = $found[0].X; $y = $found[0].Y; $label = $found[0].Name
+    $said = Invoke-YapYapGlideClick $x $y {
+      $word = Get-Refusal
+      if ($word) { return $word }
+      # Results still move while more of them come in.
+      if (!@(Get-SearchResults $searching | Where-Object { $_.Name -ceq $label -and $_.X -eq $x -and $_.Y -eq $y }).Count) { return 'moved on' }
+      if ([YapYapAgent]::RootAt($x, $y) -ne $searching) { return 'covered' }
+    }
+    if ($said -eq 'clicked') { Stop-With 'OK' }
+    if ($said -eq 'moved on') { continue }
+    Close-Search $searching
+    Stop-With $(if ($said -eq 'covered') { 'COVERED' } else { $said })
+  }
+  Close-Search $searching
+  Stop-With 'NOTFOUND'
+}
+
 function Invoke-Switch {
   $to = [IntPtr]::new([long]$env:YAPYAP_AGENT_TO)
   $app = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_APP))
@@ -845,7 +1004,7 @@ if ($mode -eq 'observe' -or $mode -eq 'windows') {
 } else {
   if (![YapYapAgent]::PhysicalPixels()) { Stop-With 'SCALED' }
   if ([YapYapDesk]::Front() -ne $hwnd) { Stop-With 'WINDOW' }
-  if ($mode -ne 'switch' -and [YapYapAgent]::Above([YapYapAgent]::ProcessOf($hwnd))) { Stop-With 'ADMIN' }
+  if ($mode -ne 'switch' -and $mode -ne 'open' -and [YapYapAgent]::Above([YapYapAgent]::ProcessOf($hwnd))) { Stop-With 'ADMIN' }
   if (!$env:YAPYAP_AGENT_CURSOR) { Stop-With 'MOVED' }
   $expectedAt = [int[]]($env:YAPYAP_AGENT_CURSOR -split ',')
   Assert-Pointer
@@ -854,7 +1013,7 @@ if ($mode -eq 'observe' -or $mode -eq 'windows') {
 }
 try {
   # Neither of these needs to know what is in the window in front, which can be Yap Yap's own.
-  if ($mode -ne 'windows' -and $mode -ne 'switch') {
+  if ($mode -ne 'windows' -and $mode -ne 'switch' -and $mode -ne 'open') {
     $root = $auto::FromHandle($hwnd)
     $rootId = $root.GetRuntimeId() -join ','
   }
@@ -863,10 +1022,12 @@ try {
     'windows' { Show-Windows }
     'click' { Invoke-Click }
     'click_at' { Invoke-ClickAt }
+    'draw' { Invoke-Draw }
     'type' { Invoke-Type }
     'keys' { Invoke-Keys }
     'scroll' { Invoke-Scroll }
     'switch' { Invoke-Switch }
+    'open' { Invoke-Open }
   }
 } catch [Windows.Automation.ElementNotAvailableException] { if ($mode -ne 'observe') { Stop-With 'STALE' } }
 catch { if ($mode -ne 'observe' -and $mode -ne 'windows') { Stop-With 'ERROR' } }

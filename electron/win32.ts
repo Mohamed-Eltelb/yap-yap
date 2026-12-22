@@ -6,6 +6,7 @@ type Koffi = typeof import('koffi', { with: { 'resolution-mode': 'import' } });
 type User32 = {
   GetWindow: (hwnd: bigint, direction: number) => number | bigint;
   IsWindowVisible: (hwnd: bigint) => number;
+  GetClassNameW: (hwnd: bigint, text: Buffer, size: number) => number;
   GetForegroundWindow: () => number | bigint;
   GetWindowThreadProcessId: (hwnd: bigint, pid: Buffer) => number;
   GetWindowLongW: (hwnd: bigint, index: number) => number;
@@ -35,6 +36,7 @@ function load(): User32 | null {
     user32 = {
       GetWindow: lib.func('intptr_t __stdcall GetWindow(intptr_t hWnd, uint32_t uCmd)'),
       IsWindowVisible: lib.func('int __stdcall IsWindowVisible(intptr_t hWnd)'),
+      GetClassNameW: lib.func('int __stdcall GetClassNameW(intptr_t hWnd, void *text, int size)'),
       GetForegroundWindow: lib.func('intptr_t __stdcall GetForegroundWindow()'),
       GetWindowThreadProcessId: lib.func('uint32_t __stdcall GetWindowThreadProcessId(intptr_t hWnd, void *lpdwProcessId)'),
       GetWindowLongW: lib.func('int32_t __stdcall GetWindowLongW(intptr_t hWnd, int nIndex)'),
@@ -175,10 +177,17 @@ export function windowFrame(windowId: string): { left: number; top: number; righ
   return right > left && bottom > top ? { left, top, right, bottom } : undefined;
 }
 
-/** Whether there is anything of a window to see. A program's window can be in front for a moment before it is shown. */
-export function windowShown(windowId: string): boolean {
+/** The taskbar, the desktop, and Start and Windows Search. Each can be in front for a moment while an app opens. */
+const SHELL_CLASSES = ['Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Progman', 'WorkerW', 'Windows.UI.Core.CoreWindow'];
+
+/** Whether this is an app's window with something to see. A program's window can be in front for a moment before it is shown. */
+export function appWindowShown(windowId: string): boolean {
   const hwnd = parseHwnd(windowId);
-  return hwnd !== undefined && !!load()?.IsWindowVisible(hwnd) && windowFrame(windowId) !== undefined;
+  const api = load();
+  if (hwnd === undefined || !api?.IsWindowVisible(hwnd) || windowFrame(windowId) === undefined) return false;
+  const text = Buffer.alloc(512);
+  const length = api.GetClassNameW(hwnd, text, 256);
+  return !SHELL_CLASSES.includes(text.toString('utf16le', 0, length * 2));
 }
 
 /** Lets go of a mouse button, if Windows sees it as held. */

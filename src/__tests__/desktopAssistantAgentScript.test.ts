@@ -133,6 +133,7 @@ public static class YapYapAgent {
   public static bool PhysicalPixels() { return World.Physical; }
   public static bool Combo(int[] keys) { World.Send("combo:" + string.Join(",", keys)); return true; }
   public static bool Text(string text) { World.Send("text:" + text); return true; }
+  public static bool Stroke(int[] points, uint down, uint up) { World.Send("stroke:" + string.Join(",", points)); bool moved = World.Cursor[0] == 1; if (!moved) World.Cursor = new int[] { points[points.Length - 2], points[points.Length - 1] }; return !moved; }
   public static bool Wheel(int amount) { World.Send("wheel:" + amount); return true; }
   public static bool Held() { var now = World.HeldDown; World.Event("held"); return now; }
   public static bool ButtonsSwapped() { return World.Swapped; }
@@ -173,6 +174,10 @@ $world = {
   $message = New-Fake 'message' @{ Name = 'Message'; HasValue = $true; Box = @(100, 200, 300, 260) }
   $next = New-Fake 'next' @{ Kind = 'Button'; Name = 'Next'; Box = @(100, 300, 200, 340); Invokable = $true }
   [World]::Focus = $search; [World]::Under = $next
+  $taskbar = @('Microsoft Edge pinned', 'Visual Studio Code pinned', 'Discord - 1 running window pinned'); $hits = @()
+  function Get-TaskbarApps { $x = 0; foreach ($name in $taskbar) { $x += 50; @{ Name = $name; X = $x; Y = 790 } } }
+  function Test-Taskbar { return [World]::TopAtPoint -eq [IntPtr]::new(1) }
+  function Get-SearchResults { $y = 100; foreach ($name in $hits) { $y += 50; @{ Name = $name; X = 400; Y = $y } } }
   $target = $null
 }.ToString()
 $stamps = {
@@ -186,7 +191,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -222,6 +227,10 @@ const click = { mode: 'click', before: '$target = $next' };
 const keys = { mode: 'keys', env: { KEYS: '13' } };
 const clickAt = { mode: 'click_at', env: { POINT: '150,320' } };
 const scroll = { mode: 'scroll', env: { DIRECTION: 'up' } };
+const opens = (name: string) => ({ mode: 'open', env: { NAME: b64(name) } });
+/** Win+S brings up Windows Search. */
+const SEARCHING = on('!combo:91,83', 1, "[World]::Path = 'C:\\Windows\\SearchHost.exe'; [World]::FrontWindow = [World]::TopAtPoint = [IntPtr]::new(2)");
+const draws = { mode: 'draw', env: { STROKES: '100,200,300,200;200,300' } };
 const GO = on('sleep', 1, "[World]::Input.Say('G')");
 const COVER = on('move', 10, '[World]::Under = $search');
 const PAY = "$next.Name = 'Pay'";
@@ -428,6 +437,29 @@ const cases: Case[] = [
   { name: 'the mouse moved before the wheel turns', ...scroll, then: on('focused', 1, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
   { name: 'scrolling over a box inside a spinner', ...scroll, before: "$spin = New-Fake 'spin' @{ Kind = 'Spinner' }; [World]::Under = New-Fake 'inner' @{ Parent = $spin }", said: 'VALUE 500,400', sent: [] },
   { name: 'scrolling with the focus in a box inside a list', ...scroll, before: "$combo = New-Fake 'combo' @{ Kind = 'ComboBox' }; [World]::Focus = New-Fake 'inner' @{ Parent = $combo }", said: 'VALUE 500,400', sent: [] },
+
+  // Opening an app: its button on the taskbar, or else Windows Search.
+  { name: 'clicks the button on the taskbar', ...opens('Discord'), said: ['DOWN', 'UP', 'OK 150,790'], sent: CLICK },
+  { name: 'knows Edge by its short name', ...opens('edge'), said: ['DOWN', 'UP', 'OK 50,790'], sent: CLICK },
+  { name: 'searches for an app that is not on the taskbar', ...opens('Paint'), before: "$hits = @('Paint, App, Press right to switch preview', 'paint, See web results')", then: SEARCHING, said: ['DOWN', 'UP', 'OK 400,150'], sent: ['combo:91,83', 'text:Paint', ...CLICK] },
+  { name: 'does not take a longer name for the app', ...opens('Visual Studio'), before: "$hits = @('Visual Studio Code, App', 'Visual Studio, App')", then: SEARCHING, said: ['DOWN', 'UP', 'OK 400,200'], sent: ['combo:91,83', 'text:Visual Studio', ...CLICK] },
+  { name: 'searches when something lies over the taskbar', ...opens('Discord'), before: "$hits = @('Discord, App')", then: `[World]::TopAtPoint = [IntPtr]::new(2); ${SEARCHING}`, said: ['DOWN', 'UP', 'OK 400,150'], sent: ['combo:91,83', 'text:Discord', ...CLICK] },
+  { name: 'opens no file and no page, and closes the search', ...opens('Paint'), before: "$hits = @('Paint, Text Document', 'Paint, See web results', 'Paint Shop, App')", then: SEARCHING, said: 'NOTFOUND 500,600', sent: ['combo:91,83', 'text:Paint', 'combo:91'] },
+  { name: 'types nothing when the search does not come up', ...opens('Paint'), said: 'NOSEARCH 500,600', sent: ['combo:91,83'] },
+  { name: 'types nothing when another window came up over the search', ...opens('Paint'), then: `${SEARCHING}; [World]::On('!combo:91,83', 1, { [World]::On('held', 1, { [World]::FrontWindow = [IntPtr]::new(3) }) })`, said: 'WINDOW 500,600', sent: ['combo:91,83'] },
+  { name: 'stops while it searches, and closes the search', ...opens('Paint'), then: `${SEARCHING}; ${on('!text:Paint', 1, '[World]::Input.Close()')}`, said: 'CANCELLED 500,600', sent: ['combo:91,83', 'text:Paint', 'combo:91'] },
+  { name: 'leaves the mouse to the user on the way to the taskbar', ...opens('Discord'), then: on('sleep', 5, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
+
+  { name: 'presses undo several times', mode: 'keys', env: { KEYS: '17,90', TIMES: '3' }, said: ['PRESSED', 'OK'], sent: ['combo:17,90', 'combo:17,90', 'combo:17,90'] },
+  { name: 'stops pressing undo when another window comes up', mode: 'keys', env: { KEYS: '17,90', TIMES: '3' }, then: on('!combo:17,90', 1, '[World]::FrontWindow = [IntPtr]::new(2)'), said: ['PRESSED', 'WINDOW'], sent: ['combo:17,90'] },
+
+  // Drawing: several strokes, each looked at before it is made.
+  { name: 'draws one stroke after the other', ...draws, then: GO, said: ['READY', 'DOWN', 'UP', 'DOWN', 'UP', 'OK 200,300'], sent: ['stroke:100,200,300,200', 'stroke:200,300'] },
+  { name: 'draws nothing over another window', ...draws, then: '[World]::TopAtPoint = [IntPtr]::new(2)', said: 'STALE', sent: [] },
+  { name: 'draws nothing in a window that moved', ...draws, then: "[World]::FrameNow = '5,0,1005,800'", said: 'STALE', sent: [] },
+  { name: 'does not go on when a window came over the canvas', ...draws, then: `${GO}; ${on('!stroke:100,200,300,200', 1, '[World]::TopAtPoint = [IntPtr]::new(2)')}`, said: ['READY', 'DOWN', 'UP', 'STALE 300,200'], sent: ['stroke:100,200,300,200'] },
+  { name: 'stops between two strokes', ...draws, then: `${GO}; ${on('!stroke:100,200,300,200', 1, '[World]::Input.Close()')}`, said: ['READY', 'DOWN', 'UP', 'CANCELLED 300,200'], sent: ['stroke:100,200,300,200'] },
+  { name: 'leaves the mouse to the user while it draws', ...draws, then: `${GO}; ${on('!stroke:100,200,300,200', 1, '[World]::Cursor = @(1, 1)')}`, said: ['READY', 'DOWN', 'UP', 'MOVED'], sent: ['stroke:100,200,300,200'] },
 
   // Warming up only starts the script, so that Windows has scanned it before the first task.
   { name: 'warms up without looking at a window', mode: 'warm', said: [], sent: [], untouched: true },

@@ -24,7 +24,6 @@ function setup(output: string | ((mode: string) => string), more: Partial<Window
     return typeof output === 'string' ? output : output(mode);
   });
   const deps = {
-    openApp: vi.fn(async () => true),
     ownWindow: () => false,
     captureWindow: vi.fn(async (): Promise<AgentScreenshot | undefined> => shot),
     coverAreas: vi.fn((picture: AgentScreenshot, _areas: readonly AgentRect[]): AgentScreenshot | undefined => picture),
@@ -465,10 +464,10 @@ it('does nothing in Yap Yap’s own window but open or switch to another app', a
 
 describe('after opening an app', () => {
   afterEach(() => { vi.useRealTimers(); });
-  const open = (more: Partial<WindowsAgentDriverDeps> = {}, name = 'Paint', title = 'Chat', process = 'discord') => {
+  const open = (more: Partial<WindowsAgentDriverDeps> = {}, name = 'Paint', title = 'Chat', process = 'discord', output = 'OK') => {
     vi.useFakeTimers();
     let front = HWND;
-    const { driver } = setup('OK', { foreground: () => front, ownWindow: (hwnd) => hwnd === '5', ...more });
+    const { driver } = setup(output, { foreground: () => front, ownWindow: (hwnd) => hwnd === '5', ...more });
     const stop = new AbortController();
     let result: unknown;
     void driver.act({ action: 'open_app', name }, seen([search], { window: { hwnd: HWND, title, process, dialog: false } }), stop.signal).then((r) => { result = r; });
@@ -501,11 +500,10 @@ describe('after opening an app', () => {
     expect(await t.after(400)).toEqual({ ok: true, note: 'Its window has not come to the front yet.' });
   });
 
-  it('does not wait long for an app that was in front already', async () => {
+  it('opens nothing when the app is in front already', async () => {
     for (const [name, title, process] of [['Discord', 'General', 'Discord.exe'], ['Google Chrome', 'News - Google Chrome', 'chrome'], ['Visual Studio Code', 'a.ts - Visual Studio Code', 'Code']]) {
       const t = open({}, name, title, process);
-      expect(await t.after(1_000), name).toBeUndefined();
-      expect(await t.after(700), name).toEqual({ ok: true });
+      expect(await t.after(0), name).toEqual({ ok: true, note: 'It is in front already.' });
     }
   });
 
@@ -514,18 +512,34 @@ describe('after opening an app', () => {
     await t.after(1_000);
     t.stop.abort();
     expect(await t.after(0)).toMatchObject({ ok: false, reason: 'Stopped.', already: 'opened' });
-    expect(await open({ openApp: async () => false }).after(0)).toMatchObject({ ok: false, kind: 'failed' });
+    expect(await open({}, 'Paint', 'Chat', 'discord', 'NOTFOUND').after(0)).toMatchObject({ ok: false, kind: 'failed' });
   });
 });
 
-it('opens apps only through openApp and switches only to listed windows', async () => {
+it('draws strokes where the picture shows them, and lets go of a button that was left down', async () => {
+  const t = setup('READY\nDOWN\nUP\nOK 1060,590');
+  const observation = { ...seen([search]), screenshot: shot };
+  const draw: Parameters<typeof t.driver.act>[0] = { action: 'draw', strokes: [[[0, 0], [480, 270]], [[480, 270]]] };
+  expect(await t.driver.act(draw, observation, signal)).toEqual({ ok: true });
+  expect(t.runScript.mock.lastCall!.slice(0, 2)).toEqual(['draw', expect.objectContaining({ YAPYAP_AGENT_STROKES: '100,50,1060,590;1060,590', YAPYAP_AGENT_FRAME: '100,50,2020,1130' })]);
+  const cut = setup('READY\nDOWN\nUP\nDOWN');
+  expect(await cut.driver.act(draw, observation, signal)).toMatchObject({ ok: false, already: 'maybe-clicked' });
+  expect(cut.deps.release).toHaveBeenCalledWith('left');
+});
+
+it('opens an app with the mouse, brings an open one to the front, and switches only to listed windows', async () => {
   let front = HWND;
-  const { driver, deps, runScript } = setup('OK', { foreground: () => front, openApp: vi.fn(async () => { front = '9'; return true; }) });
+  const { driver, runScript } = setup((mode) => { if (mode === 'open') front = '9'; return 'OK 700,1400'; }, { foreground: () => front });
   expect(await driver.act({ action: 'open_app', name: 'Notepad' }, seen([search]), signal)).toEqual({ ok: true });
-  expect(deps.openApp).toHaveBeenCalledWith('Notepad', signal);
-  expect(runScript).not.toHaveBeenCalled();
-  vi.mocked(deps.openApp).mockResolvedValue(false);
-  expect(await driver.act({ action: 'open_app', name: 'Notepad' }, seen([search]), signal)).toMatchObject({ ok: false, kind: 'failed' });
+  expect(runScript.mock.lastCall!.slice(0, 2)).toEqual(['open', expect.objectContaining({ YAPYAP_AGENT_NAME: Buffer.from('Notepad').toString('base64') })]);
+  const several = (...apps: string[]) => seen([search], { windows: apps.map((app, i) => ({ hwnd: String(70 + i), app })) });
+  for (const name of ['Edge', 'Microsoft Edge']) {
+    await driver.act({ action: 'open_app', name }, several('Notepad', 'Microsoft Edge'), signal);
+    expect(runScript.mock.lastCall!.slice(0, 2)).toEqual(['switch', expect.objectContaining({ YAPYAP_AGENT_TO: '71' })]);
+  }
+  front = HWND;
+  await driver.act({ action: 'open_app', name: 'Visual Studio' }, several('Visual Studio Code'), signal);
+  expect(runScript.mock.lastCall![0]).toBe('open');
   const observation = seen([search], { windows: [{ hwnd: '77', app: 'Bloc-notes é' }] });
   expect(await driver.act({ action: 'switch_to', window: 'w1' }, observation, signal)).toEqual({ ok: true });
   expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_TO: '77', YAPYAP_AGENT_APP: Buffer.from('Bloc-notes é').toString('base64') });
@@ -533,7 +547,7 @@ it('opens apps only through openApp and switches only to listed windows', async 
 });
 
 it('does nothing once stopped, and for actions that are not its own', async () => {
-  const { driver, runScript, deps } = setup('OK');
+  const { driver, runScript } = setup('OK');
   const stopped = AbortSignal.abort();
   expect(await driver.act({ action: 'click', element: 'e1' }, seen([raw(1)]), stopped)).toMatchObject({ ok: false });
   expect(await driver.act({ action: 'open_app', name: 'Notepad' }, seen([raw(1)]), stopped)).toMatchObject({ ok: false });
@@ -543,7 +557,6 @@ it('does nothing once stopped, and for actions that are not its own', async () =
   }
   expect(await driver.act({ action: 'click', element: 'e9' }, seen([raw(1)]), signal)).toMatchObject({ ok: false, kind: 'failed' });
   expect(runScript).not.toHaveBeenCalled();
-  expect(deps.openApp).not.toHaveBeenCalled();
 });
 
 it('keeps the script plain ASCII with the shared glide, and the starter short', () => {

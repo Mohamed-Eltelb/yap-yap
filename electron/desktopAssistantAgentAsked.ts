@@ -167,7 +167,7 @@ export const askedName = (name: string): string => shown(name, NAME_CHARS);
 /** The question for a step nobody clearly asked for: "Shall I click Pay now in Chrome?" */
 export function agentQuestion(action: AgentAction, observation: AgentObservation): string {
   const effect = 'effect' in action && action.effect ? shown(action.effect, 120) : '';
-  const nameless = action.action === 'click_at' || (action.action === 'click' && !observation.elements.find((e) => e.id === action.element)?.name.trim());
+  const nameless = action.action === 'click_at' || action.action === 'draw' || (action.action === 'click' && !observation.elements.find((e) => e.id === action.element)?.name.trim());
   const step = nameless && effect ? effect : describeAgentAction(action, observation, 'approval');
   const field = agentEnterField(action, observation);
   const text = field && !isSecret(field) && field.value ? shown(field.value, 120, field.valueCut) : '';

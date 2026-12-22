@@ -19,14 +19,13 @@ import {
 } from './desktopAssistantAgentActions';
 import { AGENT_BOOTSTRAP, AGENT_CODE_EDITORS, AGENT_NO_TYPING, AGENT_SCRIPT } from './desktopAssistantAgentScript';
 import { desktopAssistantPowerShell } from './desktopAssistantWindowsInventory';
-import { foregroundWindow, releaseMouseButton, windowShown } from './win32';
+import { foregroundWindow, appWindowShown, releaseMouseButton } from './win32';
 
 type Point = { x: number; y: number };
 /** `onReady` is asked when the script is running and waits for the go-ahead; false ends it without any input. */
 type RunScript = (mode: string, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>) => Promise<string>;
 
 export type WindowsAgentDriverDeps = {
-  openApp(name: string, signal: AbortSignal): Promise<boolean>;
   ownWindow(hwnd: string): boolean;
   captureWindow(hwnd: string): Promise<AgentScreenshot | undefined>;
   /** The picture with these places of the screen painted over. */
@@ -51,9 +50,8 @@ const MAX_OUTPUT_CHARS = 4_000_000;
 /** Windows allows 32,767 characters in one environment variable. */
 const MAX_ENV_CHARS = 32_000;
 const MOUSE_SLACK = 3;
-/** How long an opened app may take to come to the front, and how long when it seems to have been there already. */
+/** How long an opened app may take to come to the front. */
 const OPEN_WAIT_MS = 10_000;
-const OPEN_AGAIN_WAIT_MS = 1_500;
 const OPEN_POLL_MS = 100;
 /**
  * For the most changed 8x8 tile. Another label at 10-14 px measured 21 or more, even in grey on grey. A blinking caret
@@ -207,6 +205,8 @@ function timeLimit(mode: string, env: Record<string, string>): number {
   // Windows scans a script it has not seen before, which took up to 10 seconds. Every mode sends the same script and a task
   // starts by looking, so only looking and warming up pay for that, and they send no input.
   if (mode === 'observe' || mode === 'windows' || mode === 'warm') return 30_000;
+  if (mode === 'open') return 20_000; // Windows Search takes a while to come up and to find something
+  if (mode === 'draw') return 15_000 + (env.YAPYAP_AGENT_STROKES?.length ?? 0) * 4; // about 25 ms for each point, and what lies between them
   if (mode !== 'type') return 10_000;
   // Every 20 characters is one step, and so is every line break, which is at least one character.
   const text = Buffer.from(env.YAPYAP_AGENT_TEXT ?? '', 'base64').toString('utf8');
@@ -266,6 +266,9 @@ export function prepareAgentHelpers(): void {
   }
 }
 
+/** Whether the last thing said about the mouse button is that it went down. A drawing presses it many times. */
+const buttonDown = (lines: readonly string[]) => Math.max(lines.lastIndexOf('DOWN'), lines.lastIndexOf('DOWN right')) > lines.lastIndexOf('UP');
+
 /** Resolves with whatever was printed, also when the script was stopped or failed. Never rejects. */
 export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
   const running = new Promise<string>((resolve) => {
@@ -282,7 +285,7 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
       if (closed || release !== undefined) return;
       child.stdin.destroy(); // the script stops by itself if the kill does not reach it
       const printed = Buffer.concat(chunks).toString('latin1');
-      if (!/^DOWN/m.test(printed) || /^UP/m.test(printed)) { child.kill(); return; }
+      if (!buttonDown(printed.split(/\r?\n/))) { child.kill(); return; }
       // Ending it now would leave the button down, or say nothing about a click that happened.
       ending.add(running);
       release = setTimeout(() => child.kill(), RELEASE_MS);
@@ -353,6 +356,8 @@ const WORDS: Record<string, Failure> = {
   NOFOCUS: no('failed', 'The field could not be focused. Click it first.'),
   VALUE: no('failed', 'Scrolling here would change a value instead.'),
   LOST: no('failed', 'Windows did not accept all of the input.'),
+  NOSEARCH: no('failed', 'It is not on the taskbar, and Windows Search did not open.'),
+  NOTFOUND: no('failed', 'Neither the taskbar nor Windows Search shows an app with that name. Try the name it has in the Start menu, or tell the user.'),
   REFUSED: no('failed', 'Windows did not bring that window to the front.'),
   CANCELLED: no('failed', 'Stopped.'),
   ERROR: no('failed', 'The control could not be read.'),
@@ -373,7 +378,13 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
   if (signal.aborted) finish();
 });
 
-/** Whether the window in front seems to be this app's. Only used to wait less for a window that will not come. */
+/** Whether two names mean the same app: "Edge" is Microsoft Edge, but Visual Studio is not Visual Studio Code. */
+function sameApp(label: string, wanted: string): boolean {
+  const [one, other] = [label, wanted].map((text) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''));
+  return other !== '' && (one === other || ['microsoft', 'google', 'mozilla', 'windows'].some((maker) => one === maker + other));
+}
+
+/** Whether the window in front seems to be this app's. */
 function looksLikeApp(name: string, window: AgentObservation['window']): boolean {
   const plain = (text: string) => text.toLowerCase().replace(/\.exe$/, '').replace(/[^\p{L}\p{N}]/gu, '');
   const wanted = plain(name);
@@ -383,7 +394,7 @@ function looksLikeApp(name: string, window: AgentObservation['window']): boolean
 export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
   const run = deps.runScript ?? runAgentScript;
   const foreground = deps.foreground ?? foregroundWindow;
-  const shown = deps.shown ?? windowShown;
+  const shown = deps.shown ?? appWindowShown;
   const release = deps.release ?? releaseMouseButton;
   /** Where the mouse was left. Undefined means nobody can tell, which counts as moved. */
   let leftAt = deps.cursor();
@@ -404,7 +415,8 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     // Stopped between down and up. Only then: a button that is down at any other time is the user's own. Keys go down and
     // up in one call, so there is never one to let go of.
     const down = lines.find((line) => line === 'DOWN' || line === 'DOWN right');
-    if (down && !lines.includes('UP')) release(down === 'DOWN' ? 'left' : 'right');
+    const held = buttonDown(lines);
+    if (held) release(down === 'DOWN' ? 'left' : 'right');
     if (ended && match?.[2] !== undefined) leftAt = { x: Number(match[2]), y: Number(match[3]) };
     if (word === 'OK') return { ok: true };
     const failure = ended ? WORDS[word]
@@ -413,18 +425,20 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     // `PRESSED` is said right before a key, and before a covered control is pressed without the mouse. One of these words
     // after it means that the step ended before that.
     const maybe = lines.includes('PRESSED') && !(ended && (word === 'MOVED' || word === 'CANCELLED' || NOTHING_SENT.has(word)));
-    const pressed = down ? (lines.includes('UP') ? 'clicked' : 'maybe-clicked') : maybe ? (mode === 'keys' ? 'maybe-pressed' : 'maybe-clicked') : undefined;
+    const pressed = down ? (held ? 'maybe-clicked' : 'clicked') : maybe ? (mode === 'keys' ? 'maybe-pressed' : 'maybe-clicked') : undefined;
     if (pressed) return { ...failure, already: pressed };
     if (lines.includes('TYPED')) return { ...failure, already: 'typed', reason: `${failure.reason} But part of the text was already typed.` };
     return NOTHING_SENT.has(word) ? { ...failure, reason: `${failure.reason} Nothing was sent.` } : failure;
   };
 
-  const clickAt = async (action: Extract<AgentAction, { action: 'click_at' }>, observation: AgentObservation, signal: AbortSignal) => {
+  /** A click on a point of the picture, or strokes over it. */
+  const clickAt = async (action: Extract<AgentAction, { action: 'click_at' | 'draw' }>, observation: AgentObservation, signal: AbortSignal) => {
     const shot = observation.screenshot;
-    if (!shot || !(action.x >= 0 && action.y >= 0 && action.x < shot.width && action.y < shot.height)) return no('failed', 'There is no screenshot of that place.');
+    const strokes = action.action === 'draw' ? action.strokes : [[[action.x, action.y] as const]];
+    if (!shot || !strokes.length || !strokes.every((stroke) => stroke.length && stroke.every(([x, y]) => x >= 0 && y >= 0 && x < shot.width && y < shot.height))) return no('failed', 'There is no screenshot of that place.');
     const { left, top, right, bottom } = shot.window;
-    const x = Math.min(right - 1, Math.round(left + (action.x * (right - left)) / shot.width));
-    const y = Math.min(bottom - 1, Math.round(top + (action.y * (bottom - top)) / shot.height));
+    const onScreen = ([x, y]: readonly [number, number]) => [
+      Math.min(right - 1, Math.round(left + (x * (right - left)) / shot.width)), Math.min(bottom - 1, Math.round(top + (y * (bottom - top)) / shot.height))];
     // Compared while the script already waits, so little time passes before the click, and before the mouse gets there,
     // because buttons change colour under it.
     let looksSame: boolean | undefined;
@@ -433,12 +447,13 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       const now = await deps.captureWindow(observation.window.hwnd).catch(() => undefined);
       if (!now || now.width !== shot.width || now.height !== shot.height
         || now.window.left !== left || now.window.top !== top || now.window.right !== right || now.window.bottom !== bottom) return false;
-      const difference = deps.patchDifference(shot, now, action.x, action.y);
+      const difference = deps.patchDifference(shot, now, ...strokes[0][0]);
       looksSame = difference !== undefined && difference <= MAX_PATCH_DIFFERENCE;
       return looksSame;
     };
-    const env = { YAPYAP_AGENT_POINT: `${x},${y}`, YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(',') };
-    const result = await runAction('click_at', observation, env, signal, compare);
+    const to = strokes.map((stroke) => stroke.flatMap(onScreen).join(',')).join(';');
+    const env = { [action.action === 'draw' ? 'YAPYAP_AGENT_STROKES' : 'YAPYAP_AGENT_POINT']: to, YAPYAP_AGENT_FRAME: [left, top, right, bottom].join(',') };
+    const result = await runAction(action.action, observation, env, signal, compare);
     return !result.ok && looksSame === false && !signal.aborted ? no('stale', 'The window looks different now, so nothing was clicked.') : result;
   };
 
@@ -451,16 +466,18 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   };
 
   /** Opening only starts an app. The next look has to find its window, so this waits until another one is in front. */
-  const waitForApp = async (name: string, before: string, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult> => {
-    const there = looksLikeApp(name, observation.window);
-    for (let waited = 0; waited < (there ? OPEN_AGAIN_WAIT_MS : OPEN_WAIT_MS); waited += OPEN_POLL_MS) {
+  const waitForApp = async (before: string, signal: AbortSignal): Promise<AgentActResult> => {
+    for (let waited = 0; waited < OPEN_WAIT_MS; waited += OPEN_POLL_MS) {
       const now = foreground();
       if (windowId.test(now) && now !== before && !deps.ownWindow(now) && shown(now)) return { ok: true };
       await pause(OPEN_POLL_MS, signal);
       if (signal.aborted) return { ...WORDS.CANCELLED, already: 'opened' };
     }
-    return there ? { ok: true } : { ok: true, note: 'Its window has not come to the front yet.' };
+    return { ok: true, note: 'Its window has not come to the front yet.' };
   };
+
+  const switchTo = (to: { hwnd: string; app: string }, observation: AgentObservation, signal: AbortSignal) =>
+    runAction('switch', observation, { YAPYAP_AGENT_TO: to.hwnd, YAPYAP_AGENT_APP: Buffer.from(to.app, 'utf8').toString('base64') }, signal);
 
   const act = async (action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult> => {
     if (signal.aborted) return WORDS.CANCELLED;
@@ -484,18 +501,23 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
 
     switch (action.action) {
       case 'open_app': {
+        // An app that is open already only has to come to the front.
+        const open = observation.windows.filter((w) => sameApp(w.app, action.name) && !deps.ownWindow(w.hwnd));
+        if (open.length === 1) return switchTo(open[0], observation, signal);
+        if (!observation.own && looksLikeApp(action.name, observation.window)) return { ok: true, note: 'It is in front already.' };
         const before = foreground();
-        if (!(await deps.openApp(action.name, signal))) return no('failed', 'That app could not be opened.');
-        return waitForApp(action.name, before, observation, signal);
+        const opened = await runAction('open', observation, { YAPYAP_AGENT_NAME: Buffer.from(action.name, 'utf8').toString('base64') }, signal);
+        return opened.ok ? waitForApp(before, signal) : opened;
       }
       case 'switch_to': {
         const to = observation.windows.find((w) => w.id === action.window);
         if (!to || deps.ownWindow(to.hwnd)) return no('failed', 'That window is not on the list.');
-        return runAction('switch', observation, { YAPYAP_AGENT_TO: to.hwnd, YAPYAP_AGENT_APP: Buffer.from(to.app, 'utf8').toString('base64') }, signal);
+        return switchTo(to, observation, signal);
       }
       case 'click':
         return runAction('click', observation, targetEnv, signal);
       case 'click_at':
+      case 'draw':
         return clickAt(action, observation, signal);
       case 'type': {
         // With nothing focused there is no telling where the text would go.
@@ -510,7 +532,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         const field = agentEnterField(action, observation);
         const item = agentSelectedItem(action, observation);
         const env = {
-          ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
+          ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(action.times ? { YAPYAP_AGENT_TIMES: String(action.times) } : {}), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
           ...(item ? { YAPYAP_AGENT_SELECTION: item.selectionMark ?? 'none' } : {}),
         };
         if (!names.includes('esc')) return runAction('keys', observation, env, signal);

@@ -334,6 +334,32 @@ describe('runDesktopAssistantAgent', () => {
     });
   });
 
+  describe('a drawing planned as a whole', () => {
+    const paint = (first = 1): AgentObservation => ({ windows: [], window: { hwnd: '1', title: 'Paint', process: 'mspaint' }, elements: [...['Pencil', 'Fill', 'Black'].map((name, i) => el({ id: `e${first + i}`, kind: 'Button', name }))],
+      screenshot: { pngDataUrl: '', width: 100, height: 100, window: { left: 0, top: 0, right: 100, bottom: 100 } } });
+    const pick = (element: string, name: string) => ({ action: 'click', element, english: name, effect: `Choose ${name} for the drawing`, risky: false });
+    const line = { action: 'draw', strokes: [[[1, 1], [9, 9]]], english: 'Canvas', effect: 'Draw a line', risky: false };
+    const picture = JSON.stringify({ ...pick('e1', 'Pencil'), next: [line, pick('e2', 'Fill'), pick('e3', 'Black'), line, line] });
+
+    it('is drawn without asking the model again, with the tools found by name in every look', async () => {
+      let looks = 0;
+      // The ids are different in every look.
+      const t = setup([picture, done('ok')], { driver: { observe: vi.fn(async () => paint(1 + 10 * looks++)) } });
+      expect(await t.run()).toMatchObject({ outcome: 'done', message: 'ok' });
+      expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+      expect(t.driver.act.mock.calls.map(([a]) => (a.action === 'click' ? a.element : a.action))).toEqual(['e1', 'draw', 'e22', 'e33', 'draw', 'draw']);
+      expect(t.hooks.ask).not.toHaveBeenCalled();
+    });
+
+    it.each([['gone', () => paint().elements.slice(0, 1)], ['there twice', () => [...paint().elements, el({ id: 'e9', kind: 'Button', name: 'Fill' })]]])('goes back to the model when a tool is %s', async (_, elements) => {
+      let looks = 0;
+      const t = setup([picture, done('ok')], { driver: { observe: vi.fn(async () => (looks++ ? { ...paint(), elements: elements() } : paint())) } });
+      expect(await t.run()).toMatchObject({ outcome: 'done' });
+      expect(t.driver.act).toHaveBeenCalledTimes(2);
+      expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('steps planned ahead', () => {
     const field: AgentObservation = { ...page, elements: [el({ id: 'e1', name: 'Notes', editable: true, focused: true, value: 'x' })] };
     const plan = (next: object[]) => JSON.stringify({ action: 'type', element: 'e1', text: 'a', next });

@@ -27,7 +27,6 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
   let startedAt: { x: number; y: number } | undefined;
   const signal = new AbortController().signal;
   const driver = createWindowsAgentDriver({
-    openApp: async () => false,
     // Only the test's own window is ever looked at or acted on.
     ownWindow: (window) => window !== hwnd,
     captureWindow: async () => undefined,

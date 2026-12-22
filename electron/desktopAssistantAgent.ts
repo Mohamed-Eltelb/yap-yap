@@ -66,6 +66,8 @@ export const AGENT_CHECK_MS = 10_000;
 export const AGENT_MOUSE_STILL_MS = 700;
 /** Steps the model may plan ahead of the next look by the AI. */
 const MAX_PLANNED = 4;
+/** A drawing is planned as a whole: pick a tool, pick a color, draw, and so on. */
+const MAX_PLANNED_DRAWING = 80;
 /** What the model sees of a long task. */
 const MAX_HISTORY = 30;
 /** The same step over and over gets nowhere. */
@@ -120,7 +122,7 @@ const ALREADY: Record<AgentAlready, string> = {
   unknown: 'The last step may already have happened.',
 };
 /** What a step that worked has done, when the task was stopped before it could say so. */
-const DONE_BY: Partial<Record<AgentAction['action'], AgentAlready>> = { click: 'clicked', click_at: 'clicked', keys: 'pressed', type: 'typed-all', open_app: 'opened' };
+const DONE_BY: Partial<Record<AgentAction['action'], AgentAlready>> = { click: 'clicked', click_at: 'clicked', draw: 'unknown', keys: 'pressed', type: 'typed-all', open_app: 'opened' };
 /** The last message, with what cannot be undone instead of a "nothing else". */
 export function withAlready(message: string, already: AgentAlready | undefined): string {
   if (!already) return message;
@@ -193,17 +195,41 @@ function isSoAlready(action: AgentAction, seen: AgentObservation): boolean {
   return reverse(name, wanted) || reverse(wanted, name);
 }
 
-/** Takes the steps planned ahead off a reply. They act on whatever has the focus by then, so they never name an element. */
-function takePlanned(reply: string): { reply: string; planned: string[] } {
+type Planned = { action?: unknown; element?: unknown; next?: unknown; control?: { kind: string; name: string } };
+
+/**
+ * Takes the steps planned ahead off a reply. They act on whatever has the focus by then, so they never name an element. Only
+ * the tools and colors of a drawing do: those are remembered by name, because ids are given anew with every look.
+ */
+function takePlanned(reply: string, seen: AgentObservation): { reply: string; planned: string[] } {
   try {
     const { next, ...first } = JSON.parse(reply) as { next?: unknown; action?: unknown };
     if (!Array.isArray(next)) return { reply, planned: [] };
+    if (next.some((step) => step?.action === 'draw')) {
+      const drawing = next.map((step: Planned) => {
+        if (step?.next !== undefined) return undefined;
+        if (step?.action === 'draw') return step;
+        const { element, ...rest } = step ?? {};
+        const control = step?.action === 'click' ? seen.elements.find((e) => e.id === element) : undefined;
+        return control && { ...rest, control: { kind: control.kind, name: control.name } };
+      });
+      return { reply: JSON.stringify(first), planned: next.length <= MAX_PLANNED_DRAWING && drawing.every(Boolean) ? drawing.map((step) => JSON.stringify(step)) : [] };
+    }
     const fits = next.length <= MAX_PLANNED && next.every((step) => step && typeof step === 'object'
       && ['keys', 'type', 'wait'].includes(step.action) && step.element === undefined && step.next === undefined);
     return { reply: JSON.stringify(first), planned: fits ? next.map((step) => JSON.stringify(step)) : [] };
   } catch {
     return { reply, planned: [] };
   }
+}
+
+/** A planned step for the window as it is now, undefined when what it presses is not there, or there twice. */
+function forNow(planned: string | undefined, seen: AgentObservation): string | undefined {
+  if (planned === undefined || !planned.includes('"control"')) return planned;
+  const { control, ...step } = JSON.parse(planned) as Planned;
+  if (!control) return planned;
+  const found = seen.elements.filter((e) => e.kind === control.kind && e.name === control.name);
+  return found.length === 1 ? JSON.stringify({ ...step, element: found[0].id }) : undefined;
 }
 
 type Raced<T> = { kind: 'ok'; value: T } | { kind: 'aborted'; late?: T } | { kind: 'timeout' } | { kind: 'threw' };
@@ -399,7 +425,7 @@ export async function runDesktopAssistantAgent(
 
       // What was planned ahead was planned for that window, and for what the user had said by then.
       if (plannedFor !== current.window.hwnd || plannedAfter !== hooks.heard?.()) planned = [];
-      let reply = planned.shift();
+      let reply = forNow(planned.shift(), current);
       const wasPlanned = reply !== undefined;
       if (reply === undefined) {
         const decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
@@ -407,7 +433,7 @@ export async function runDesktopAssistantAgent(
         if (decided.kind === 'timeout') return result('failed', SAY.slowAi);
         if (decided.kind === 'threw') return result('failed', SAY.wentWrong);
         if (typeof decided.value !== 'string') return result('failed', SAY.noAnswerFromAi);
-        ({ reply, planned } = takePlanned(decided.value));
+        ({ reply, planned } = takePlanned(decided.value, current));
         plannedFor = current.window.hwnd;
         plannedAfter = hooks.heard?.();
       }
