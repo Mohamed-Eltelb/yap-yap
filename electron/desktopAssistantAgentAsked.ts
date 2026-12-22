@@ -125,7 +125,7 @@ function fieldsOf(observation: AgentObservation, not?: AgentElement): Pick<Asked
   return fields.length ? { fields } : {};
 }
 
-const THROWS_AWAY = /\b(?:do ?n.?t|do not|without|not) sav|\bdiscard/i;
+const THROWS_AWAY = /\b(?:do ?n.?t|do not|without|not) sav|\bunsaved|\bdiscard/i;
 
 /**
  * The step for the check, in code's words. Where code can't tell what is pressed, it says so in general words and adds the
@@ -143,9 +143,9 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
   }
   // A button next to a text that nobody has read to its end may send it.
   if (action.action === 'click' && focused.some((e) => e.editable && !e.terminal && e.id !== action.element && (e.value === undefined || e.valueCut || e.value.length > TEXT_CHARS))) return undefined;
-  // Losing work cannot be undone, and models take "close it" for a yes. Other scripts are left to the check, which reads them.
+  // Losing work cannot be undone, and models take "close it" for a yes. Without a word about it, the user is asked.
   const pressed = 'element' in action ? elements.find((e) => e.id === action.element)?.name : undefined;
-  if (THROWS_AWAY.test([pressed, action.english].map((text) => judgedText(text)).join(' ')) && !said.some((text) => /\b(?:sav|unsav|discard|throw|los[et]|losing)/i.test(text) || /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(text))) return undefined;
+  if (THROWS_AWAY.test([pressed, action.english, action.effect].map((text) => judgedText(text)).join(' ')) && !said.some((text) => /\b(?:sav|unsav|discard|throw|los[et]|losing)|حفظ|سيف|تجاهل/i.test(text))) return undefined;
   let names: string[] = [];
   if (action.action === 'click') names = elements.filter((e) => e.id === action.element && nounOf(e) === 'item').map((e) => e.name);
   else if (action.action === 'keys') {

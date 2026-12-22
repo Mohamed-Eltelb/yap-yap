@@ -427,8 +427,6 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   let presses = 0;
   /** A window that has just come up, and may not have drawn anything yet. */
   let justOpened = '';
-  /** The window that was looked at last and has no private field, so that all of it may be shown. */
-  let nothingPrivate = '';
 
   const runAction = async (mode: string, observation: AgentObservation, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>): Promise<AgentActResult> => {
     if (!leftAt) return WORDS.MOVED;
@@ -679,7 +677,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       case 'look_closer': {
         const { hwnd } = observation.window;
         const shot = observation.screenshot;
-        const closer = shot && nothingPrivate === hwnd && deps.supportsImages() ? await deps.captureCloser?.(hwnd, action.x / shot.width, action.y / shot.height) : undefined;
+        const closer = shot && observation.nothingPrivate && deps.supportsImages() ? await deps.captureCloser?.(hwnd, action.x / shot.width, action.y / shot.height) : undefined;
         if (signal.aborted) return WORDS.CANCELLED;
         return closer ? { ok: true, closer } : no('failed', 'A closer picture could not be taken. Go by the one you have.');
       }
@@ -728,7 +726,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       const taken = await (early ? capture : look());
       if (signal.aborted) return undefined;
       justOpened = '';
-      nothingPrivate = secrets?.length === 0 ? hwnd : '';
+      if (secrets?.length === 0) observation.nothingPrivate = true;
       const screenshot = !taken || !secrets ? undefined : secrets.length ? deps.coverAreas(taken, secrets) : taken;
       if (screenshot && foreground() === hwnd) observation.screenshot = screenshot;
       return observation;

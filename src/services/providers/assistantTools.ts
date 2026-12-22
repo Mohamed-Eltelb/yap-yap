@@ -84,7 +84,7 @@ export function assistantToolsFor(seen: { elements: readonly unknown[]; possible
 
 export const ASSISTANT_TOOL_PROMPT = [
   'You are Yap Yap. You see the user\'s Windows screen and work it for them with the mouse and keyboard. The user talks to you while they use their PC.',
-  'You get a picture of the window in front and JSON: request (the user\'s own words), previous (earlier requests and answers), steps (what you did for this request, and what happened), found (what you looked up for it), observation (the controls Windows reports in that window, and the other open windows) and heard (what the microphone picked up while you work).',
+  'You get a picture of the window in front and JSON: request (the user\'s own words), previous (earlier requests and answers), steps (what you did for this request, and what happened), found (what you looked up for it, and what a closer picture shows: trust that over your own reading, and when what you need is cut off there, look closer again further that way), observation (the controls Windows reports in that window, and the other open windows) and heard (what the microphone picked up while you work).',
   'Look at the picture first. It shows what is there now. Small letters and digits are easy to mistake for others: before you read out or type a code, a serial number, an amount or a small text from the picture that is not in the list, call look_closer, unless the last step did. The list gives the exact ids to press, and "on" tells whether a switch is on. What is "disabled" cannot be pressed now. The list is often incomplete, and it can hold things that are scrolled out of view.',
   'Decide by what the user said:',
   '- They ask something that the screen shows ("am I muted?", "what is this?", "what do I do now?", "who wrote that?"): look, and call answer with the answer itself, such as what the next step is and what they can choose from. For a question, press nothing and ask nothing back.',
@@ -194,11 +194,12 @@ export async function closerPicture(pngDataUrl: string, type: 'image/webp' | 'im
   try {
     const image = await loadPicture(pngDataUrl);
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = CLOSER_SIDE;
+    const scale = CLOSER_SIDE / Math.max(image.naturalWidth, image.naturalHeight);
+    [canvas.width, canvas.height] = [Math.round(image.naturalWidth * scale), Math.round(image.naturalHeight * scale)];
     const context = canvas.getContext('2d');
     if (!context) return undefined;
     context.imageSmoothingQuality = 'high';
-    context.drawImage(image, 0, 0, CLOSER_SIDE, CLOSER_SIDE);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
     let dataUrl = '';
     for (const quality of [0.8, 0.5, 0.3]) {
       dataUrl = canvas.toDataURL(type, quality);
@@ -207,7 +208,8 @@ export async function closerPicture(pngDataUrl: string, type: 'image/webp' | 'im
     return dataUrl.startsWith(`data:${type};base64,`) ? { dataUrl, across: image.naturalWidth, down: image.naturalHeight } : undefined;
   } catch { return undefined; }
 }
-const CLOSER_SIDE = 1024;
+/** Small letters have to be about 30 pixels high. At two thirds of this, the model of a test misread them in half of the tries. */
+const CLOSER_SIDE = 2048;
 
 async function loadPicture(dataUrl: string): Promise<HTMLImageElement> {
   const image = new Image();

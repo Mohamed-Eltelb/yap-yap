@@ -15,16 +15,17 @@ export async function captureWindow(hwnd: string): Promise<AgentScreenshot | und
   return pngDataUrl && pngDataUrl.length <= ASSISTANT_REGION_MAX_DATA_URL ? { pngDataUrl, width: taken.width, height: taken.height, window: taken.frame } : undefined;
 }
 
-/** How much of the longer side of the window a closer look shows. */
-const CLOSER_PART = 0.3;
+/** How much of the longer side of the window a closer look shows, across and down. Text runs across, and models aim badly. */
+const CLOSER_PART = [0.4, 0.3] as const;
 /** The part around a place of the window, in as many pixels as the screen has. `x` and `y` go from 0 to 1. */
 export async function captureCloser(hwnd: string, x: number, y: number): Promise<string | undefined> {
   const taken = await thumbnailOf(hwnd, Infinity);
   if (!taken) return undefined;
   const { image, width, height } = taken;
-  const side = Math.min(width, height, Math.round(Math.max(width, height) * CLOSER_PART));
-  const from = (at: number, size: number) => Math.round(Math.min(Math.max(at * size - side / 2, 0), size - side));
-  const pngDataUrl = 'data:image/png;base64,' + image.crop({ x: from(x, width), y: from(y, height), width: side, height: side }).toPNG().toString('base64');
+  const longer = Math.max(width, height);
+  const [across, down] = [Math.min(width, Math.round(longer * CLOSER_PART[0])), Math.min(height, Math.round(longer * CLOSER_PART[1]))];
+  const from = (at: number, size: number, part: number) => Math.round(Math.min(Math.max(at * size - part / 2, 0), size - part));
+  const pngDataUrl = 'data:image/png;base64,' + image.crop({ x: from(x, width, across), y: from(y, height, down), width: across, height: down }).toPNG().toString('base64');
   return pngDataUrl.length <= ASSISTANT_REGION_MAX_DATA_URL ? pngDataUrl : undefined;
 }
 

@@ -1081,5 +1081,5 @@ it('asks nothing about what only gets something out of the way', () => {
     elements: [{ id: 'e1', kind: 'Button', name, bounds: { left: 0, top: 0, right: 9, bottom: 9 } }],
   } as unknown as AgentObservation);
   for (const [name, effect] of [['Not now', 'Close the prompt'], ['Got it', 'Dismiss the sync sign-in dialog'], ['No thanks', 'Decline the newsletter offer'], ['Mohamed', 'Open the browser with this profile'], ['Later', 'Postpone the update reminder']]) expect([name, press(name, effect)]).toEqual([name, 'safe']);
-  for (const [name, effect] of [['OK', 'Dismiss the dialog and delete the file'], ['Delete', 'Close the dialog'], ['No', 'Close without saving the message'], ['OK', 'Close the dialog and send the message'], ['Yes', 'Sign in']]) expect([name, press(name, effect)]).toEqual([name, 'risky']);
+  for (const [name, effect] of [['OK', 'Dismiss the dialog and delete the file'], ['Delete', 'Close the dialog'], ['No', 'Close without saving the message'], ['OK', 'Close the dialog and send the message'], ['OK', 'Close the unsaved document'], ['Yes', 'Sign in']]) expect([name, press(name, effect)]).toEqual([name, 'risky']);
 });

@@ -55,6 +55,8 @@ export type AgentObservation = {
   elements: AgentElement[];
   windows: { id: string; hwnd: string; app: string }[];
   screenshot?: AgentScreenshot;
+  /** All of the window was read, and there is no private field in it. */
+  nothingPrivate?: true;
   /** A sharper picture of the part that the model asked for. */
   closer?: string;
 };
@@ -787,7 +789,7 @@ function statedRisk(action: AgentAction, pressed: AgentElement | undefined, proc
   if (!english || !(hasLatinWord(english) || (wordless && !hasForeignLetter(english))) || !hasLatinWord(effect)) return true;
   if (!isBrowserForward(english, process) && statedWordsRisky(english)) return true;
   // "Dismiss the sign-in prompt" signs nobody in.
-  return !CLEARS_AWAY.test(effect) && statedWordsRisky(effect);
+  return /\bunsaved|without saving|\bdiscard/i.test(`${english} ${effect}`) || (!CLEARS_AWAY.test(effect) && statedWordsRisky(effect));
 }
 
 const isSecret = (e: AgentElement) => e.secret === true || secretByName(e.name, e.automationId, e.editable === true);

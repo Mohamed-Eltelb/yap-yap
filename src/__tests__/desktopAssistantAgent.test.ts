@@ -149,8 +149,27 @@ describe('keeping at it', () => {
     const asks = async (task: string, step: string, more = {}) => { const t = setup([step, done('ok')], { task, driver: { observe: seen(more) } }); await t.run(); return t.hooks.asked.mock.calls.length + t.hooks.ask.mock.calls.length; };
     expect(await asks('Play this for me', words)).toBe(0);
     expect(await asks('Write something nice', words)).toBeGreaterThan(0);
+    expect(await asks('Tell Ana about the game', words)).toBeGreaterThan(0);
+    expect(await asks('Play this for me', words, { elements: [{ ...at('1').elements[0], id: 'e1', kind: 'Edit', name: 'Message #general', focused: true, editable: true }] })).toBeGreaterThan(0);
     expect(await asks('Find a mug', refuse, button('We use cookies'))).toBe(0);
     expect(await asks('Find a mug', refuse, button('Changes by the assistant'))).toBeGreaterThan(0);
+  });
+
+  it('does not let looking hide that nothing gets done', async () => {
+    const read = '{"action":"read_window"}';
+    const act = vi.fn<AgentDriver['act']>(async (action) => (action.action === 'read_window' ? { ok: true, read: 'text' } : { ok: false, kind: 'failed', reason: 'x' }));
+    const t = setup([SAFE, read, SAFE, read, SAFE, read, SAFE, done('ok')], { driver: { act } });
+    await t.run();
+    expect(acts(t).filter((step) => step === 'click')).toHaveLength(2);
+  });
+
+  it('looks closer three times at most, and forgets what was planned before it saw', async () => {
+    const picture = { screenshot: { pngDataUrl: 'p', width: 100, height: 100, window: { left: 0, top: 0, right: 100, bottom: 100 } } };
+    const act = vi.fn<AgentDriver['act']>(async () => ({ ok: true, closer: 'near' }));
+    const look = (x: number) => JSON.stringify({ action: 'look_closer', x, y: 5, next: [{ action: 'keys', combo: 'tab' }] });
+    const t = setup(Array.from({ length: 40 }, (_, i) => look(i + 1)), { driver: { act, observe: vi.fn(async () => ({ ...at('1'), ...picture })) } });
+    expect((await t.run()).outcome).toBe('failed');
+    expect(acts(t)).toEqual(['look_closer', 'look_closer', 'look_closer']);
   });
 
   it('gives the model the text of a window once', async () => {

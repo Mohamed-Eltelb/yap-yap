@@ -174,6 +174,16 @@ function severalLines(text: string): string {
  * Whether a step is one to be sure about. Opening an app, a control nobody can name and an ordinary shortcut are part of
  * working on a task; deleting, sending, paying and the like are not, unless the user asked for them.
  */
+/** Steps that only look. */
+const PASSIVE: ReadonlySet<string> = new Set<AgentAction['action']>(['read_window', 'look_closer']);
+const MAX_GLANCES = 3;
+
+/** Whether the user asked for a game to be played, and it is not a message that the words would go into. */
+function asksForGame(said: readonly string[], seen: AgentObservation): boolean {
+  return said.some((text) => /\bplay(?:ing)?\b|\bgame\b|لعب/i.test(text)) && !said.some((text) => /\b(?:tell|send|write|message|text|reply|say|post|music|song|video)\b|قول|ابعت|أرسل|ارسل|اكتب|رد على|رسال/i.test(text))
+    && !seen.elements.some((e) => e.focused && (e.multiline || /messag|chat|comment|reply|رسال/i.test(`${e.name} ${e.automationId ?? ''}`)));
+}
+
 /** "Reject all" on a cookie notice. The same words can throw away changes in an editor, so both the page and the model have to speak of cookies. */
 function refusesCookies(action: AgentAction, seen: AgentObservation): boolean {
   if (action.action !== 'click' || !/cookie/i.test(action.effect ?? '')) return false;
@@ -488,6 +498,8 @@ export async function runDesktopAssistantAgent(
     /** Where that step ended, and the windows that were open before it. None of them comes to the front by itself. */
     let landed: { hwnd?: string; opens: boolean; open: ReadonlySet<string> } | undefined;
     let comebacks = 0;
+    /** Closer looks and readings since the last step that did something. */
+    let glances = 0;
     /** For the next decision. */
     let closer: string | undefined;
     /** On the way back to that window. Windows does not always let it come to the front at once. */
@@ -694,7 +706,7 @@ export async function runDesktopAssistantAgent(
         before = [];
       }
       // The words of a game are for the assistant to find. Who asks for a game has asked for its moves.
-      if (action.action === 'try_words' && [task, ...said].some((text) => /\b(?:play|game)|لعب/i.test(text))) playing.add(current.window.hwnd);
+      if (action.action === 'try_words' && asksForGame([task, ...said], current)) playing.add(current.window.hwnd);
       const sure = risk === 'risky' && matters(action, reasons) && !refusesCookies(action, current) && !(action.action === 'try_words' && playing.has(current.window.hwnd));
       if (sure) {
         hooks.progress(label);
@@ -754,6 +766,12 @@ export async function runDesktopAssistantAgent(
         if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
         continue;
       }
+      if (PASSIVE.has(action.action) && glances >= MAX_GLANCES) {
+        planned = [];
+        remember(label, 'failed: you have looked often enough. Do the next step, or answer with what you know.');
+        if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
+        continue;
+      }
       const acted = await race((s) => driver.act(action, current, s), undefined, LAST_WORD_MS);
       if (acted.kind === 'aborted') {
         const late = acted.late;
@@ -766,11 +784,13 @@ export async function runDesktopAssistantAgent(
       const outcome = acted.value;
       if (!outcome || typeof outcome !== 'object') return result('failed', SAY.wentWrong);
       if (outcome.ok) {
-        failures = changes = 0;
+        // Only looking is no progress: it must not let a step that keeps failing start over.
+        if (PASSIVE.has(action.action)) glances++;
+        else failures = changes = glances = 0;
         stepped = true;
         if (!current.own) home ??= { hwnd: front.hwnd, process: front.process, app: appOf(front.hwnd) };
         landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'scroll', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
-        if (action.action !== 'wait_for_change' && action.action !== 'take_back') failedSteps.clear();
+        if (action.action !== 'wait_for_change' && action.action !== 'take_back' && !PASSIVE.has(action.action)) failedSteps.clear();
         already = undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
         if (action.action === 'try_words') playing.add(current.window.hwnd);
@@ -790,7 +810,11 @@ export async function runDesktopAssistantAgent(
           steps--;
           continue;
         }
-        if (outcome.closer !== undefined) closer = outcome.closer;
+        if (outcome.closer !== undefined) {
+          closer = outcome.closer;
+          // What came with it was a guess from before the closer look.
+          planned = [];
+        }
         if (outcome.read !== undefined) {
           // The whole text once, and only of the window that was read last: it goes along with every step.
           history.forEach((step, i) => { if (step.outcome.length > MAX_OUTCOME_CHARS) history[i] = { ...step, outcome: 'read before, call read_window again if you need it' }; });
