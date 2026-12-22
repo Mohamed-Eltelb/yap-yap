@@ -322,6 +322,17 @@ it('sends the target and focus stamps with type and keys', async () => {
   expect(runScript).not.toHaveBeenCalled();
 });
 
+it('renames a file in Explorer through its own field', async () => {
+  const cell = { ...search, kind: 'Edit', name: 'Name', automationId: 'System.ItemNameDisplay', editable: true as const, value: 'Hard.txt', mark: '8:' + 'a'.repeat(64) };
+  for (const [process, renames] of [['explorer', '1'], ['notepad', undefined]] as const) {
+    const { driver, runScript } = setup('TYPED\nOK');
+    const o = seen([cell]);
+    o.window = { ...o.window, process };
+    expect(await driver.act({ action: 'type', element: o.elements[0].id, text: 'Notes', replace: true }, o, signal)).toEqual({ ok: true });
+    expect(runScript.mock.lastCall![1].YAPYAP_AGENT_RENAME).toBe(renames);
+  }
+});
+
 it('replaces only the text that was seen, and says what is left when it goes wrong', async () => {
   const mark = '5:' + 'a'.repeat(64);
   const field = { ...search, editable: true as const, value: 'hello', mark };

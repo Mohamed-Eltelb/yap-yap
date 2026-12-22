@@ -10,6 +10,7 @@ import {
   agentActionRisk,
   agentEnterField,
   agentSelectedItem,
+  renamedFile,
   isSecretAgentField,
   readableText,
   type AgentAction,
@@ -362,6 +363,7 @@ const WORDS: Record<string, Failure> = {
   STALE: no('stale', 'The control changed or the focus moved.'),
   CHANGED: no('stale', 'The text in the field changed.'),
   UNSELECTED: no('failed', 'The text in the field could not be selected, so nothing was typed. Click into the field and press ctrl+a, look whether all of its text is selected, and then type with "replace" false.'),
+  NORENAME: no('failed', 'The name of the file did not open for editing, so nothing was typed. It may not be allowed to be renamed.'),
   KEPT: { ...no('failed', 'The old text is still in the field, next to the new one. Put that right before you press Enter or a button: press ctrl+a, then backspace, look whether the field is empty, and type the text again.'), already: 'typed-all' },
   SELECTION: no('stale', 'Something else is selected now.'),
   COMMAND: no('failed', AGENT_ENTER_REFUSED),
@@ -670,9 +672,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         // With nothing focused there is no telling where the text would go.
         const into = target ?? one(undefined);
         if (!into) return WORDS.NOFOCUS;
-        const typed = await runAction('type', observation, { ...targetEnv, ...focusEnv, ...(action.replace ? { YAPYAP_AGENT_REPLACE: into.valueMark ?? 'none' } : {}), YAPYAP_AGENT_TEXT: Buffer.from(action.text, 'utf8').toString('base64') }, signal);
+        const renames = !!renamedFile(action, observation);
+        const typed = await runAction('type', observation, { ...targetEnv, ...focusEnv, ...(renames ? { YAPYAP_AGENT_TARGET: into.stamp, YAPYAP_AGENT_RENAME: '1' } : {}), ...(action.replace || renames ? { YAPYAP_AGENT_REPLACE: into.valueMark ?? 'none' } : {}), YAPYAP_AGENT_TEXT: Buffer.from(action.text, 'utf8').toString('base64') }, signal);
         // Nobody can tell what such a field holds now.
-        return typed.ok && action.replace && (!into.editable || into.value === undefined) ? { ok: true, note: 'Its old text could not be read. Look whether the field holds only the new text before you go on.' } : typed;
+        return typed.ok && action.replace && !renames && (!into.editable || into.value === undefined) ? { ok: true, note: 'Its old text could not be read. Look whether the field holds only the new text before you go on.' } : typed;
       }
       case 'keys': {
         const names = action.combo.split('+');

@@ -1,7 +1,7 @@
 // Whether the user's own words asked for a step that matters: what the check is told about it, which replies count as a
 // yes, and what the user is asked when there is no clear yes.
 import {
-  agentActionVerdict, agentEnterField, describeAgentAction, agentSelectedItem, isAgentWholeArea, isPaste, isSecretAgentField, redactAgentValue,
+  agentActionVerdict, agentEnterField, describeAgentAction, agentSelectedItem, isAgentWholeArea, isFileName, isPaste, renamedFile, isSecretAgentField, redactAgentValue,
   type AgentAction, type AgentElement, type AgentObservation,
 } from './desktopAssistantAgentActions';
 import { CONTROLS, isDisguised, judgedText } from './desktopAssistantAgentWords';
@@ -248,10 +248,15 @@ export const deletesForGood = ({ window, elements }: AgentObservation): boolean 
 };
 
 /** The files in the list that the request can mean as well as the one that is about to be pressed, that one included, from top to bottom. */
-export function similarFiles(action: AgentAction, { window, elements }: AgentObservation, said: readonly string[]): AgentElement[] {
-  if (action.action !== 'click' || !/^explorer(?:\.exe)?$/i.test(window.process)) return [];
+export function similarFiles(action: AgentAction, observation: AgentObservation, said: readonly string[]): AgentElement[] {
+  const { window, elements } = observation;
+  if (!/^explorer(?:\.exe)?$/i.test(window.process)) return [];
+  const pressed = action.action === 'click' ? elements.find((e) => e.id === action.element) : renamedFile(action, observation);
+  if (!pressed) return [];
   const files = elements.filter((e) => e.kind === 'ListItem' && e.name.trim());
-  const target = files.find((e) => e.id === action.element);
+  // The name of a file is a cell inside its row.
+  const inside = ({ bounds: a }: AgentElement, { bounds: b }: AgentElement) => a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom;
+  const target = files.find((e) => e === pressed) ?? (isFileName(pressed, observation) ? files.find((e) => e.name === pressed.value && inside(pressed, e)) : undefined);
   if (!target) return [];
   const heard = new Set(said.flatMap(wordsOf));
   const common = wordsOf(target.name.replace(/\.[\p{L}\p{N}]{1,5}$/u, '')).filter((word) => heard.has(word));

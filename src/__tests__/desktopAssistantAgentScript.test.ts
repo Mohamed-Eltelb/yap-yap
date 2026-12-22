@@ -77,6 +77,7 @@ public class FakeSelection {
   public FakeSelection Current { get { return this; } }
   public FakeSelection SelectionContainer { get { return this; } }
   public FakeSelection GetCurrentPattern(object pattern) { return this; }
+  public void Select() { World.Event("select"); }
   public FakeElement[] GetSelection() { World.Event("selection"); return World.Selected.ToArray(); }
 }
 public class FakeElement {
@@ -205,7 +206,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'SIDEWAYS') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'RENAME', 'SIDEWAYS') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -270,6 +271,11 @@ const markOf = (which: string) => {
 /** So many files selected, "f1" and on. */
 const many = (count: number) => `; [World]::Selected = [FakeElement[]]@(1..${count} | ForEach-Object { $f = [FakeElement]::new(); $f.Id = 1000 + $_; $f.Kind = 'ListItem'; $f.Name = "f$_"; $f })`;
 const selects = (which: string) => (which ? `[World]::Selected = [FakeElement[]]@(${which === 'none' ? '' : which})` : '[World]::Selected = $null');
+/** A file in Explorer: its row, and the cell with its name. */
+const FILE_ROW = (name: string) => `[World]::Path = 'C:\\Windows\\explorer.exe'; $row = New-Fake 'row' @{ Kind = 'ListItem'; Name = '${name}'; Box = @(100, 400, 500, 420) }; $cell = New-Fake 'System.ItemNameDisplay' @{ Parent = $row; Name = 'Name'; HasValue = $true; Text = '${name}'; Box = @(100, 400, 200, 420) }; $target = $cell; [World]::Selected = [FakeElement[]]@($row)`;
+/** F2 opens a field with the name, of which `picked` is selected. */
+const OPENS_NAME = (name: string, picked: string, typed: string) => `$box = New-Fake 'box' @{ Name = '${name}'; HasValue = $true; Text = '${name}' }; ${on('!combo:113', 1, `[World]::Focus = $box; [World]::Picked = '${picked}'`)}; ${on('!combo:17,65', 1, `[World]::Picked = '${name}'`)}; ${on(`!text:${typed}`, 1, `$box.Text = '${typed}'`)}`;
+const RENAMES = { mode: 'type', env: { TEXT: Buffer.from('Notes').toString('base64'), RENAME: '1', REPLACE: 'now' }, before: FILE_ROW('Hard.txt') };
 const explorerBox = (name: string, around: string) => `[World]::Path = 'C:\\Windows\\explorer.exe'; $search.AutomationId = 'TextBox'; $search.Name = -join [char[]]@(${[...name].map((c) => c.charCodeAt(0)).join(', ')}); $search.Parent = New-Fake '${around}' @{ Kind = 'Group' }`;
 const clicked = ['DOWN', 'UP', 'OK 150,320'];
 
@@ -452,6 +458,16 @@ const cases: Case[] = [
 
   // Typing
   { name: 'types in pieces, breaks as Shift+Enter', mode: 'type', env: type('12345678901234567890ab\r\nc\td'), said: ['TYPED', 'OK'], sent: ['text:12345678901234567890', 'text:ab', 'combo:16,13', 'text:c', 'combo:9', 'text:d'], tail: ['focused', 'cursor', 'held', 'front'] },
+  // The name of a file in Explorer
+  { name: 'renames a file: opens its name first, and keeps the ending', ...RENAMES, then: OPENS_NAME('Hard.txt', 'Hard', 'Notes.txt'), said: ['TYPED', 'OK'], sent: ['focus:row', 'combo:113', 'combo:17,65', 'text:Notes.txt'] },
+  { name: 'renames a folder, whose dot is no ending', ...RENAMES, before: FILE_ROW('v1.2'), then: OPENS_NAME('v1.2', 'v1.2', 'Notes'), said: ['TYPED', 'OK'], sent: ['focus:row', 'combo:113', 'combo:17,65', 'text:Notes'] },
+  { name: 'takes another ending when one is asked for', ...RENAMES, env: { ...type('Notes.md'), RENAME: '1', REPLACE: 'now' }, then: OPENS_NAME('Hard.txt', 'Hard', 'Notes.md'), said: ['TYPED', 'OK'], sent: ['focus:row', 'combo:113', 'combo:17,65', 'text:Notes.md'] },
+  { name: 'types nothing when the name does not open', ...RENAMES, said: 'NORENAME', sent: ['focus:row', 'combo:113'] },
+  { name: 'types nothing when several files are selected', ...RENAMES, before: all(FILE_ROW('Hard.txt'), "$other = New-Fake 'other' @{ Kind = 'ListItem'; Name = 'List.txt' }; [World]::Selected = [FakeElement[]]@($row, $other)"), said: 'SELECTION', sent: ['focus:row'] },
+  { name: 'keeps the ending in a name that is open already', mode: 'type', env: { ...type('Notes'), REPLACE: 'now' }, before: all(FILE_ROW('Hard.txt'), "$box = New-Fake 'box' @{ Name = 'Hard.txt'; HasValue = $true; Text = 'Hard.txt' }; $target = $null; [World]::Focus = $box; [World]::Picked = 'Hard'"), then: all(on('!combo:17,65', 1, "[World]::Picked = 'Hard.txt'"), on('!text:Notes.txt', 1, "$box.Text = 'Notes.txt'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:Notes.txt'] },
+  { name: 'keeps the ending after a click into the name', mode: 'type', env: { ...type('Notes'), REPLACE: 'now' }, before: all(FILE_ROW('Hard.txt'), "$box = New-Fake 'box' @{ Name = 'Hard.txt'; HasValue = $true; Text = 'Hard.txt' }; $target = $null; [World]::Focus = $box; [World]::Picked = ''; function Test-File { $true }"), then: all(on('!combo:17,65', 1, "[World]::Picked = 'Hard.txt'"), on('!text:Notes.txt', 1, "$box.Text = 'Notes.txt'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:Notes.txt'] },
+  { name: 'keeps the ending when all of the name is selected', mode: 'type', env: { ...type('Notes'), REPLACE: 'now' }, before: all(FILE_ROW('Hard.txt'), "$box = New-Fake 'box' @{ Name = 'Hard.txt'; HasValue = $true; Text = 'Hard.txt' }; $target = $null; [World]::Focus = $box; [World]::Picked = 'Hard.txt'; function Test-File { $true }"), then: all(on('!combo:17,65', 1, "[World]::Picked = 'Hard.txt'"), on('!text:Notes.txt', 1, "$box.Text = 'Notes.txt'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:Notes.txt'] },
+  { name: 'adds no ending to a folder', mode: 'type', env: { ...type('Notes'), REPLACE: 'now' }, before: all(FILE_ROW('Hard.txt'), "$box = New-Fake 'box' @{ Name = 'Hard.txt'; HasValue = $true; Text = 'Hard.txt' }; $target = $null; [World]::Focus = $box; [World]::Picked = 'Hard.txt'; function Test-File { $false }"), then: all(on('!combo:17,65', 1, "[World]::Picked = 'Hard.txt'"), on('!text:Notes', 1, "$box.Text = 'Notes'")), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:Notes'] },
   { name: 'replaces the text: selects it all first', mode: 'type', env: { ...type('Unemployed'), REPLACE: 'now' }, before: FILLED, then: on('!text:Unemployed', 1, "$search.Text = 'Unemployed'"), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:Unemployed'] },
   { name: 'replaces the text of a field without the focus', mode: 'type', env: { ...type('hi'), REPLACE: 'now' }, before: "$target = $message; $message.Text = 'old'", then: on('!text:hi', 1, "$message.Text = 'hi'"), said: ['TYPED', 'OK'], sent: ['focus:message', 'combo:17,65', 'text:hi'] },
   ...([['after', 'hellonew'], ['before', 'newhello'], ['within', 'helnewlo']] as const).map(([where, text]): Case =>

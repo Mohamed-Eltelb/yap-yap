@@ -647,6 +647,16 @@ export const WRITES_NOTHING: readonly string[] = ['ctrl+a', 'ctrl+c', 'ctrl+f', 
 const RUN_BOX = '12298';
 /** A cell in a list of files ("Name", "Type"), which belongs to the row of one file. */
 const FILE_CELL = /^System\./;
+/** The name of a file or folder in Explorer, or its whole row. The head of that column has the same id, but is a button. */
+export const isFileName = ({ kind, automationId = '' }: AgentElement, observation: AgentObservation): boolean =>
+  processKey(observation.window.process) === 'explorer' && !observation.window.dialog && showsFiles(observation, 'explorer')
+  && (kind === 'Edit' ? automationId === 'System.ItemNameDisplay' : ['ListItem', 'DataItem'].includes(kind));
+/** The file that a step gives a new name. Without "replace", what is typed on a file only looks for one. */
+export function renamedFile(action: AgentAction, observation: AgentObservation): AgentElement | undefined {
+  if (action.action !== 'type' || !action.replace) return undefined;
+  const found = typeTargets(action, observation);
+  return found.length === 1 && isFileName(found[0], observation) ? found[0] : undefined;
+}
 /** What only a dialog with a list of files has: that list, the folders beside it, its search box, its address bar and the file name. */
 const FILE_PARTS = new Set(['listview', 'ProperTreeHost', 'SearchEditBox', OLD_ADDRESS, '1148']);
 /** Where Windows shows the open windows: Task View and Alt+Tab, in Windows 11 and 10. Their titles are translated. */
@@ -964,7 +974,7 @@ export function seenText(element: AgentElement): { text: string; whole: boolean 
 function typeRisk(action: Extract<AgentAction, { action: 'type' }>, observation: AgentObservation, process: string): AgentRiskReason[] {
   const targets = typeTargets(action, observation);
   const target = targets.length === 1 ? targets[0] : undefined;
-  if (!target || !target.editable) return ['unknown'];
+  if (!target || !(target.editable || renamedFile(action, observation))) return ['unknown'];
   if (typeof action.text !== 'string' || OTHER_CONTROLS.test(action.text)) return ['unknown'];
   if (LINE_BREAK_OR_TAB.test(action.text)) {
     const verified = VERIFIED_EDITORS.has(process) && !observation.window.dialog;
@@ -1256,6 +1266,7 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       const target = targets.length === 1 ? targets[0] : undefined;
       if (targets.some(isSecret)) return `${v('Typing', 'Type')} into a protected field${where}`;
       const total = form === 'approval' && typeof action.text === 'string' && action.text.length > LABEL_TEXT_CHARS ? ` (${action.text.length} characters in all)` : '';
+      if (target && renamedFile(action, observation)) return `${v('Renaming', 'Rename')} ${label(target.value ?? target.name, LABEL_TEXT_CHARS)} to "${textLabel(action.text)}"${where}`;
       if (action.replace) return `${v('Replacing', 'Replace')} the text in ${target ? elementName(target) : 'the focused field'} with "${textLabel(action.text)}"${total}${where}`;
       return `${v('Typing', 'Type')} "${textLabel(action.text)}"${total} into ${target ? elementName(target) : 'the focused field'}${where}`;
     }

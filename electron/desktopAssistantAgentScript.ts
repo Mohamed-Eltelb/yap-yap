@@ -1015,6 +1015,54 @@ function Select-FieldText($node, [string]$old) {
   if ($line -cne $old) { Stop-With 'UNSELECTED' }
 }
 
+# The name of a file in Explorer is no field until it is being renamed. Before that, what is typed on it jumps to another file,
+# and Enter opens one. This starts the renaming, and gives back the field that comes up.
+function Open-NameField($node) {
+  $row = $node
+  for ($depth = 0; $row -and $depth -lt 4 -and @('ListItem', 'DataItem') -notcontains $row.Kind; $depth++) { $row = Get-Up $row }
+  if (!$row -or !(Test-Same $node)) { Stop-With 'STALE' }
+  $name = Get-Flat $row.Name
+  Assert-Pointer
+  Assert-Ready
+  try {
+    $row.Element.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $row.Element.SetFocus()
+  } catch { Stop-With 'NOFOCUS' }
+  Start-Sleep -Milliseconds 80
+  # F2 renames whatever is selected.
+  $now = Get-Focused
+  $selection = if ($now) { Get-Selection $now }
+  if (!$selection -or @($selection.Names).Count -ne 1 -or (Get-Flat $selection.Names[0]) -cne $name) { Stop-With 'SELECTION' }
+  Assert-Pointer
+  Assert-Ready
+  if (![YapYapAgent]::Combo(@(0x71))) { Stop-With 'LOST' }
+  for ($i = 0; $i -lt 40; $i++) {
+    Start-Sleep -Milliseconds 50
+    $now = Get-Focused
+    if ($now -and $now.Kind -eq 'Edit' -and $now.AutomationId -notlike 'System.*' -and (Test-Editable $now) -and (Get-Flat (Get-Text $now ${MARK_CAP})) -ceq $name) { return $now }
+  }
+  Stop-With 'NORENAME'
+}
+# Whether this is a file in the folder that is open here, and no folder.
+function Test-File([string]$name) {
+  $places = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
+  try { $places = @((New-Object -ComObject Shell.Application).Windows() | Where-Object { $_.HWND -eq $hwnd.ToInt64() } | ForEach-Object { $_.Document.Folder.Self.Path }) + $places } catch {}
+  $paths = @(foreach ($place in $places) { if ($place) { try { [IO.Path]::Combine($place, $name) } catch {} } })
+  return @($paths | Where-Object { [IO.File]::Exists($_) }).Count -gt 0 -and @($paths | Where-Object { [IO.Directory]::Exists($_) }).Count -eq 0
+}
+# What people call a file mostly leaves out its ending, and without that Windows no longer knows what it is. When Explorer
+# opens the field, all but the ending is selected. For a folder, everything is, and also after another click or Ctrl+A.
+function Add-Ending([string]$text, $field, [string]$held) {
+  $old = Get-Flat $held
+  if (!$old -or $field.Kind -ne 'Edit' -or $text -match '\.[A-Za-z][A-Za-z0-9]{0,9}$' -or (Get-Flat $field.Name) -cne $old) { return $text }
+  if ((Get-ProcessName ([YapYapAgent]::ProcessOf($hwnd))) -ne 'explorer') { return $text }
+  $picked = Get-Picked $field
+  $ending = if ($picked -and $picked -cne $old -and $old.StartsWith($picked, [StringComparison]::Ordinal)) { $old.Substring($picked.Length) } else { '' }
+  if ($ending -notmatch '^\.[^.]{1,10}$') { $ending = if (Test-File $held) { [IO.Path]::GetExtension($held) } else { '' } }
+  if ($ending -match '^\.[^.]{1,10}$') { return $text.TrimEnd() + $ending }
+  return $text
+}
+
 function Invoke-Type {
   Assert-TypingAllowed
   $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_TEXT))
@@ -1027,7 +1075,8 @@ function Invoke-Type {
     # Before it gets the focus, because the address bar turns into another field then.
     if (Test-RunsTyped $node) { Stop-With 'COMMAND' }
     $now = Get-Focused
-    if (!$now -or $now.Id -cne $node.Id) {
+    if ($env:YAPYAP_AGENT_RENAME) { $first = Open-NameField $node }
+    elseif (!$now -or $now.Id -cne $node.Id) {
       if (!(Test-Same $node)) { Stop-With 'STALE' }
       Assert-Pointer
       Assert-Ready
@@ -1038,7 +1087,7 @@ function Invoke-Type {
       if ($node.Kind -eq 'ComboBox' -and (Test-Editable $node) -and $env:YAPYAP_AGENT_REPLACE -and (Get-Flat (Get-Text $node ${MARK_CAP}))) { $script:searchBox = $node }
     }
   }
-  $first = Get-JudgedFocus $wanted
+  if (!$first) { $first = Get-JudgedFocus $wanted }
   if (!$first) { Stop-With 'NOFOCUS' }
   if (Test-RunsTyped $first) { Stop-With 'COMMAND' }
   $old = ''
@@ -1048,6 +1097,7 @@ function Invoke-Type {
       # Only the text that the new one was written for may go.
       if ($env:YAPYAP_AGENT_REPLACE -cne 'none' -and (Get-Mark $held) -cne $env:YAPYAP_AGENT_REPLACE) { Stop-With 'CHANGED' }
       $old = Get-Flat $held
+      $text = Add-Ending $text $first $held
       if ($old -or $null -eq $held) { Select-FieldText $first $old }
       if ($script:searchBox -and (!$old -or (Get-Picked $first) -cne $old)) { Stop-With 'UNSELECTED' }
     } elseif ($entered -and (Get-Flat $held)) {
