@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canvasUnits, drawingActions, drawPoints, emptyArea, onSurface, shapeStrokes, type DrawPoint } from '../services/providers/assistantDrawing';
+import { canvasUnits, drawingActions, drawingChange, drawingControls, drawingFault, drawingMarks, drawPoints, emptyArea, onSurface, planWith, shapeStrokes, type DrawingMark, type DrawPoint } from '../services/providers/assistantDrawing';
 import { assistantToolReply } from '../services/providers/assistantTools';
 import { agentActionVerdict, parseAgentAction, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
 
@@ -47,6 +47,92 @@ describe('a whole picture', () => {
   type Made = { action: string; element?: string; strokes: [number, number][][] };
   const made = (shapes: unknown, more = {}) => (plan(shapes, more) as Made[]).map((step) => step.element ?? step.strokes);
 
+  /** A paint app that is as simple as it gets: lines one pixel wide, and a fill that runs until another color. */
+  const painted = (marks: readonly DrawingMark[], [right, down] = [0, 0]) => {
+    const [width, height] = [1200, 750];
+    const colors: Record<string, number[]> = { Black: [0, 0, 0], Red: [230, 30, 30], Blue: [60, 70, 200], White: [255, 255, 255] };
+    const seen = Array<string>(width * height).fill('White');
+    const put = (x: number, y: number, color: string) => { seen[Math.round(y) * width + Math.round(x)] = color; };
+    for (const { tool, color, stroke } of marks) {
+      stroke.slice(1).forEach(([x2, y2], i) => {
+        const [x, y] = stroke[i];
+        const steps = Math.max(Math.abs(x2 - x), Math.abs(y2 - y), 1);
+        for (let step = 0; step <= steps; step++) put(x + ((x2 - x) * step) / steps, y + ((y2 - y) * step) / steps, color);
+      });
+      if (tool === 'line') continue;
+      const from = stroke[0][1] * width + stroke[0][0];
+      const old = seen[from];
+      const queue = old === color ? [] : [from];
+      while (queue.length) {
+        const i = queue.pop()!;
+        if (seen[i] !== old || i % width < 100 || i % width >= 1100 || i < 200 * width || i >= 700 * width) continue;
+        seen[i] = color;
+        queue.push(i - 1, i + 1, i - width, i + width);
+      }
+    }
+    const data = new Uint8ClampedArray(width * height * 4);
+    seen.forEach((_, i) => { const [x, y] = [(i % width) - right, Math.floor(i / width) - down]; if (x >= 0 && y >= 0 && x < width && y < height) data.set(colors[seen[y * width + x]], i * 4); });
+    return { seen, pixels: { data, width, height } };
+  };
+  const design = (...shapes: object[]) => JSON.stringify({ pencil: 'Pencil', fill: 'Fill', line: 'Black', shapes });
+  const board = (side = 'Red') => ({ type: 'board', points: [[300, 100], [700, 100], [800, 350], [200, 350]], rows: 8, columns: 8, color: 'White', color2: 'Blue', depth: 40, side });
+  const ball = { type: 'ellipse', points: [[430, 180], [520, 270]], color: 'Red' };
+
+  it.each([['a ball on the board', design(board()), design(board(), ball)], ['the ball away again', design(board(), ball), design(board())], ['another color and a ball', design(board()), design(board('Blue'), ball)]])('paints %s over what is there, and it looks like drawn anew', (_what, before, after) => {
+    const made = drawingMarks(before, canvas, controls)!;
+    const { back, marks } = drawingChange(made, before, after, canvas, controls)!;
+    expect(back).toBe(0);
+    expect(marks.length).toBeLessThan(45);
+    const [now, anew] = [painted([...made, ...marks]).seen, painted(drawingMarks(after, canvas, controls)!).seen];
+    // Of half a million: single pixels next to a line.
+    expect(now.filter((color, i) => color !== anew[i]).length).toBeLessThan(250);
+  });
+
+  it('sees whether the picture came out right, also when it lies a little beside its place', () => {
+    const plan = design(board());
+    const marks = drawingMarks(plan, canvas, controls)!;
+    const fault = (some: readonly DrawingMark[], beside?: [number, number]) => drawingFault(painted(some, beside).pixels, plan, canvas, controls, [255, 255, 255]);
+    expect(fault(marks)).toBeUndefined();
+    expect(fault(marks, [0, -2])).toBeUndefined();
+    // One color that was missed is clicked again; a line that is missing lets the colors run out.
+    const blue = marks.find(({ color }) => color === 'Blue')!;
+    expect(fault(marks.filter((mark) => mark !== blue))).toEqual([blue]);
+    expect(fault(marks.map((mark, i) => (i ? mark : { ...mark, stroke: [mark.stroke[0], mark.stroke.at(-1)!] })))).toBe('all');
+  });
+
+  describe('changing it', () => {
+    const box = (x: number, color: string | null, line = 'Black') => ({ type: 'rectangle', points: [[x, 100], [x + 100, 200]], color, line });
+    const change = (before: string, after: string, made = drawingMarks(before, canvas, controls)!) => {
+      const { back, marks } = drawingChange(made, before, after, canvas, controls)!;
+      return { back, marks: marks.map(({ tool, color }) => `${tool} ${color}`), all: [...made.slice(0, made.length - back), ...marks] };
+    };
+    const two = design(box(100, 'Red'), box(400, 'Blue'));
+
+    it('gives one area another color, and touches nothing else', () => {
+      expect(change(two, design(box(100, 'White'), box(400, 'Blue')))).toMatchObject({ back: 0, marks: ['fill White'] });
+      expect(change(two, design(box(100, 'Red', 'Blue'), box(400, 'Blue')))).toMatchObject({ back: 0, marks: ['line Blue'] });
+    });
+
+    it('adds something without drawing the rest again', () => {
+      expect(change(two, design(box(100, 'Red'), box(400, 'Blue'), box(700, 'Red')))).toMatchObject({ back: 0, marks: ['line Black', 'fill Red'] });
+    });
+
+    it('takes back only what came last, and only that', () => {
+      const three = design(box(100, 'Red'), box(400, 'Blue'), box(700, 'Red'));
+      const { all } = change(two, three);
+      expect(change(three, two, all)).toMatchObject({ back: 2, marks: [] });
+      // An older one has its color and those after it, and its line, on top of what stays.
+      const without = change(two, design(box(100, 'Red')));
+      expect(without).toMatchObject({ back: 1 + 1 + 1, marks: ['fill Red'] });
+    });
+
+    it('goes back when a color has to go, or a line moves', () => {
+      expect(change(two, design(box(100, 'Red'), box(400, null)))).toMatchObject({ back: 1, marks: [] });
+      expect(change(two, design(box(150, 'Red'), box(400, 'Blue')))).toMatchObject({ back: 4 });
+      expect(change(two, two)).toMatchObject({ back: 0, marks: [] });
+    });
+  });
+
   it('draws the lines first, then clicks into each area with its color', () => {
     expect(canvasUnits(canvas)).toEqual({ width: 1000, height: 500 });
     const [pencil, black, lines, fill, red, clicks, ...rest] = made([{ type: 'rectangle', points: [[100, 100], [300, 200]], color: 'e4', line: 'e3' }, { type: 'star', points: [[1, 1]] }]);
@@ -59,7 +145,7 @@ describe('a whole picture', () => {
   });
 
   it('never draws on the edge of the canvas', () => {
-    expect(made([{ type: 'line', points: [[0, 0], [2000, 900]], line: 'black' }])[2]).toEqual([[[103, 203], [1096, 696]]]);
+    expect(made([{ type: 'line', points: [[0, 0], [1000, 500]], line: 'black' }])[2]).toEqual([[[103, 203], [1096, 696]]]);
   });
 
   it('leaves out what is hidden, and colors each piece that is left', () => {
@@ -146,6 +232,48 @@ describe('a whole picture', () => {
     for (let y = 10; y < 35; y++) for (let x = 5; x < 55; x++) data.fill(y < 12 && x > 50 ? 200 : 255, 4 * (y * width + x), 4 * (y * width + x) + 4);
     expect(emptyArea({ data, width, height }, 20, 20)).toEqual({ left: 5, top: 10, width: 50, height: 25 });
     expect(emptyArea({ data, width, height }, 999, 999)).toMatchObject({ left: 0, width: 60 });
+  });
+});
+
+describe('a plan for a real paint app', () => {
+  const controls = ['Pencil', 'Color 1: Black', 'Black', 'Blue', 'Size: small'].map((name, i) => ({ id: `e${i}`, name }));
+  const canvas = { left: 100, top: 50, width: 1000, height: 500 };
+  const drawn = (shape: object) => (drawingActions(JSON.stringify({ pencil: 'e0', fill: null, shapes: [{ line: 'e2', ...shape }] }), canvas, controls) ?? [])
+    .flatMap((one) => (one as { strokes?: DrawPoint[][] }).strokes ?? []).flat();
+
+  it('is not offered the button that shows the color in use', () => {
+    expect(drawingControls(controls).map(({ name }) => name)).toEqual(['Pencil', 'Black', 'Blue', 'Size: small']);
+  });
+
+  it('keeps its controls when their ids are others at the next look', () => {
+    const plan = JSON.stringify({ pencil: 'e0', fill: null, shapes: [{ type: 'line', points: [[1, 2], [3, 4]], line: 'e2', color2: 'gone' }] });
+    const named = planWith(plan, controls, 'name');
+    expect(JSON.parse(named)).toMatchObject({ pencil: 'Pencil', fill: null, shapes: [{ line: 'Black', color2: 'gone' }] });
+    expect(JSON.parse(planWith(named, [{ id: 'e40', name: 'Black' }, { id: 'e41', name: 'Pencil' }], 'id'))).toMatchObject({ pencil: 'e41', shapes: [{ line: 'e40' }] });
+    expect(planWith('no plan', controls, 'name')).toBe('no plan');
+  });
+
+  it('is made smaller as a whole when it does not fit, and else left as it is', () => {
+    // Twice as wide as the canvas: half the size, in the middle, with a margin, and still a square.
+    const [a, b, c] = drawn({ type: 'polygon', points: [[-500, 0], [1500, 0], [1500, 2000], [-500, 2000]] });
+    expect([b[0] - a[0], c[1] - b[1]]).toEqual([400, 400]);
+    expect([a, c]).toEqual([[400, 100], [800, 500]]);
+    expect(drawn({ type: 'line', points: [[10, 20], [990, 480]] })).toEqual([[110, 70], [1090, 530]]);
+  });
+
+  it('gives a solid board the sides that can be seen, and only those', () => {
+    const sides = (points: number[][]) => {
+      const plan = JSON.stringify({ pencil: 'e0', fill: null, line: 'e2', shapes: [{ type: 'board', points, rows: 1, columns: 1, depth: 50, side: 'e3' }] });
+      const strokes = drawingActions(plan, canvas, controls)!.flatMap((one) => (one as { strokes?: DrawPoint[][] }).strokes ?? []);
+      return Math.max(...strokes.flat().map(([, y]) => y)) - 50;
+    };
+    // From the front, and standing on a corner: the lowest point is the thickness below the board.
+    expect(sides([[300, 100], [700, 100], [900, 300], [100, 300]])).toBe(350);
+    expect(sides([[500, 50], [900, 200], [500, 350], [100, 200]])).toBe(400);
+  });
+
+  it('may call its points corners', () => {
+    expect(drawn({ type: 'line', corners: [[10, 20], [30, 40]] })).toEqual([[110, 70], [130, 90]]);
   });
 });
 

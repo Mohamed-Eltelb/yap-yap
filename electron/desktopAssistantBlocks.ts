@@ -86,9 +86,16 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
     if (window && !window.isDestroyed() && ready && scene) window.webContents.send('assistant-blocks:scene', visible());
   }
 
+  /** While the assistant's own mouse is at work, the blocks catch nothing. */
+  let through = false;
+  function letThrough(on: boolean) {
+    through = on;
+    if (on) setIgnored(true);
+  }
+
   function poll() {
     if (!window || window.isDestroyed() || !scene) return;
-    setIgnored(!cursorOverHud(screen.getCursorScreenPoint(), window.getContentBounds(), regions, 0));
+    setIgnored(through || !cursorOverHud(screen.getCursorScreenPoint(), window.getContentBounds(), regions, 0));
     if (!content?.marked || !scene.marks.length || Date.now() - checkedAt < MARKED_MS) return;
     checkedAt = Date.now();
     const marked = content.marked();
@@ -223,5 +230,5 @@ export function createDesktopAssistantBlocks(isDev: boolean) {
     screen.on('display-metrics-changed', close);
   }
 
-  return { install, show, clear, close, visible: () => scene !== undefined };
+  return { install, show, clear, close, letThrough, visible: () => scene !== undefined };
 }

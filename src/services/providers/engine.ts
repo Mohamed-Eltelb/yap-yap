@@ -8,8 +8,8 @@ import type { DictationContext, SelectedText } from '../../../electron/dictation
 import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
 import { webUrl } from '../../../electron/webUrl';
-import { canvasUnits, drawingActions, DRAWING_PROMPT, type DrawingCanvas } from './assistantDrawing';
-import { assistantDrawing, assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
+import { canvasUnits, drawingChange, drawingControls, drawingFault, drawingMarks, DRAWING_PROMPT, drawingSteps, planWith, type DrawingCanvas, type DrawingMark, type PixelColor } from './assistantDrawing';
+import { assistantDrawing, picturePixels, assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
 import { desktopAssistantActionInstructions, DESKTOP_ASSISTANT_TASK_MARKER, DESKTOP_ASSISTANT_TASK_OFFER_MARKER } from '../../../electron/desktopAssistantActions';
 import type { ModelObservation } from '../../../electron/desktopAssistantAgentActions';
 import type { AskedQuestion } from '../../../electron/desktopAssistantAgentAsked';
@@ -2273,12 +2273,37 @@ const withoutTools = new Set<string>();
 
 /** A whole picture, laid out by the text model: the first step, with all others after it. */
 /** The last whole picture, so that a part of it can be changed, also in a later request. */
-let lastDrawing: { app: string; what: string; change?: string; plan: string; canvas: DrawingCanvas; size: string } | undefined;
+let lastDrawing: { app: string; what: string; change?: string; plan: string; canvas: DrawingCanvas; size: string; blank: PixelColor; repairs: number;
+  /** Every mark on the canvas, in the order it was made. */
+  marks: DrawingMark[];
+  /** It was seen finished. One that broke off can only be taken back as a whole. */
+  complete?: boolean } | undefined;
 /** A step worked out before the user has finished speaking. `used`: to be called when it is really taken. */
 export type StepAhead = { used?(): void };
 /** What the last step of a picture says in the history. */
 const DRAWING_DONE = 'The picture is finished';
+const CHANGE_DONE = `${DRAWING_DONE}, and the change is in it`;
 const drawingIn = (app: string, picture: AssistantPicture | undefined) => (picture && lastDrawing?.app === app && lastDrawing.size === `${picture.across} ${picture.down}` ? lastDrawing : undefined);
+
+const drawingControlsOf = (elements: ModelObservation['elements']) => drawingControls(elements.filter((e) => e.name && !e.editable && !e.secret && !e.disabled).map(({ id, name, kind }) => ({ id, name, kind })));
+const MAX_REPAIRS = 2;
+/** Compares a picture that was just finished with its plan. The steps that draw it again when it did not come out right. */
+async function repairedDrawing(made: NonNullable<typeof lastDrawing>, pngDataUrl: string, elements: ModelObservation['elements']): Promise<string | undefined> {
+  if (made.repairs >= MAX_REPAIRS) return undefined;
+  const controls = drawingControlsOf(elements);
+  const plan = planWith(made.plan, controls, 'id');
+  const pixels = await picturePixels(pngDataUrl).catch(() => undefined);
+  const fault = pixels && drawingFault(pixels, plan, made.canvas, controls, made.blank);
+  const marks = fault === 'all' ? drawingMarks(plan, made.canvas, controls) : fault;
+  const actions = marks && drawingSteps(marks, plan, controls);
+  if (!actions?.length) return undefined;
+  made.repairs++;
+  made.marks = fault === 'all' ? marks! : [...made.marks, ...marks!];
+  made.complete = false;
+  actions.at(-1)!.effect = made.change ? CHANGE_DONE : DRAWING_DONE;
+  const [first, ...next] = fault === 'all' ? [{ action: 'take_back' }, ...actions] : actions;
+  return JSON.stringify({ ...first, next });
+}
 
 async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, picture: AssistantPicture | undefined, pngDataUrl: string, { elements, window }: Pick<ModelObservation, 'elements' | 'window'>, task: unknown, signal: AbortSignal, ahead?: StepAhead): Promise<string> {
   const size = `${picture?.across} ${picture?.down}`;
@@ -2289,22 +2314,26 @@ async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, pic
   const last = fresh ? undefined : before;
   const wanted = fresh ?? last;
   const change = [call.args.change, call.args.what].find((text): text is string => typeof text === 'string')?.trim().slice(0, 500) ?? '';
-  const controls = elements.filter((e) => e.name && !e.editable && !e.secret).map(({ id, name, kind }) => ({ id, name, kind }));
+  const controls = drawingControlsOf(elements);
   // An empty drawing is told to the model as one that makes no sense, so it tries another way.
   let actions: Record<string, unknown>[] | undefined;
   if (wanted) {
-    const user = JSON.stringify({ draw: wanted.what, canvas: canvasUnits(wanted.canvas), controls, asked: task, ...(last ? { before: last.plan, change } : {}) });
+    const user = JSON.stringify({ draw: wanted.what, canvas: canvasUnits(wanted.canvas), controls, asked: task, ...(last ? { before: planWith(last.plan, controls, 'id'), change } : {}) });
     for (let attempt = 0; attempt < 2 && !actions; attempt++) {
       const plan = await callLlm(planner, DRAWING_PROMPT, user, false, signal, 'error');
-      actions = drawingActions(plan, wanted.canvas, controls);
-      const made = { app: window.process, what: wanted.what, ...(last ? { change } : {}), plan, canvas: wanted.canvas, size };
+      // Only what differs from the last picture is drawn or taken back.
+      const step = last?.complete ? drawingChange(last.marks, planWith(last.plan, controls, 'id'), plan, wanted.canvas, controls) : undefined;
+      const marks = step ? [...last!.marks.slice(0, last!.marks.length - step.back), ...step.marks] : drawingMarks(plan, wanted.canvas, controls);
+      actions = drawingSteps(step?.marks ?? marks ?? [], plan, controls);
+      if (last && (step?.back ?? 1)) actions?.unshift({ action: 'take_back', risky: false, ...(step ? { lines: step.back } : {}) });
+      if (!marks?.length || !actions?.length) actions = undefined;
+      const made = { app: window.process, what: wanted.what, ...(last ? { change } : {}), plan: planWith(plan, controls, 'name'), canvas: wanted.canvas, size, blank: wanted.blank, repairs: 0, marks: marks ?? [] };
       if (actions && ahead) ahead.used = () => { lastDrawing = made; };
       else if (actions) lastDrawing = made;
     }
     // The model that looks at it next only knows from the steps that nothing is left to do.
     const end = actions?.at(-1);
-    if (end) end.effect = `${DRAWING_DONE}${last ? ', and the change is in it' : ''}`;
-    if (last && actions) actions.unshift({ action: 'take_back' });
+    if (end) end.effect = last ? CHANGE_DONE : DRAWING_DONE;
   }
   signal.throwIfAborted();
   const [first, ...next] = actions ?? [{ action: 'draw', strokes: [] }];
@@ -2323,10 +2352,14 @@ async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssista
   const actions = input.steps.map((step) => String((step as { action?: unknown }).action));
   const drawn = drawingIn(input.observation.window.process, picture);
   const finished = Boolean(drawn) && Boolean(actions.at(-1)?.includes(DRAWING_DONE));
+  if (finished) drawn!.complete = true;
+  const again = finished && pngDataUrl ? await repairedDrawing(drawn!, pngDataUrl, input.observation.elements) : undefined;
+  if (again) return again;
   // Only here, because words such as "remove the tree" in the step itself would read like one that deletes something.
   const steps = input.steps.map((step, i) => (finished && i === input.steps.length - 1 ? { ...(step as object), outcome: drawn!.change ? `Done, all of it: ${drawn!.change}` : `Done: ${drawn!.what}` } : step));
   const { path, body } = assistantToolBody(format, target.model, JSON.stringify({ ...input, steps }), picture, 4096,
-    assistantToolsFor(input.observation, Boolean(picture), !input.steps.length, Boolean(drawn), actions.some((action) => action.startsWith('Taking back the drawing')), finished));
+    assistantToolsFor(input.observation, Boolean(picture), !input.steps.length, Boolean(drawn), // Until it is drawn again in full, it is not changed yet.
+      actions.some((action) => action.includes(CHANGE_DONE)), finished));
   if (format === 'openai') Object.assign(body, provider.id === 'openai' ? { store: false, max_completion_tokens: 4096 } : { max_tokens: 4096 });
   const key = provider.apiKey.trim();
   const headers: Record<string, string> = { 'Content-Type': 'application/json',

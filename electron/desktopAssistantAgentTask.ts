@@ -112,7 +112,7 @@ type Ahead = {
 /** Whether the second look shows the same as the first one: for a press (counters and clocks may go on), or in everything. */
 export function sameView(first: AgentObservation, second: AgentObservation, differences: AgentTaskHost['differences']): { press: boolean; exact: boolean } {
   const controls = (seen: AgentObservation, name = (text: string) => text) =>
-    JSON.stringify([seen.window.hwnd, name(seen.window.title), ...seen.elements.map(e => [e.id, e.kind, name(e.name), e.on, e.focused, e.bounds])]);
+    JSON.stringify([seen.window.hwnd, name(seen.window.title), ...seen.elements.map(e => [e.id, e.kind, name(e.name), e.on, e.disabled, e.focused, e.bounds])]);
   const press = controls(first, text => text.replace(/\d+/g, '#')) === controls(second, text => text.replace(/\d+/g, '#'));
   if (!press || controls(first) !== controls(second)) return { press, exact: false };
   const [before, now] = [first.screenshot, second.screenshot];

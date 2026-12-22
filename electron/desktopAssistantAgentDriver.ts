@@ -35,6 +35,8 @@ export type WindowsAgentDriverDeps = {
   changeWatch(before: AgentScreenshot, different: number): (now: AgentScreenshot) => { x: number; y: number }[];
   supportsImages(): boolean;
   pauseEscape(paused: boolean): void;
+  /** Lets the mouse through Yap Yap's own windows, which would otherwise catch it where they lie over the app. */
+  letThrough?(on: boolean): void;
   /** Physical pixels. */
   cursor(): Point | undefined;
   runScript?: RunScript;
@@ -128,6 +130,7 @@ function parseElement(value: unknown): Parsed | undefined {
       ...(!secret && raw.valueCut === true ? { valueCut: true as const } : {}),
       ...(!secret && mark && markFormat.test(mark) ? { valueMark: mark } : {}),
       ...(typeof raw.on === 'boolean' ? { on: raw.on } : {}),
+      ...(raw.disabled === true ? { disabled: true as const } : {}),
       ...(raw.focused === true ? { focused: true as const } : {}),
       ...(editable ? { editable: true as const } : {}),
       ...(raw.multiline === true ? { multiline: true as const } : {}),
@@ -366,7 +369,7 @@ const WORDS: Record<string, Failure> = {
   VALUE: no('failed', 'Scrolling here would change a value instead.'),
   LOST: no('failed', 'Windows did not accept all of the input.'),
   NOSEARCH: no('failed', 'It is not on the taskbar, and Windows Search did not open.'),
-  NOTFOUND: no('failed', 'Neither the taskbar nor Windows Search shows an app with that name. Try the name it has in the Start menu, or tell the user.'),
+  NOTFOUND: no('failed', 'No installed app with that name was found. Try once with the name it has in the Start menu, or tell the user.'),
   REFUSED: no('failed', 'Windows did not bring that window to the front.'),
   CANCELLED: no('failed', 'Stopped.'),
   ERROR: no('failed', 'The control could not be read.'),
@@ -402,6 +405,9 @@ function looksLikeApp(name: string, window: AgentObservation['window']): boolean
 
 /** How many lines and clicks of a drawing lie on top in a window, so that exactly these can be undone, also in a later task. */
 const drawn = new Map<string, number>();
+const USES_MOUSE: ReadonlySet<string> = new Set<AgentAction['action']>(['open_app', 'click', 'click_at', 'draw', 'scroll']);
+/** So many steps of an own picture can be undone by hand. */
+const MAX_OWN_UNDO = 3;
 
 export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
   const run = deps.runScript ?? runAgentScript;
@@ -410,6 +416,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   const release = deps.release ?? releaseMouseButton;
   /** Where the mouse was left. Undefined means nobody can tell, which counts as moved. */
   let leftAt = deps.cursor();
+  /** How often the last step pressed the mouse, also when it was not finished. */
+  let presses = 0;
+  /** A window that has just come up, and may not have drawn anything yet. */
+  let justOpened = '';
 
   const runAction = async (mode: string, observation: AgentObservation, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>): Promise<AgentActResult> => {
     if (!leftAt) return WORDS.MOVED;
@@ -417,6 +427,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     if (Object.values(all).some((value) => value.length > MAX_ENV_CHARS || value.includes('\0'))) return no('failed', 'That is too long to send.');
     if (signal.aborted) return WORDS.CANCELLED;
     let output = '';
+    presses = 0;
     try {
       output = await run(mode, all, signal, onReady);
     } catch { /* handled below, like a script that printed nothing */ }
@@ -427,6 +438,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     // Stopped between down and up. Only then: a button that is down at any other time is the user's own. Keys go down and
     // up in one call, so there is never one to let go of.
     const down = lines.find((line) => line === 'DOWN' || line === 'DOWN right');
+    presses = lines.filter((line) => line === 'DOWN').length;
     const held = buttonDown(lines);
     if (held) release(down === 'DOWN' ? 'left' : 'right');
     if (ended && match?.[2] !== undefined) leftAt = { x: Number(match[2]), y: Number(match[3]) };
@@ -502,7 +514,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   const waitForApp = async (before: string, signal: AbortSignal): Promise<AgentActResult> => {
     for (let waited = 0; waited < OPEN_WAIT_MS; waited += OPEN_POLL_MS) {
       const now = foreground();
-      if (windowId.test(now) && now !== before && !deps.ownWindow(now) && shown(now)) return { ok: true };
+      if (windowId.test(now) && now !== before && !deps.ownWindow(now) && shown(now)) {
+        justOpened = now;
+        return { ok: true };
+      }
       await pause(OPEN_POLL_MS, signal);
       if (signal.aborted) return { ...WORDS.CANCELLED, already: 'opened' };
     }
@@ -595,11 +610,12 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       }
       case 'take_back': {
         const { hwnd } = observation.window;
-        if (!drawn.get(hwnd)) return no('failed', 'Nothing here was drawn by you, so nothing was taken back.');
-        for (let left = drawn.get(hwnd)!; left > 0; left -= 100) {
-          const undone = await runAction('keys', observation, { ...focusEnv, YAPYAP_AGENT_KEYS: `${KEY_CODES.ctrl},${KEY_CODES.z}`, YAPYAP_AGENT_TIMES: String(Math.min(100, left)) }, signal);
+        // Nothing is left of it, so what comes instead can be drawn.
+        if (!drawn.get(hwnd)) return { ok: true };
+        for (let left = Math.min(drawn.get(hwnd)!, action.lines ?? Infinity); left > 0; left -= 100) {
+          const undone = await runAction('keys', observation, { ...focusEnv, YAPYAP_AGENT_DREW: '1', YAPYAP_AGENT_KEYS: `${KEY_CODES.ctrl},${KEY_CODES.z}`, YAPYAP_AGENT_TIMES: String(Math.min(100, left)) }, signal);
           if (!undone.ok) return undone;
-          drawn.set(hwnd, Math.max(0, left - 100));
+          drawn.set(hwnd, drawn.get(hwnd)! - Math.min(100, left));
         }
         return { ok: true };
       }
@@ -608,7 +624,9 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       case 'draw': {
         const made = await clickAt(action, observation, signal);
         const { hwnd } = observation.window;
-        if (made.ok) drawn.set(hwnd, (drawn.get(hwnd) ?? 0) + action.strokes.length);
+        // What was drawn before it broke off is to be taken back as well.
+        const lines = made.ok ? action.strokes.length : presses;
+        if (lines) drawn.set(hwnd, (drawn.get(hwnd) ?? 0) + lines);
         return made;
       }
       case 'type': {
@@ -624,9 +642,11 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         const field = agentEnterField(action, observation);
         const item = agentSelectedItem(action, observation);
         const env = {
-          ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(action.times ? { YAPYAP_AGENT_TIMES: String(action.times) } : {}), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
+          ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(action.combo === 'ctrl+z' && drawn.get(observation.window.hwnd) ? { YAPYAP_AGENT_DREW: '1' } : {}), ...(action.times ? { YAPYAP_AGENT_TIMES: String(action.times) } : {}), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
           ...(item ? { YAPYAP_AGENT_SELECTION: item.selectionMark ?? 'none' } : {}),
         };
+        // A model that wants another color would undo until the canvas is empty.
+        if (action.combo === 'ctrl+z' && (action.times ?? 1) > MAX_OWN_UNDO && drawn.get(observation.window.hwnd)) return no('failed', 'That would take your picture back line by line, so nothing was pressed. To change it, use change_picture. If they want it gone, use remove_picture.');
         if (!names.includes('esc')) {
           const pressed = await runAction('keys', observation, env, signal);
           const { hwnd } = observation.window;
@@ -669,8 +689,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         return { own: true, window: { hwnd, title: '', process: '' }, elements: [], windows };
       }
       let reading: Reading | undefined;
-      // Taken while the controls are read, so that seeing costs no extra time.
-      const capture = deps.supportsImages() ? deps.captureWindow(hwnd).catch(() => undefined) : undefined;
+      // Taken while the controls are read, so that seeing costs no extra time. A new window is still blank then.
+      const look = () => (deps.supportsImages() ? deps.captureWindow(hwnd).catch(() => undefined) : undefined);
+      const early = justOpened !== hwnd;
+      const capture = early ? look() : undefined;
       try {
         reading = parseReading(await run('observe', { YAPYAP_AGENT_WINDOW: hwnd }, signal));
       } catch { /* nothing readable */ }
@@ -678,17 +700,22 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       if (!reading || signal.aborted || reading.observation.window.hwnd !== hwnd) return undefined;
       const { observation, secrets } = reading;
       observation.windows = observation.windows.filter((w) => !deps.ownWindow(w.hwnd));
-      const taken = await capture;
+      const taken = await (early ? capture : look());
       if (signal.aborted) return undefined;
+      justOpened = '';
       const screenshot = !taken || !secrets ? undefined : secrets.length ? deps.coverAreas(taken, secrets) : taken;
       if (screenshot && foreground() === hwnd) observation.screenshot = screenshot;
       return observation;
     },
     async act(action, observation, signal) {
+      const mouse = USES_MOUSE.has(action.action);
       try {
+        if (mouse) deps.letThrough?.(true);
         return await act(action, observation, signal);
       } catch {
         return no('failed', 'Something went wrong, so it may not have worked.');
+      } finally {
+        if (mouse) deps.letThrough?.(false);
       }
     },
     userMovedMouse() {

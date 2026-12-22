@@ -13,6 +13,8 @@ export type AgentElement = {
   name: string;
   /** Only for a switch or checkbox: whether it is on. Its name can stay the same either way. */
   on?: boolean;
+  /** Greyed out. */
+  disabled?: true;
   value?: string;
   /** There is more text than `value` holds. */
   valueCut?: true;
@@ -78,7 +80,8 @@ export type AgentAction = (
   /** Each stroke is made with the button held. One of a single point is a click. */
   | { action: 'draw'; strokes: [number, number][][] }
   /** Undoes all that Yap Yap drew in the window in front, and nothing older. */
-  | { action: 'take_back' }
+  /** Takes back what was drawn: the last `lines` lines, or everything. */
+  | { action: 'take_back'; lines?: number }
   /** Waits until something in the window is new, without asking the model. */
   | { action: 'wait_for_change'; seconds: number }
   /** A move in a word game: each word with Enter after it, until the place around the point looks different. */
@@ -425,7 +428,10 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       }
       return { action: { action: 'click_at', x, y, ...common } };
     }
-    case 'take_back': return { action: { action: name, ...common } };
+    case 'take_back': {
+      const lines = field('lines');
+      return { action: { action: name, ...(typeof lines === 'number' && lines >= 1 ? { lines: Math.floor(lines) } : {}), ...common } };
+    }
     case 'wait_for_change':
     case 'try_words': {
       const [x, y, shot] = [field('x'), field('y'), observation?.screenshot];
@@ -451,7 +457,7 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       // Dragging there moves files.
       if (['explorer', ''].includes(processKey(observation.window.process))) return { error: 'draw works only in an app with a canvas, and not in this window' };
       const strokes = field('strokes');
-      if (!Array.isArray(strokes) || !strokes.length) return { error: 'draw needs shapes that make sense: each with its type and enough points, and boards with four corners, rows and columns. For a whole picture, the point has to be on an empty part of the canvas' };
+      if (!Array.isArray(strokes) || !strokes.length) return { error: 'draw needs shapes that make sense: each with its type and enough points, and boards with four corners, rows and columns. For a whole picture, the point has to be on an empty part of the canvas, and the pencil and the colors have to be on the list: when they are hidden, show the toolbar first' };
       const inside = (point: unknown): point is [number, number] => Array.isArray(point) && point.length === 2 && point.every((n) => typeof n === 'number' && Number.isFinite(n))
         && point[0] >= 0 && point[1] >= 0 && point[0] < shot.width && point[1] < shot.height;
       if (!strokes.every((stroke) => Array.isArray(stroke) && stroke.length > 0 && stroke.every(inside))) return { error: 'draw has points outside the window' };
@@ -1015,6 +1021,7 @@ function buildModelObservation(observation: AgentObservation) {
         // A secret field's content never leaves the main process.
         ...(!secret && e.value !== undefined ? { value: clean(e.value, VALUE_CHARS) } : {}),
         ...(e.on !== undefined ? { on: e.on } : {}),
+        ...(e.disabled ? { disabled: true as const } : {}),
         ...(e.focused ? { focused: true as const } : {}),
         ...(e.editable ? { editable: true as const } : {}),
         ...(e.multiline ? { multiline: true as const } : {}),
@@ -1023,7 +1030,7 @@ function buildModelObservation(observation: AgentObservation) {
         ...(e.context ? { context: clean(e.context, NAME_CHARS) } : {}),
       };
     }) as {
-      id: string; kind: string; name: string; on?: boolean; value?: string; focused?: true; editable?: true; multiline?: true;
+      id: string; kind: string; name: string; on?: boolean; disabled?: true; value?: string; focused?: true; editable?: true; multiline?: true;
       secret?: true; automationId?: string; context?: string;
     }[],
     windows: observation.windows.map((w) => ({ id: w.id, app: clean(w.app, NAME_CHARS) })),

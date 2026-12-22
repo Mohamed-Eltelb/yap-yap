@@ -44,7 +44,7 @@ it('does not press what lies outside the window', () => {
 
 it('offers only the tools that can work', () => {
   const names = (...given: Parameters<typeof assistantToolsFor>) => assistantToolsFor(...given).map(({ name }) => name);
-  expect(names({ elements: [1] }, true, true)).toEqual(ASSISTANT_TOOLS.map(({ name }) => name).filter((name) => name !== 'change_picture' && name !== 'more_to_do'));
+  expect(names({ elements: [1] }, true, true)).toEqual(ASSISTANT_TOOLS.map(({ name }) => name).filter((name) => !['change_picture', 'remove_picture', 'more_to_do'].includes(name)));
   // With a picture of its own, that one is changed as a whole, and not over and over.
   expect(names({ elements: [1] }, true, true, true)).toEqual(ASSISTANT_TOOLS.map(({ name }) => name).filter((name) => !['draw', 'click_at', 'more_to_do'].includes(name)));
   // Right after a picture there is nothing to click.
@@ -111,20 +111,21 @@ it('changes a picture by taking it back and drawing the whole of it again', asyn
   const data = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => { const [x, y] = [(i >> 2) % width, Math.floor((i >> 2) / width)]; return x < 10 || y < 10 || x >= 190 || y >= 140 ? 128 : 255; });
   vi.stubGlobal('Image', class { naturalWidth = width; naturalHeight = height; src = ''; async decode() {} });
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({ fillRect() {}, drawImage() {}, getImageData: () => ({ data, width, height }) }), toDataURL: () => 'data:image/webp;base64,AAAA' }) });
-  const plan = (line: string) => JSON.stringify({ pencil: 'e1', fill: null, shapes: [{ type: 'rectangle', points: [[100, 100], [300, 300]], line }] });
+  const plan = (line: string, pencil = 'e1') => JSON.stringify({ pencil, fill: null, shapes: [{ type: 'rectangle', points: [[100, 100], [300, 300]], line }] });
   const uses = (name: string, args: object) => ({ choices: [{ message: { tool_calls: [{ function: { name, arguments: JSON.stringify(args) } }] } }] });
-  const replies = [uses('draw_picture', { what: 'a box', x: 500, y: 300 }), { choices: [{ message: { content: plan('e2') } }] }, uses('change_picture', { change: 'make it red' }), { choices: [{ message: { content: plan('e3') } }] }];
+  const replies = [uses('draw_picture', { what: 'a box', x: 500, y: 300 }), { choices: [{ message: { content: plan('e2') } }] }, uses('change_picture', { change: 'make it red' }), { choices: [{ message: { content: plan('e9', 'e7') } }] }];
   const fetch = vi.fn(async (_url: string, _init: { body: string }) => answered(replies.shift()!));
   vi.stubGlobal('fetch', fetch);
-  const paint = { window: { title: 'Paint', process: 'mspaint' }, windows: [], elements: ['Pencil', 'Black', 'Red'].map((name, i) => ({ id: `e${i + 1}`, kind: 'Button', name })), screenshot: { width, height } } as unknown as ModelObservation;
-  const next = async () => JSON.parse(await nextDesktopAssistantAgentStep(target('c').provider, 'draw', [], paint, new AbortController().signal, [], { target: target('c'), pngDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAA=' }, [], target('c')));
+  // The ids are other ones at every look.
+  const paint = (first: number) => ({ window: { title: 'Paint', process: 'mspaint' }, windows: [], elements: ['Pencil', 'Black', 'Red'].map((name, i) => ({ id: `e${i + first}`, kind: 'Button', name })), screenshot: { width, height } }) as unknown as ModelObservation;
+  const next = async (first: number) => JSON.parse(await nextDesktopAssistantAgentStep(target('c').provider, 'draw', [], paint(first), new AbortController().signal, [], { target: target('c'), pngDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAA=' }, [], target('c')));
   const made = (step: { action: string; element?: string; next: { action: string; element?: string }[] }) => [step, ...step.next].map((one) => one.element ?? one.action);
-  expect(made(await next())).toEqual(['e1', 'e2', 'draw']);
-  expect(made(await next())).toEqual(['take_back', 'e1', 'e3', 'draw']);
+  expect(made(await next(1))).toEqual(['e1', 'e2', 'draw']);
+  expect(made(await next(7))).toEqual(['take_back', 'e7', 'e9', 'draw']);
   const sent = fetch.mock.calls.map(([, init]) => JSON.parse(init.body));
-  const offered = (body: { tools: { function: { name: string } }[] }) => body.tools.map((one) => one.function.name).filter((name) => /draw|change_p/.test(name));
-  expect([offered(sent[0]), offered(sent[2])]).toEqual([['draw_picture', 'draw'], ['draw_picture', 'change_picture']]);
-  expect(JSON.parse(sent[3].messages[1].content)).toMatchObject({ draw: 'a box', change: 'make it red', before: plan('e2') });
+  const offered = (body: { tools: { function: { name: string } }[] }) => body.tools.map((one) => one.function.name).filter((name) => /draw|change_p|remove_p/.test(name));
+  expect([offered(sent[0]), offered(sent[2])]).toEqual([['draw_picture', 'draw'], ['draw_picture', 'change_picture', 'remove_picture']]);
+  expect(JSON.parse(sent[3].messages[1].content)).toMatchObject({ draw: 'a box', change: 'make it red', before: plan('e8', 'e7') });
 });
 
 it('works without tools with a model that does not take them, and remembers that', async () => {

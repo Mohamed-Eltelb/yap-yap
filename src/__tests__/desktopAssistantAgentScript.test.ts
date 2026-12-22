@@ -175,9 +175,11 @@ $world = {
   $message = New-Fake 'message' @{ Name = 'Message'; HasValue = $true; Box = @(100, 200, 300, 260) }
   $next = New-Fake 'next' @{ Kind = 'Button'; Name = 'Next'; Box = @(100, 300, 200, 340); Invokable = $true }
   [World]::Focus = $search; [World]::Under = $next
-  $taskbar = @('Microsoft Edge pinned', 'Visual Studio Code pinned', 'Discord - 1 running window pinned'); $hits = @()
+  $taskbar = @('Microsoft Edge pinned', 'Visual Studio Code pinned', 'Discord - 1 running window pinned'); $hits = @(); $apps = @()
   function Get-TaskbarApps { $x = 0; foreach ($name in $taskbar) { $x += 50; @{ Name = $name; X = $x; Y = 790 } } }
   function Test-Taskbar { return [World]::TopAtPoint -eq [IntPtr]::new(1) }
+  function Get-AppNames { $apps }
+  function Get-SearchLook { 'the same picture' }
   function Get-SearchResults { $y = 100; foreach ($name in $hits) { $y += 50; @{ Name = $name; X = 400; Y = $y } } }
   $target = $null
 }.ToString()
@@ -192,7 +194,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -446,11 +448,20 @@ const cases: Case[] = [
   { name: 'does not take a longer name for the app', ...opens('Visual Studio'), before: "$hits = @('Visual Studio Code, App', 'Visual Studio, App')", then: SEARCHING, said: ['DOWN', 'UP', 'OK 400,200'], sent: ['combo:91,83', 'text:Visual Studio', ...CLICK] },
   { name: 'searches when something lies over the taskbar', ...opens('Discord'), before: "$hits = @('Discord, App')", then: `[World]::TopAtPoint = [IntPtr]::new(2); ${SEARCHING}`, said: ['DOWN', 'UP', 'OK 400,150'], sent: ['combo:91,83', 'text:Discord', ...CLICK] },
   { name: 'opens no file and no page, and closes the search', ...opens('Paint'), before: "$hits = @('Paint, Text Document', 'Paint, See web results', 'Paint Shop, App')", then: SEARCHING, said: 'NOTFOUND 500,600', sent: ['combo:91,83', 'text:Paint', 'combo:91'] },
+  { name: 'takes the best match when the search does not tell what it shows, for an installed app', ...opens('paint'), before: "$apps = @('Paint Shop', 'Paint')", then: SEARCHING, said: 'OK 500,600', sent: ['combo:91,83', 'text:Paint', 'combo:13'] },
+  { name: 'types the full name of an app that is called by a short one', ...opens('word pad'), before: "$apps = @('Windows WordPad')", then: SEARCHING, said: 'OK 500,600', sent: ['combo:91,83', 'text:Windows WordPad', 'combo:13'] },
+  { name: 'does not search for an app that is not installed', ...opens('Paint'), before: "$apps = @('Paint Shop')", then: SEARCHING, said: 'NOTFOUND 500,600', sent: [] },
+  { name: 'opens no other result that it can read, although the app is installed', ...opens('Paint'), before: "$apps = @('Paint'); $hits = @('Paint, See web results')", then: SEARCHING, said: 'NOTFOUND 500,600', sent: ['combo:91,83', 'text:Paint', 'combo:91'] },
+  { name: 'does not press Enter in another window that came up over the search', ...opens('Paint'), before: "$apps = @('Paint')", then: `${SEARCHING}; ${on('!text:Paint', 1, '[World]::FrontWindow = [IntPtr]::new(3)')}`, said: 'WINDOW 500,600', sent: ['combo:91,83', 'text:Paint'] },
   { name: 'types nothing when the search does not come up', ...opens('Paint'), said: 'NOSEARCH 500,600', sent: ['combo:91,83'] },
   { name: 'types nothing when another window came up over the search', ...opens('Paint'), then: `${SEARCHING}; [World]::On('!combo:91,83', 1, { [World]::On('held', 1, { [World]::FrontWindow = [IntPtr]::new(3) }) })`, said: 'WINDOW 500,600', sent: ['combo:91,83'] },
   { name: 'stops while it searches, and closes the search', ...opens('Paint'), then: `${SEARCHING}; ${on('!text:Paint', 1, '[World]::Input.Close()')}`, said: 'CANCELLED 500,600', sent: ['combo:91,83', 'text:Paint', 'combo:91'] },
   { name: 'leaves the mouse to the user on the way to the taskbar', ...opens('Discord'), then: on('sleep', 5, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
 
+  { name: 'takes back its own drawing although the canvas does not tell what it is', mode: 'keys', env: { KEYS: '17,90', DREW: '1' }, before: focus('Pane'), said: ['PRESSED', 'OK'], sent: ['combo:17,90'] },
+  { name: 'does not undo in such a part when it drew nothing there', mode: 'keys', env: { KEYS: '17,90' }, before: focus('Pane'), said: 'FRAME', sent: [] },
+  { name: 'presses nothing but undo there', mode: 'keys', env: { KEYS: '13', DREW: '1' }, before: focus('Pane'), said: 'FRAME', sent: [] },
+  { name: 'types nothing there', mode: 'type', env: { ...type('ls'), KEYS: '17,90', DREW: '1' }, before: focus('Pane'), said: 'FRAME', sent: [] },
   { name: 'presses undo several times', mode: 'keys', env: { KEYS: '17,90', TIMES: '3' }, said: ['PRESSED', 'OK'], sent: ['combo:17,90', 'combo:17,90', 'combo:17,90'] },
   { name: 'stops pressing undo when another window comes up', mode: 'keys', env: { KEYS: '17,90', TIMES: '3' }, then: on('!combo:17,90', 1, '[World]::FrontWindow = [IntPtr]::new(2)'), said: ['PRESSED', 'WINDOW'], sent: ['combo:17,90'] },
 

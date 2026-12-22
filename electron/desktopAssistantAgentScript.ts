@@ -117,7 +117,6 @@ public static class YapYapAgent {
     foreach (char unit in text) { all.Add(Key(0, unit, 4)); all.Add(Key(0, unit, 4 | 2)); }
     return Send(all.ToArray());
   }
-  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out POINT point);
   [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
   // One line with the button held, through all points. A single point is a click. False when someone else moved the mouse:
@@ -137,11 +136,16 @@ public static class YapYapAgent {
     } finally { mouse_event(up, 0, 0, 0, UIntPtr.Zero); Pause(12); }
   }
   static bool Reach(int x, int y, int wait) {
-    SetCursorPos(x, y);
+    // Moved as a mouse would, over all displays. An app such as Paint asks Windows for the way the mouse took, and a
+    // pointer that was only put somewhere leaves none: it draws one straight line from the first point to the last.
+    int left = GetSystemMetrics(76), top = GetSystemMetrics(77), width = GetSystemMetrics(78), height = GetSystemMetrics(79);
+    mouse_event(0x0001 | 0x4000 | 0x8000, Part(x - left, width), Part(y - top, height), 0, UIntPtr.Zero);
     Pause(wait);
     POINT at;
     return GetPhysicalCursorPos(out at) && Math.Abs(at.X - x) <= 3 && Math.Abs(at.Y - y) <= 3;
   }
+  // Of 65,536 parts of the whole width or height, rounded up, so that it is this very pixel.
+  static uint Part(int at, int size) { return (uint)Math.Max(0, Math.Min(65535, (at * 65536L + size - 1) / size)); }
   // Sleeping would take 15 ms at least, which adds up over hundreds of points.
   static void Pause(int ms) { var watch = System.Diagnostics.Stopwatch.StartNew(); while (watch.ElapsedMilliseconds < ms) System.Threading.Thread.SpinWait(200); }
   public static bool Wheel(int amount) {
@@ -268,6 +272,22 @@ function Test-Taskbar([int]$x, [int]$y) { return @('Shell_TrayWnd', 'Shell_Secon
 function Get-SearchResults([IntPtr]$window) {
   $ofKind = [Windows.Automation.PropertyCondition]::new($auto::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
   Get-Shown ($auto::FromHandle($window).FindAll('Descendants', $ofKind))
+}
+# Every app in the Start menu, by name.
+function Get-AppNames { (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items() | ForEach-Object { [string]$_.Name } }
+# What the search shows now, to tell when it has stopped changing.
+function Get-SearchLook([IntPtr]$window) {
+  $frame = [int[]]([YapYapAgent]::Frame($window) -split ',')
+  $wide = [Math]::Max(1, $frame[2] - $frame[0]); $high = [Math]::Max(1, [int](($frame[3] - $frame[1]) / 2))
+  $picture = [Drawing.Bitmap]::new($wide, $high); $graphics = [Drawing.Graphics]::FromImage($picture)
+  $small = [Drawing.Bitmap]::new($picture.Width -shr 3, $picture.Height -shr 3); $shrink = [Drawing.Graphics]::FromImage($small)
+  $stream = [IO.MemoryStream]::new()
+  try {
+    $graphics.CopyFromScreen($frame[0], $frame[1], 0, 0, $picture.Size)
+    $shrink.DrawImage($picture, 0, 0, $small.Width, $small.Height)
+    $small.Save($stream, [Drawing.Imaging.ImageFormat]::Bmp)
+    return [Convert]::ToBase64String($hasher.ComputeHash($stream.ToArray()))
+  } catch { return '' } finally { $graphics.Dispose(); $shrink.Dispose(); $picture.Dispose(); $small.Dispose(); $stream.Dispose() }
 }
 function Find-ById([int[]]$id) {
   return $root.FindFirst([Windows.Automation.TreeScope]::Subtree, [Windows.Automation.PropertyCondition]::new($auto::RuntimeIdProperty, $id))
@@ -566,6 +586,7 @@ function Show-Observation {
         }
       }
       if ($node.OwnUi) { $item.ownUi = $true }
+      if (!$node.Enabled) { $item.disabled = $true }
       if ($node.Switch -eq 'On' -or $node.Switch -eq 'Off') { $item.on = $node.Switch -eq 'On' }
       # The address bar and the search box of File Explorer differ only in what lies around them.
       if ($node.AutomationId -ceq '${EXPLORER_FIELD}') {
@@ -764,6 +785,8 @@ function Invoke-Draw {
   Assert-Ready
   $script:moving = $true
   if (!(Move-YapYapPointer $strokes[0][0] $strokes[0][1])) { Stop-With 'MOVED' }
+  # An app that has just switched to another tool misses the corners of the first line.
+  Start-Sleep -Milliseconds 150
   foreach ($stroke in $strokes) {
     if (!(Test-YapYapPointer $script:yapYapLeftAt)) { Stop-With 'MOVED' }
     $word = & $check $stroke
@@ -782,7 +805,9 @@ function Get-JudgedFocus([string]$wanted) {
   $node = Get-Focused
   $stamp = if ($node) { Get-StampNow $node } else { 'none' }
   if ($stamp -cne $wanted) { Stop-With 'STALE' }
-  if (Test-Frame $node) { Stop-With 'FRAME' }
+  # Undo, in a window that Yap Yap has just drawn in: that is no terminal, although a canvas does not tell what it is.
+  $ownUndo = $env:YAPYAP_AGENT_DREW -ceq '1' -and $env:YAPYAP_AGENT_MODE -ceq 'keys' -and $env:YAPYAP_AGENT_KEYS -ceq '17,90'
+  if (!$ownUndo -and (Test-Frame $node)) { Stop-With 'FRAME' }
   if (Test-Terminal $(if ($node) { $node } else { Read-Again $root })) { Stop-With 'BLOCKED' }
   return $node
 }
@@ -944,6 +969,14 @@ function Test-AppName([string]$label, [string]$wanted) {
   $plain = Get-Plain $label
   return $plain -ceq $wanted -or @('microsoft', 'google', 'mozilla', 'windows') -contains ($plain -replace ([regex]::Escape($wanted) + '$'), '')
 }
+# The name of an installed app as the Start menu and the search show it. Nothing is started here. $null when the list cannot be read.
+function Get-InstalledName([string]$wanted) {
+  try { $names = @(Get-AppNames | Where-Object { $_ }) } catch { return $null }
+  if (!$names.Count) { return $null }
+  $fits = @($names | Where-Object { Test-AppName $_ $wanted } | Sort-Object { (Get-Plain $_) -cne $wanted }, Length)
+  if ($fits.Count) { return $fits[0] }
+  return ''
+}
 function Close-Search([IntPtr]$window) {
   if ([YapYapDesk]::Front() -eq $window -and ![YapYapAgent]::Held()) { [void][YapYapAgent]::Combo(@(0x5B)) }
 }
@@ -968,6 +1001,10 @@ function Invoke-Open {
     if ($said -ne 'covered') { Stop-With $said }
     Assert-Ready
   } else { $script:yapYapLeftAt = $expectedAt }
+  $installed = Get-InstalledName $wanted
+  if ($installed -ceq '') { Stop-With 'NOTFOUND' }
+  if ($installed) { $name = $installed; $wanted = Get-Plain $installed; Add-Type -AssemblyName System.Drawing }
+  Assert-Ready
   if (![YapYapAgent]::Combo(@(0x5B, 0x53))) { Stop-With 'LOST' }
   $searching = [IntPtr]::Zero
   for ($i = 0; $i -lt 60 -and $searching -eq [IntPtr]::Zero; $i++) {
@@ -983,17 +1020,31 @@ function Invoke-Open {
   $word = Get-Refusal
   if ($word) { Close-Search $searching; Stop-With $word }
   if (![YapYapAgent]::Text($name)) { Close-Search $searching; Stop-With 'LOST' }
+  $look = ''; $still = 0
   $english = [Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'en'
   for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 100
     $word = Get-Refusal
     if ($word) { Close-Search $searching; Stop-With $word }
     # "Paint, App, Press right to switch preview". A file or a page with that name is no app.
-    $found = @(Get-SearchResults $searching | Where-Object {
+    $listed = @(Get-SearchResults $searching)
+    $found = @($listed | Where-Object {
       $label, $kind = ($_.Name -split ',\s*')
       (Test-AppName $label $wanted) -and (!$english -or @($kind)[0] -eq 'App')
     })
-    if (!$found.Count) { continue }
+    if (!$found.Count) {
+      # Newer versions of Windows show the results without telling other programs what they are. The best match is on top then,
+      # and it is the app: it was typed by its full name, and it is installed.
+      if (!$installed -or $listed.Count) { continue }
+      $now = Get-SearchLook $searching
+      if ($now -and $now -ceq $look) { $still++ } else { $still = 0 }
+      $look = $now
+      if ($i -lt 6 -or ($still -lt 3 -and $i -lt 25)) { continue }
+      $word = Get-Refusal
+      if ($word) { Close-Search $searching; Stop-With $word }
+      if (![YapYapAgent]::Combo(@(0x0D))) { Close-Search $searching; Stop-With 'LOST' }
+      Stop-With 'OK'
+    }
     $x = $found[0].X; $y = $found[0].Y; $label = $found[0].Name
     $said = Invoke-YapYapGlideClick $x $y {
       $word = Get-Refusal

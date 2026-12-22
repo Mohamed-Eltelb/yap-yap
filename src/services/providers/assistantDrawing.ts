@@ -90,11 +90,11 @@ export function shapeStrokes(shape: unknown): DrawStroke[] | undefined {
  */
 export const DRAWING_PROMPT = [
   'You design a picture that Yap Yap then draws in a paint app. The input is JSON: draw (what to draw), asked (the words of the user, who can also have asked for other things than the picture), canvas (its width and height), and controls (what can be pressed in the app).',
-  'Reply with one JSON object and nothing else: {"pencil":"id","fill":"id","shapes":[{"type":"polygon","points":[[0,0],[10,0],[10,10]],"color":"id","line":"id"}]}',
+  'Reply with one JSON object and nothing else: {"pencil":"id","fill":"id","line":"id","shapes":[{"type":"polygon","points":[[0,0],[10,0],[10,10]],"color":"id"}]}',
   'With before and change in the input, before is your last design of the picture. Do what change says, and all that asked wants in the picture, and keep everything else exactly as it was. Reply with the whole new design.',
-  'pencil: the id of the pencil, or of a thin brush. fill: the id of the tool that fills an area, null when there is none.',
-  'shapes: from back to front. A later shape covers what is behind it, as with paper cut-outs. So draw every thing whole, and put what is in front after it. color: the id of its color, null when it only has an outline. line: the id of the color of its outline, usually black, never white.',
-  'Types: "polygon" with its corners in order. "rectangle" and "ellipse" with two opposite corners. "line" through all its points, not closed and without color. "board", a surface of squares in two colors, with its four corners in order around it, "rows", "columns" and "color2"; it comes out in true perspective.',
+  'pencil: the id of the tool that draws a thin line wherever the mouse goes: the pencil, or else a thin brush. Never a tool for one kind of shape, such as a line, a curve or a polygon. fill: the id of the paint bucket, which fills an area with one click, null when there is none. It is not the setting that gives new shapes a filling.',
+  'shapes: from back to front. A later shape covers what is behind it, as with paper cut-outs. So draw every thing whole, and put what is in front after it. color: the id of its color, null when it only has an outline. line, next to pencil: the id of the color of all outlines, usually black, never white. A shape with an outline in another color gets a line of its own.',
+  'Types: "polygon" with its corners in order. "rectangle" and "ellipse" with two opposite corners. "line" through all its points, not closed and without color. "board", a surface of squares in two colors, with its four corners in order around it, "rows", "columns" and "color2"; it comes out in true perspective. In 3D its far edge is higher up and clearly shorter than its near edge, or it stands on one corner; never a rectangle. A board that is a solid thing, as every chess board in 3D, also gets "depth", its thickness, usually 40, and "side", the id of the color of its sides. The sides that can be seen are worked out from that, so never add shapes for them.',
   'Points run from [0,0] at the top left to [width,height] at the bottom right, in equal units both ways, so a circle is as wide as it is high. Use most of the canvas, and leave a margin of a twentieth.',
   'Something in 3D is made of its visible faces. Faces that touch share the same corner points. The far side is narrower and higher up. A flat box seen from the front and above on a canvas of 1000 by 500: top face [[250,100],[750,100],[950,350],[50,350]], front face [[50,350],[950,350],[950,410],[50,410]]. A pattern lies on the top face and gets its corners.',
   'Make it look good: right proportions, the details that make it easy to recognize, and fitting colors. At most 40 shapes.',
@@ -225,7 +225,7 @@ function inOrder(layers: readonly Layer[]): Layer[] {
 }
 
 /** Where to click with the fill tool, by color: the point of each closed area that is furthest from its edges. */
-function fillPoints(layers: readonly Layer[], lines: readonly DrawStroke[], { left, top, width, height }: DrawingCanvas): Map<string, DrawPoint[]> {
+function fillPoints(layers: readonly Layer[], lines: readonly DrawStroke[], { left, top, width, height }: DrawingCanvas, narrow = 3, tooNarrow?: (color: string, at: DrawPoint, size: number) => void): Map<string, DrawPoint[]> {
   const [w, h] = [Math.floor(width), Math.floor(height)];
   const colors: string[] = [''];
   const color = new Uint8Array(w * h);
@@ -270,12 +270,61 @@ function fillPoints(layers: readonly Layer[], lines: readonly DrawStroke[], { le
       for (const next of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (next >= 0 && next < w * h && !seen[next] && room[next]) { seen[next] = 1; queue[size++] = next; }
     }
     // A sliver between two lines is too narrow to hit.
-    if (color[best] === NONE || room[best] < 3) continue;
+    if (color[best] === NONE) continue;
     const name = colors[color[best]];
-    found.set(name, [...(found.get(name) ?? []), [left + (best % w), top + Math.floor(best / w)]]);
+    const at: DrawPoint = [left + (best % w), top + Math.floor(best / w)];
+    if (room[best] < narrow) tooNarrow?.(name, at, size);
+    else found.set(name, [...(found.get(name) ?? []), at]);
   }
   return found;
 }
+
+/** Red, green and blue. */
+export type PixelColor = readonly [number, number, number];
+const MISSED_LINES = 0.04;
+/** Colors of a screenshot that was made smaller are never quite the same. */
+const OTHER_COLOR = 40;
+/** Pixels that may keep an old color, because they lie between lines where nothing can be clicked. */
+const MAX_LEFT_OVER = 40;
+/**
+ * What is wrong with a picture that was just drawn: nothing (undefined), everything, or colors that are only missing (`marks`). An app that is busy misses a corner of a line now and then, and through that gap a
+ * color runs out over the canvas. `blank`: the color of the canvas before anything was on it.
+ */
+export function drawingFault(pixels: Pixels, plan: string, canvas: DrawingCanvas, controls: readonly Control[], blank: PixelColor): 'all' | DrawingMark[] | undefined {
+  const laid = laidOut(plan, canvas, controls);
+  if (!laid) return undefined;
+  const { data, width, height } = pixels;
+  const at = ([x, y]: DrawPoint): PixelColor => { const i = 4 * (Math.min(height - 1, Math.max(0, Math.round(y))) * width + Math.min(width - 1, Math.max(0, Math.round(x)))); return [data[i], data[i + 1], data[i + 2]]; };
+  const differs = (one: PixelColor, other: PixelColor) => one.some((value, i) => Math.abs(value - other[i]) > OTHER_COLOR);
+  // Every area of one color has that color, and no area of another one has it.
+  const shown: PixelColor[] = [];
+  const missed: DrawingMark[] = [];
+  for (const [name, places] of laid.points) {
+    const seen = places.map(at);
+    const first = seen.find((color) => differs(color, blank)) ?? seen[0];
+    if (seen.some((color) => differs(color, first) && differs(color, blank)) || shown.some((color) => !differs(color, first))) return 'all';
+    missed.push(...places.filter((_, i) => differs(seen[i], first)).map((point): DrawingMark => ({ tool: 'fill', color: nameOf(controls, name), stroke: [point] })));
+    shown.push(first);
+  }
+  const along = [...laid.byLine.values()].flat().flatMap((line) => samples(line).filter((_, i) => i % 3 === 0).map(({ at: point }) => point));
+  const around = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]];
+  // The picture of a window can lie some pixels beside the window itself.
+  const lost = (right: number, down: number) => along.filter(([x, y]) => around.every(([dx, dy]) => !differs(at([x + right + dx, y + down + dy]), blank))).length;
+  const beside = [0, -2, 2, -4, 4];
+  if (!beside.some((down) => beside.some((right) => lost(right, down) <= along.length * MISSED_LINES))) return 'all';
+  // What nothing covers is still blank.
+  const covers = laid.layers.flatMap((layer) => [...layer.covers, ...layer.areas.map(({ corners }) => corners)]);
+  const near = (x: number, y: number) => along.some(([lx, ly]) => Math.abs(lx - x) < 8 && Math.abs(ly - y) < 8);
+  for (let row = 1; row < 12; row++) {
+    for (let column = 1; column < 12; column++) {
+      const [x, y] = [canvas.left + (canvas.width * column) / 12, canvas.top + (canvas.height * row) / 12];
+      if (!covers.some((corners) => isInside(corners, [x, y], 0)) && !near(x, y) && closedIn(laid.layers, [x, y]) === false && differs(at([x, y]), blank)) return 'all';
+    }
+  }
+  return missed.length ? missed : undefined;
+}
+/** Whether a place lies within an outline without a color of its own, where a color may get in from another shape. */
+const closedIn = (layers: readonly Layer[], point: DrawPoint) => layers.some(({ lines }) => lines.some((line) => line.length > 3 && isInside(line, point, 0)));
 
 /** One step takes up to 300 lines with 2,500 points, see `parseAgentAction`. */
 function inSteps(strokes: readonly DrawStroke[]): DrawStroke[][] {
@@ -289,8 +338,56 @@ function inSteps(strokes: readonly DrawStroke[]): DrawStroke[][] {
   return steps;
 }
 
-/** The plan as actions, in pixels of the screenshot: the outlines first, then color by color. Undefined when it makes no sense. */
-export function drawingActions(plan: string, canvas: DrawingCanvas, controls: readonly Control[]): Record<string, unknown>[] | undefined {
+/**
+ * What can be pressed for a picture. Paint also has "Color 1: Black" next to "Black": that shows the color in use, is called
+ * otherwise as soon as another one is chosen, and pressing it chooses no color.
+ */
+export function drawingControls<T extends Control>(controls: readonly T[]): T[] {
+  const names = new Set(controls.map(({ name }) => name));
+  return controls.filter(({ name }) => { const end = name.lastIndexOf(':'); return end < 0 || !names.has(name.slice(end + 1).trim()); });
+}
+
+/** Pushes and shrinks a picture that does not fit on the canvas as a whole. Point by point, its lines would bend. */
+function fitted(points: readonly DrawPoint[], width: number, height: number): (point: DrawPoint) => DrawPoint {
+  const [xs, ys] = [points.map(([x]) => x), points.map(([, y]) => y)];
+  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  if (!points.length || (left >= 0 && top >= 0 && right <= width && bottom <= height)) return (point) => point;
+  const margin = width / 20;
+  const scale = Math.min(1, (width - 2 * margin) / (right - left || 1), (height - 2 * margin) / (bottom - top || 1));
+  const [dx, dy] = [(width - scale * (right - left)) / 2, (height - scale * (bottom - top)) / 2];
+  return ([x, y]) => [dx + scale * (x - left), dy + scale * (y - top)];
+}
+
+const PLAN_CONTROLS = ['pencil', 'fill', 'color', 'color2', 'side', 'line'];
+/** The same plan with every control under its name in place of its id, or the other way round. An id is only good for one look. */
+export function planWith(plan: string, controls: readonly Control[], as: 'id' | 'name'): string {
+  const [from, to] = as === 'id' ? (['name', 'id'] as const) : (['id', 'name'] as const);
+  try {
+    return JSON.stringify(JSON.parse(plan.slice(plan.indexOf('{'), plan.lastIndexOf('}') + 1)), (key, value: unknown) =>
+      (PLAN_CONTROLS.includes(key) && typeof value === 'string' ? controls.find((one) => one[from] === value)?.[to] ?? value : value));
+  } catch { return plan; }
+}
+
+/** A board that is a solid thing, with the sides that can be seen from above behind it: those under the edges that face down. */
+function withSides(shape: unknown): unknown[] {
+  const { type, points, depth: thick, side, line } = (shape ?? {}) as Record<string, unknown>;
+  const depth = number(thick) ? thick : 0;
+  const corners = type === 'board' && depth > 0 ? drawPoints(points) : undefined;
+  if (corners?.length !== 4 || side === undefined || side === null) return [shape];
+  const middle = corners.reduce((sum, [, y]) => sum + y, 0) / 4;
+  const across = corners.reduce((sum, [x]) => sum + x, 0) / 4;
+  const sides = corners.flatMap(([x1, y1], i) => {
+    const [x2, y2] = corners[(i + 1) % 4];
+    if (Math.abs(x2 - x1) < 1) return [];
+    // Seen from the middle of the board, the edge is further down.
+    const edge = y1 + ((across - x1) * (y2 - y1)) / (x2 - x1);
+    return edge > middle ? [{ type: 'polygon', points: [[x1, y1], [x2, y2], [x2, y2 + depth], [x1, y1 + depth]], color: side, line }] : [];
+  });
+  return [...sides, shape];
+}
+
+/** The plan in pixels of the screenshot: every line, and where to click for every color. Undefined when it makes no sense. */
+function laidOut(plan: string, canvas: DrawingCanvas, controls: readonly Control[]) {
   let read: Record<string, unknown>;
   try { read = JSON.parse(plan.slice(plan.indexOf('{'), plan.lastIndexOf('}') + 1)) as Record<string, unknown>; } catch { return undefined; }
   if (!read || !Array.isArray(read.shapes) || !read.shapes.length || read.shapes.length > MAX_SHAPES) return undefined;
@@ -298,13 +395,20 @@ export function drawingActions(plan: string, canvas: DrawingCanvas, controls: re
   const pencil = control(read.pencil);
   const fill = control(read.fill);
   const black = (read.shapes as (Record<string, unknown> | null)[]).map((shape) => control(shape?.line)).find((id) => id !== undefined);
-  if (!pencil || !black) return undefined;
+  const outline = control(read.line) ?? black;
+  if (!pencil || !outline) return undefined;
+  // Some plans say corners where they mean points.
+  const given = (read.shapes as unknown[]).map((shape) => (shape && typeof shape === 'object' && 'corners' in shape && !('points' in shape) ? { ...shape, points: shape.corners } : shape));
+  const shapes = given.flatMap(withSides);
   const scale = canvas.width / CANVAS_UNITS;
+  const fit = fitted(shapes.flatMap((shape) => drawPoints((shape as { points?: unknown } | null)?.points) ?? []), CANVAS_UNITS, canvas.height / scale);
   // A point on the very edge would land on the frame around the canvas.
-  const place = ([x, y]: DrawPoint): DrawPoint => [
-    Math.round(canvas.left + Math.min(canvas.width - 4, Math.max(3, x * scale))), Math.round(canvas.top + Math.min(canvas.height - 4, Math.max(3, y * scale)))];
+  const place = (point: DrawPoint): DrawPoint => {
+    const [x, y] = fit(point);
+    return [Math.round(canvas.left + Math.min(canvas.width - 4, Math.max(3, x * scale))), Math.round(canvas.top + Math.min(canvas.height - 4, Math.max(3, y * scale)))];
+  };
   // One odd shape is left out: what is missing shows afterwards.
-  const layers = inOrder((read.shapes as unknown[]).flatMap((shape) => (shape && typeof shape === 'object' ? layerOf(shape as Record<string, unknown>, place, control, black) ?? [] : [])));
+  const layers = inOrder(shapes.flatMap((shape) => (shape && typeof shape === 'object' ? layerOf(shape as Record<string, unknown>, place, control, outline) ?? [] : [])));
   const byLine = new Map<string, DrawStroke[]>();
   layers.forEach(({ lines, line }, i) => {
     const over = layers.slice(i + 1).flatMap(({ covers }) => covers);
@@ -312,15 +416,100 @@ export function drawingActions(plan: string, canvas: DrawingCanvas, controls: re
     if (visible.length) byLine.set(line, [...(byLine.get(line) ?? []), ...visible]);
   });
   if (!byLine.size) return undefined;
-  const pick = (id: string) => ({ action: 'click', element: id, english: controls.find((one) => one.id === id)!.name, effect: `Choose ${controls.find((one) => one.id === id)!.name} for the drawing`, risky: false });
+  return { pencil, fill, layers, byLine, points: fill ? fillPoints(layers, [...byLine.values()].flat(), canvas) : new Map<string, DrawPoint[]>() };
+}
+
+/** One line or one click with the fill tool, in the order it was made. Controls by name, because their ids change at every look. */
+export type DrawingMark = { tool: 'line' | 'fill'; color: string; stroke: DrawStroke };
+type Laid = NonNullable<ReturnType<typeof laidOut>>;
+const nameOf = (controls: readonly Control[], id: string) => controls.find((one) => one.id === id)?.name ?? id;
+/** The outlines first, then color by color. */
+const marksOf = ({ byLine, points }: Laid, controls: readonly Control[]): DrawingMark[] => [
+  ...[...byLine].flatMap(([color, strokes]) => strokes.map((stroke): DrawingMark => ({ tool: 'line', color: nameOf(controls, color), stroke }))),
+  ...[...points].flatMap(([color, at]) => at.map((point): DrawingMark => ({ tool: 'fill', color: nameOf(controls, color), stroke: [point] }))),
+];
+/** Everything that the plan draws. Undefined when it makes no sense. */
+export function drawingMarks(plan: string, canvas: DrawingCanvas, controls: readonly Control[]): DrawingMark[] | undefined {
+  const laid = laidOut(plan, canvas, controls);
+  return laid && marksOf(laid, controls);
+}
+
+/** The marks as actions, with the tools that the plan names. */
+export function drawingSteps(marks: readonly DrawingMark[], plan: string, controls: readonly Control[]): Record<string, unknown>[] | undefined {
+  const laid = laidOut(plan, { left: 0, top: 0, width: CANVAS_UNITS, height: CANVAS_UNITS }, controls);
+  if (!laid) return undefined;
+  const pick = (id: string) => ({ action: 'click', element: id, english: nameOf(controls, id), effect: `Choose ${nameOf(controls, id)} for the drawing`, risky: false });
   // What it shows stays out of the words: "remove the tree" would read like a step that deletes something.
   const draw = (strokes: DrawStroke[], part: string) => ({ action: 'draw', strokes, english: 'Canvas', effect: `Draw the picture: ${part}`, risky: false });
-  const actions: Record<string, unknown>[] = [pick(pencil)];
-  for (const [color, strokes] of byLine) actions.push(pick(color), ...inSteps(strokes).map((some) => draw(some, 'the lines')));
-  const points = fill ? fillPoints(layers, [...byLine.values()].flat(), canvas) : new Map<string, DrawPoint[]>();
-  if (fill && points.size) {
-    actions.push(pick(fill));
-    for (const [color, at] of points) actions.push(pick(color), ...inSteps(at.map((point) => [point])).map((some) => draw(some, 'the colors')));
+  const actions: Record<string, unknown>[] = [];
+  for (const tool of ['line', 'fill'] as const) {
+    const some = marks.filter((mark) => mark.tool === tool);
+    const use = tool === 'line' ? laid.pencil : laid.fill;
+    if (!some.length || !use) continue;
+    actions.push(pick(use));
+    for (const color of new Set(some.map((mark) => mark.color))) {
+      const id = controls.find((one) => one.name === color)?.id;
+      if (!id) return undefined;
+      actions.push(pick(id), ...inSteps(some.filter((mark) => mark.color === color).map(({ stroke }) => stroke)).map((strokes) => draw(strokes, tool === 'line' ? 'the lines' : 'the colors')));
+    }
   }
   return actions;
 }
+
+/** The whole plan as actions. Undefined when it makes no sense. */
+export function drawingActions(plan: string, canvas: DrawingCanvas, controls: readonly Control[]): Record<string, unknown>[] | undefined {
+  const marks = drawingMarks(plan, canvas, controls);
+  return marks && drawingSteps(marks, plan, controls);
+}
+
+/**
+ * The shortest way from one picture to the next: what is new is drawn over it, and an area gets its new color, without
+ * touching the rest. Only when a line has to go, as many of the last marks as needed are taken back (`back`), and what they
+ * held is drawn again. `made`: every mark on the canvas in the order it was made. Undefined when a plan makes no sense.
+ */
+export function drawingChange(made: readonly DrawingMark[], before: string, after: string, canvas: DrawingCanvas, controls: readonly Control[]): { back: number; marks: DrawingMark[] } | undefined {
+  const [old, next] = [laidOut(before, canvas, controls), laidOut(after, canvas, controls)];
+  if (!next) return undefined;
+  const wanted = marksOf(next, controls);
+  const key = ({ tool, color, stroke }: DrawingMark) => `${tool} ${color} ${JSON.stringify(stroke)}`;
+  // From the end: every line that stays, and after all of them the colors that stay.
+  const missing = new Map(wanted.map((mark) => [key(mark), mark]));
+  let kept = 0;
+  while (kept < made.length && missing.has(key(made[kept])) && (made[kept].tool === 'line' || ![...missing.values()].some(({ tool }) => tool === 'line'))) missing.delete(key(made[kept++]));
+  const back = { back: made.length - kept, marks: [...missing.values()] };
+  if (!old || !back.marks.length) return back;
+  // In place. A line that is no longer seen is painted over in the color of the area that is there now.
+  const spot = ([x, y]: DrawPoint) => `${Math.round(x)} ${Math.round(y)}`;
+  const spots = (laid: Laid) => new Map([...laid.byLine].flatMap(([color, strokes]) => strokes.flatMap((stroke) => samples(stroke).map(({ at }): [string, string] => [spot(at), color]))));
+  const [drawn, stay] = [spots(old), spots(next)];
+  const around = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].map((dy) => [dx, dy]));
+  const on = (map: ReadonlyMap<string, string>, [x, y]: DrawPoint) => around.some(([dx, dy]) => map.has(spot([x + dx, y + dy])));
+  const marks: DrawingMark[] = [];
+  for (const stroke of [...old.byLine.values()].flat()) {
+    let part: DrawPoint[] = [];
+    let color = '';
+    const end = () => { if (part.length > 1) marks.push({ tool: 'line', color: nameOf(controls, color), stroke: part.map(([x, y]): DrawPoint => [Math.round(x), Math.round(y)]) }); part = []; };
+    for (const { at } of samples(stroke)) {
+      if (on(stay, at)) { end(); continue; }
+      const now = colorAt(next.layers, at);
+      if (!now) return back;
+      if (now !== color) { const last = part.at(-1); end(); if (last) part.push(last); color = now; }
+      // Along a straight line its two ends are enough.
+      const [a, b] = part.slice(-2);
+      if (b && Math.abs((b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0])) < 0.3 * Math.hypot(at[0] - a[0], at[1] - a[1])) part.pop();
+      part.push(at);
+    }
+    end();
+  }
+  marks.push(...wanted.filter(({ tool, color, stroke }) => tool === 'line' && samples(stroke).some(({ at }) => { const there = drawn.get(spot(at)); return there === undefined ? !on(drawn, at) : nameOf(controls, there) !== color; })));
+  // A color cannot be taken out of an area without knowing what was under it.
+  if ([...old.points.values()].flat().some((point) => !colorAt(next.layers, point) && !on(stay, point))) return back;
+  // The lines that were there still divide an area until every part of it has its color.
+  let left = 0;
+  const parts = fillPoints(next.layers, [...old.byLine.values(), ...next.byLine.values()].flat(), canvas, 2, (color, at, size) => { if (colorAt(old.layers, at) !== color) left += size; });
+  if (left > MAX_LEFT_OVER) return back;
+  for (const [color, points] of parts) for (const point of points) if (colorAt(old.layers, point) !== color) marks.push({ tool: 'fill', color: nameOf(controls, color), stroke: [point] });
+  return back.back && marks.length <= back.marks.length ? { back: 0, marks } : back;
+}
+/** The color of the area on top at a point, by its id. */
+const colorAt = (layers: readonly Layer[], point: DrawPoint) => layers.flatMap(({ areas }) => areas).filter(({ corners }) => isInside(corners, point, 0)).at(-1)?.color ?? '';

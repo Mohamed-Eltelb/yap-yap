@@ -105,6 +105,8 @@ export function createDesktopAssistant(deps: {
   let hitRegions: HudHitRect[] = [];
   let mouseTimer: NodeJS.Timeout | undefined;
   let ignoreMouse = true;
+  /** The assistant's own mouse is at work. Moving the real one ends that step, so the bar can be clicked then. */
+  let mouseAtWork = false;
   let glassBounds: HudHitRect | undefined;
   /** The panel's own bounds, kept while it is taller for the offer. */
   let usualBounds: Rectangle | undefined;
@@ -185,6 +187,7 @@ export function createDesktopAssistant(deps: {
       captureWindow, patchDifference, changeWatch, coverAreas,
       supportsImages: () => Boolean(destinations.image),
       pauseEscape: paused => deps.pauseEscape?.(paused),
+      letThrough: on => { mouseAtWork = on; blocks.letThrough(on); syncMouse(); },
       cursor: cursorPosition,
     }),
     handBack: () => {
@@ -329,7 +332,7 @@ export function createDesktopAssistant(deps: {
 
   function syncMouse() {
     if (!overlay || overlay.isDestroyed() || !overlay.isVisible()) return;
-    const outside = !cursorOverHud(screen.getCursorScreenPoint(), overlay.getContentBounds(), hitRegions, 0);
+    const outside = mouseAtWork || !cursorOverHud(screen.getCursorScreenPoint(), overlay.getContentBounds(), hitRegions, 0);
     if (outside === ignoreMouse) return;
     ignoreMouse = outside;
     overlay.setIgnoreMouseEvents(outside, { forward: true });

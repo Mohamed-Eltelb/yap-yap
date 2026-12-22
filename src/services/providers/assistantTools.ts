@@ -2,7 +2,7 @@
 // what the user said, and calls tools. This file holds those tools, their instructions, the request in the format of each
 // provider, and the way from a tool call to the action that the main process checks and carries out.
 
-import { emptyArea, shapeStrokes, type DrawingCanvas } from './assistantDrawing';
+import { emptyArea, shapeStrokes, type DrawingCanvas, type PixelColor } from './assistantDrawing';
 
 type Fields = Record<string, unknown>;
 export type AssistantToolCall = { name: string; args: Fields };
@@ -33,10 +33,11 @@ export const ASSISTANT_TOOLS: readonly Tool[] = [
   tool('type_text', 'Type into a field, and press Enter after it when asked to.', { text: text('The text'), element: text('Id of the field. Leave it out for the field that has the focus.'), press_enter: yes('Press Enter afterwards'), effect: text('With press_enter: what Enter brings about, in English'), risky: yes('With press_enter: as for click'), ...GOAL }, ['text']),
   tool('press_keys', 'Press one key or shortcut, such as enter, esc, ctrl+z or ctrl+shift+t.', { combo: text('Keys joined with +'), english: text('With enter and space: the name of what gets pressed, in English'), effect: text('What it brings about, in English'), risky: yes('As for click'), times: { type: 'number', description: 'With ctrl+z, ctrl+y, backspace, tab and the arrow keys: how often, at most 100' }, ...GOAL }, ['combo', 'effect', 'risky']),
   tool('draw_picture', 'Draw something in a paint app that is open and in front: Yap Yap plans it well, picks the tools and colors itself, and draws all of it. Afterwards look at the result.', {
-    what: text('What to draw, in English, with every detail that the user gave'),
+    what: text('What to draw, in English, with every detail that the user gave and nothing that they did not ask for'),
     x: place('A point in the middle of the empty canvas. Yap Yap finds its edges. 0 is the left edge of the picture, 1000 the right edge'), y: place('0 is the top edge of the picture, 1000 the bottom edge'), ...GOAL }, ['what', 'x', 'y']),
-  tool('change_picture', 'Change or repair a picture that draw_picture made, such as another color, something more, something less, or a part that came out wrong. Yap Yap takes the old one back and draws the new one in its place.', {
+  tool('change_picture', 'Change or repair a picture that draw_picture made, such as another color, something more, something less, or a part that came out wrong. Yap Yap changes only that and leaves the rest as it is.', {
     change: text('What is to be different, in English: what is wrong or missing, and how it should look'), ...GOAL }, ['change']),
+  tool('remove_picture', 'Take back the whole picture that draw_picture made. Only when the user wants it gone. To make something in it different, use change_picture.', { ...GOAL }, []),
   tool('more_to_do', 'They also asked for something outside the picture, such as saving or sending it. Never for the picture itself: all that they wanted in it is done.', { rest: text('What that is, in English') }, ['rest']),
   tool('draw', 'Move the mouse with the button held, to drag something, or to add to a drawing or correct it. Several shapes at once. Choose the tool and the color of the app first.', {
     shapes: { type: 'array', description: 'In the order to draw them', items: { type: 'object', properties: {
@@ -68,7 +69,7 @@ export function assistantToolsFor(seen: { elements: readonly unknown[]; possible
   if (seen.possible) return ASSISTANT_TOOLS.filter(({ name }) => ['answer', 'open_app', 'switch_to', 'ask_user', 'hand_over'].includes(name));
   return ASSISTANT_TOOLS.filter(({ name }) => name !== 'more_to_do' && (name !== 'click' || seen.elements.length > 0) && (!['click_at', 'draw', 'draw_picture', 'change_picture', 'wait_for_change', 'try_words'].includes(name) || picture) && (name !== 'hand_over' || first)
     // Models that see draw poorly by hand. Where there is a picture to change, that is planned again instead.
-    && !(drawn ? ['draw', 'click_at'] : ['change_picture']).includes(name) && !(changed && ['draw_picture', 'change_picture'].includes(name)))
+    && !(drawn ? ['draw', 'click_at'] : ['change_picture', 'remove_picture']).includes(name) && !(changed && ['draw_picture', 'change_picture', 'remove_picture'].includes(name)))
     .map((one) => {
       if (one.name !== 'type_text' || seen.elements.length) return one;
       const { element: _, ...properties } = one.parameters.properties;
@@ -79,7 +80,7 @@ export function assistantToolsFor(seen: { elements: readonly unknown[]; possible
 export const ASSISTANT_TOOL_PROMPT = [
   'You are Yap Yap. You see the user\'s Windows screen and work it for them with the mouse and keyboard. The user talks to you while they use their PC.',
   'You get a picture of the window in front and JSON: request (the user\'s own words), previous (earlier requests and answers), steps (what you did for this request, and what happened), observation (the controls Windows reports in that window, and the other open windows) and heard (what the microphone picked up while you work).',
-  'Look at the picture first. It shows what is there now. The list gives the exact ids to press, and "on" tells whether a switch is on. The list is often incomplete, and it can hold things that are scrolled out of view.',
+  'Look at the picture first. It shows what is there now. The list gives the exact ids to press, and "on" tells whether a switch is on. What is "disabled" cannot be pressed now. The list is often incomplete, and it can hold things that are scrolled out of view.',
   'Decide by what the user said:',
   '- They ask something that the screen shows ("am I muted?", "what is this?", "what do I do now?", "who wrote that?"): look, and call answer with the answer itself, such as what the next step is and what they can choose from. For a question, press nothing and ask nothing back.',
   '- They want something done: do it, one call after another, until it is done. Then call answer with one short sentence. Say only what the picture or steps prove.',
@@ -115,6 +116,7 @@ function toActions({ name, args }: AssistantToolCall, picture: AssistantPicture 
       const { then_say: finish, ...more } = rest;
       return [{ action: 'click', ...more, ...(typeof finish === 'string' ? { finish } : {}), ...common }];
     }
+    case 'remove_picture': return [{ action: 'take_back', ...common }];
     case 'more_to_do': return [{ action: 'wait', seconds: 0, effect: rest.rest, ...common }];
     case 'try_words':
     case 'click_at': {
@@ -157,17 +159,27 @@ export function assistantToolReply(calls: readonly AssistantToolCall[], picture?
 }
 
 /** What a call for a whole picture asks for, with the empty canvas around its point in pixels of the screenshot. */
-export async function assistantDrawing({ args }: AssistantToolCall, picture: AssistantPicture | undefined, pngDataUrl: string): Promise<{ what: string; canvas: DrawingCanvas } | undefined> {
+export async function assistantDrawing({ args }: AssistantToolCall, picture: AssistantPicture | undefined, pngDataUrl: string): Promise<{ what: string; canvas: DrawingCanvas; blank: PixelColor } | undefined> {
   const { what, x, y } = args;
   if (!picture || typeof what !== 'string' || !what.trim() || typeof x !== 'number' || typeof y !== 'number') return undefined;
+  const pixels = await picturePixels(pngDataUrl);
+  if (!pixels) return undefined;
+  const area = emptyArea(pixels, (x / 1000) * picture.across, (y / 1000) * picture.down);
+  // A window of a single color has not drawn itself yet: a canvas always has something around it.
+  if (area.width === pixels.width && area.height === pixels.height) return undefined;
+  const inside = 4 * ((area.top + (area.height >> 1)) * pixels.width + area.left + (area.width >> 1));
+  return area.width >= 100 && area.height >= 100 ? { what: what.trim().slice(0, 500), canvas: area, blank: [...pixels.data.slice(inside, inside + 3)] as unknown as PixelColor } : undefined;
+}
+
+/** Every pixel of a screenshot. */
+export async function picturePixels(pngDataUrl: string): Promise<ImageData | undefined> {
   const image = await loadPicture(pngDataUrl);
   const canvas = document.createElement('canvas');
   [canvas.width, canvas.height] = [image.naturalWidth, image.naturalHeight];
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) return undefined;
   context.drawImage(image, 0, 0);
-  const area = emptyArea(context.getImageData(0, 0, canvas.width, canvas.height), (x / 1000) * picture.across, (y / 1000) * picture.down);
-  return area.width >= 100 && area.height >= 100 ? { what: what.trim().slice(0, 500), canvas: area } : undefined;
+  return context.getImageData(0, 0, canvas.width, canvas.height);
 }
 
 async function loadPicture(dataUrl: string): Promise<HTMLImageElement> {

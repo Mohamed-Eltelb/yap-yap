@@ -731,6 +731,14 @@ describe('runDesktopAssistantAgent', () => {
       expect(act).toHaveBeenCalledTimes(4);
     });
 
+    it('draws the same picture again only so often, and leaves the last one there', async () => {
+      const act = vi.fn<AgentDriver['act']>(async () => ({ ok: true }));
+      const t = setup(Array.from({ length: 9 }).flatMap((): Decide[] => ['{"action":"take_back"}', SAFE]), { driver: { act } });
+      expect((await t.run()).outcome).toBe('failed');
+      expect(act.mock.calls.filter(([action]) => action.action === 'take_back')).toHaveLength(6);
+      expect(act.mock.lastCall![0].action).toBe('click');
+    });
+
     it('does not claim nothing was done after text was partly typed, and tells the model', async () => {
       const reason = 'Part of the text was already typed: "Hel"';
       const already = 'typed' as const;

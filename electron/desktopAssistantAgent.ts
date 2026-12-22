@@ -75,6 +75,7 @@ const MAX_HISTORY = 30;
 const MAX_SAME_STEPS = 12;
 /** Two steps in turns, such as play and pause, get nowhere either. */
 const MAX_TAKING_TURNS = 40;
+const MAX_REDRAWS = 6;
 /** How many looks at the window before a press are kept, to see what the presses changed. */
 const MAX_BEFORE = 10;
 
@@ -182,16 +183,24 @@ function takesBack(action: AgentAction, seen: AgentObservation): boolean {
   return [action.effect, action.english, seen.elements.find((e) => e.id === action.element)?.name].some((text) => /^\s*un(?!do|til|it|der|iq|ion)[a-z]{3}/i.test(text ?? ''));
 }
 
+/** The window as it was before a press, and the name of what was pressed where that is known. */
+type BeforePress = { seen: AgentObservation; name?: string };
 /**
  * Whether a press would take back what an earlier press of this task did: since then its control, or another one for the
  * same thing, was switched over. `before` holds the window as it was before each press.
  */
-function wouldUndo(action: AgentAction, seen: AgentObservation, before: readonly AgentObservation[]): string | undefined {
+function wouldUndo(action: AgentAction, seen: AgentObservation, before: readonly BeforePress[]): string | undefined {
   const target = action.action === 'click' ? seen.elements.find((e) => e.id === action.element)
     : action.action === 'keys' && /^(?:enter|space)$/i.test(action.combo.trim()) ? seen.elements.find((e) => e.focused) : undefined;
   if (!target || target.editable) return undefined;
   const { left, top, right, bottom } = target.bounds;
-  const changed = before.some((past) => past.window.hwnd === seen.window.hwnd && past.elements.some((e) => isSwitchedOver(e, target)));
+  const looks = [...before.map(({ seen: past }) => past), seen];
+  // Choosing one tool of a paint app switches the others off. That is no reason not to choose one of them again.
+  const changed = before.some(({ seen: past, name }, i) => past.window.hwnd === seen.window.hwnd && past.elements.some((e) => {
+    if (!isSwitchedOver(e, target)) return false;
+    if (!name) return true;
+    return (name === e.name || isOpposite(name, e.name)) && looks[i + 1].elements.some((other) => isSwitchedOver(e, other));
+  }));
   return changed ? `${left},${top},${right},${bottom}` : undefined;
 }
 
@@ -419,7 +428,7 @@ export async function runDesktopAssistantAgent(
     let failures = 0;
     let changes = 0;
     /** The window before each press that worked, what those presses were, and what the user had said by the last one. */
-    let before: AgentObservation[] = [];
+    let before: BeforePress[] = [];
     let pressed: string[] = [];
     let pressedAfter: readonly AgentHeard[] | undefined;
     /** Presses the model was told not to do, because they would undo an earlier one. */
@@ -609,6 +618,8 @@ export async function runDesktopAssistantAgent(
         if (!(await mouseStill())) return endedResult();
         continue;
       }
+      // It would draw the same thing over and over. What is there now stays.
+      if (action.action === 'take_back' && history.filter((step) => step.action.startsWith('Taking back the drawing')).length >= MAX_REDRAWS) return result('failed', SAY.repeatedFailure);
       const acted = await race((s) => driver.act(action, current, s), undefined, LAST_WORD_MS);
       if (acted.kind === 'aborted') {
         const late = acted.late;
@@ -626,7 +637,7 @@ export async function runDesktopAssistantAgent(
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
         if (action.action === 'try_words') playing.add(current.window.hwnd);
         if (action.action === 'click' || action.action === 'click_at' || action.action === 'keys') {
-          before = [...before, current].slice(-MAX_BEFORE);
+          before = [...before, { seen: current, ...(action.action === 'click' ? { name: current.elements.find((e) => e.id === action.element)?.name } : {}) }].slice(-MAX_BEFORE);
           pressed = [...pressed, describeAgentAction(action, current, 'approval')].slice(-MAX_BEFORE);
           pressedAfter = hooks.heard?.();
           const target = action.action === 'click' ? current.elements.find((e) => e.id === action.element) : undefined;
@@ -642,7 +653,7 @@ export async function runDesktopAssistantAgent(
           continue;
         }
         // What a drawing shows cannot be told from its number of lines.
-        remember(action.action === 'draw' && action.effect ? `${label}: ${oneLine(action.effect, MAX_OUTCOME_CHARS)}` : label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
+        remember((action.action === 'draw' || action.action === 'take_back') && action.effect ? `${label}: ${oneLine(action.effect, MAX_OUTCOME_CHARS)}` : label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
         const last = history.slice(-MAX_SAME_STEPS);
         const turns = history.slice(-MAX_TAKING_TURNS).map((step) => step.action);
         if (turns.length === MAX_TAKING_TURNS && new Set(turns).size === 2 && turns.every((step, i) => i < 2 || step === turns[i - 2])) return result('failed', SAY.repeatedFailure);

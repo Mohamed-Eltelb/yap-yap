@@ -531,23 +531,76 @@ it('draws strokes where the picture shows them, and lets go of a button that was
   expect(cut.deps.release).toHaveBeenCalledWith('left');
 });
 
+it('gets its own windows out of the way of the mouse only while it uses it', async () => {
+  const order: string[] = [];
+  const { driver } = setup(() => { order.push('acts'); return 'OK'; }, { letThrough: (on) => { order.push(`through ${on}`); } });
+  await driver.act({ action: 'draw', strokes: [[[0, 0], [480, 270]]] }, { ...seen([search]), screenshot: shot }, signal);
+  await driver.act({ action: 'keys', combo: 'tab' }, seen([search]), signal);
+  expect(order).toEqual(['through true', 'acts', 'through false', 'acts']);
+  const broken = setup(() => { throw new Error('gone'); }, { letThrough: (on) => { order.push(`through ${on}`); } });
+  await broken.driver.act({ action: 'click_at', x: 5, y: 5, english: 'Go', effect: 'Go on', risky: false }, { ...seen([search]), screenshot: shot }, signal);
+  expect(order.at(-1)).toBe('through false');
+});
+
+it('looks at a window that has just come up only once that window has drawn itself', async () => {
+  const order: string[] = [];
+  let front = '5';
+  const { driver } = setup((mode) => { order.push(mode); if (mode === 'open') front = HWND; return mode === 'observe' ? printed([search]) : 'OK'; }, { foreground: () => front, captureWindow: async () => { order.push('picture'); return shot; } });
+  await driver.act({ action: 'open_app', name: 'Paint' }, seen([search], { window: { hwnd: '5', title: 'Chat', process: 'discord', dialog: false } }), signal);
+  expect((await driver.observe(signal))?.screenshot).toBe(shot);
+  await driver.observe(signal);
+  expect(order).toEqual(['open', 'observe', 'picture', 'picture', 'observe']);
+});
+
+it('says which controls are greyed out', () => {
+  expect(seen([raw(1, { disabled: true }), raw(2)]).elements.map(({ disabled }) => disabled)).toEqual([true, undefined]);
+});
+
+it('takes back the lines of a drawing that broke off', async () => {
+  const observation = { ...seen([search]), window: { ...seen([search]).window, hwnd: '78' }, screenshot: shot };
+  let output = 'READY\nDOWN\nUP\nDOWN\nUP\nMOVED';
+  const { driver, runScript } = setup(() => output);
+  expect(await driver.act({ action: 'draw', strokes: [1, 2, 3, 4].map((x) => [[x, 1], [x, 9]]) }, observation, signal)).toMatchObject({ ok: false });
+  output = 'OK';
+  expect(await driver.act({ action: 'take_back' }, observation, signal)).toEqual({ ok: true });
+  expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_TIMES: '2' });
+  // Only the last lines, and later the rest.
+  await driver.act({ action: 'draw', strokes: [1, 2, 3, 4].map((x) => [[x, 1], [x, 9]]) }, observation, signal);
+  for (const [lines, times] of [[1, '1'], [undefined, '3']] as const) {
+    await driver.act({ action: 'take_back', ...(lines ? { lines } : {}) }, observation, signal);
+    expect(runScript.mock.lastCall![1]).toMatchObject({ YAPYAP_AGENT_TIMES: times });
+  }
+});
+
 it('takes back exactly what it drew in that window, and nothing older', async () => {
   const observation = { ...seen([search]), screenshot: shot };
   const { driver, runScript } = setup('OK');
   const back = () => driver.act({ action: 'take_back' }, observation, signal);
+  const undo = (times: number) => driver.act({ action: 'keys', combo: 'ctrl+z', times }, observation, signal);
   const times = () => runScript.mock.calls.filter(([mode]) => mode === 'keys').map(([, env]) => env.YAPYAP_AGENT_TIMES);
-  for (let had = await back(); had.ok; had = await back());
+  await back();
   runScript.mockClear();
-  expect(await back()).toMatchObject({ ok: false, reason: expect.stringContaining('Nothing here was drawn') });
+  // Nothing is there, which must not keep a new picture from being drawn.
+  expect(await back()).toEqual({ ok: true });
+  expect(times()).toEqual([]);
   const lines = (count: number): AgentAction => ({ action: 'draw', strokes: Array.from({ length: count }, (_, i) => [[i, 1], [i, 9]]) });
   for (const count of [120, 6]) expect(await driver.act(lines(count), observation, signal)).toEqual({ ok: true });
+  const last = () => runScript.mock.lastCall![1];
   // One that was undone by hand is not undone again.
   expect(await driver.act({ action: 'keys', combo: 'ctrl+z' }, observation, signal)).toEqual({ ok: true });
+  // Undoing it line by line, to change a color, would leave nothing of it.
+  expect(await undo(100)).toMatchObject({ ok: false, reason: expect.stringContaining('change_picture') });
   // The next task has a driver of its own.
-  expect(await setup('OK').driver.act({ action: 'take_back' }, { ...observation, window: { ...observation.window, hwnd: '77' } }, signal)).toMatchObject({ ok: false });
+  const other = setup('OK');
+  expect(await other.driver.act({ action: 'take_back' }, { ...observation, window: { ...observation.window, hwnd: '77' } }, signal)).toEqual({ ok: true });
+  expect(other.runScript).not.toHaveBeenCalled();
   expect(await back()).toEqual({ ok: true });
   expect(times()).toEqual([undefined, '100', '25']);
-  expect(await back()).toMatchObject({ ok: false });
+  expect(last()).toMatchObject({ YAPYAP_AGENT_DREW: '1' });
+  expect(await back()).toEqual({ ok: true });
+  expect(times()).toHaveLength(3);
+  expect(await undo(100)).toEqual({ ok: true });
+  expect(last()).not.toHaveProperty('YAPYAP_AGENT_DREW');
 });
 
 describe('playing a word game', () => {

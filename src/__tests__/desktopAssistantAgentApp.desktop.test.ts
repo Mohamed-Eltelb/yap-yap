@@ -15,7 +15,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { createServer, type Plugin, type ViteDevServer } from 'vite';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import type { AgentObservation } from '../../electron/desktopAssistantAgentActions';
 import { desktopAssistantPowerShell } from '../../electron/desktopAssistantWindowsInventory';
@@ -100,6 +100,14 @@ export async function startAudioRecording() {
   const end = () => { window.__dictation = 'over'; release(); };
   return { cancel: end, pause() {}, resume() {}, async stop() { end(); return { blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm' }; } };
 }`;
+/** The ears that listen while a task runs hear nothing here. They too hold the microphone, and never the real one. */
+const EARS = `
+import { takeMicrophoneLease } from '/src/utils/microphoneLease.ts';
+export async function startAudioRecording(_microphone, _levels, options) {
+  const release = takeMicrophoneLease();
+  options.signal?.addEventListener('abort', release);
+  return { cancel: release, pause() {}, resume() {}, async stop() { release(); return { blob: new Blob([]), durationMs: 0, dataUrl: '', mimeType: 'audio/webm', heardSpeech: false }; } };
+}`;
 const SHORTCUTS = 'updateShortcuts?.(shortcuts, transformShortcuts(transformPickerShortcut, transforms))';
 
 const pretend: Plugin = {
@@ -108,10 +116,11 @@ const pretend: Plugin = {
   resolveId(id, from) {
     if (from?.endsWith('/useDesktopAssistant.ts') && id === './audioRecorder') return '\0check:recorder';
     if (from?.endsWith('/useDesktopAssistant.ts') && id === '../services/live/transcribe') return '\0check:speech';
+    if (from?.endsWith('/desktopAssistantEars.ts') && id === './audioRecorder') return '\0check:ears';
     if (from?.endsWith('/src/App.tsx') && id === './utils/audioRecorder') return '\0check:dictation';
     return undefined;
   },
-  load(id) { return { '\0check:recorder': RECORDER, '\0check:speech': SPEECH, '\0check:dictation': DICTATION }[id]; },
+  load(id) { return { '\0check:recorder': RECORDER, '\0check:speech': SPEECH, '\0check:ears': EARS, '\0check:dictation': DICTATION }[id]; },
   transform(code, id) {
     if (!id.endsWith('/src/App.tsx')) return undefined;
     if (code.split(SHORTCUTS).length !== 2) throw new Error('App.tsx registers its shortcuts in another way now, so this test would take the user’s');
@@ -223,6 +232,8 @@ async function openApp(folder: string) {
     };
     const owner = await open((url) => /:5173\/(?:#\/)?$/.test(url));
     await until('the app to be ready', () => owner('Boolean(document.querySelector(\'[aria-label="Click to start Dictate mode"]\'))'), 60_000);
+    // Whatever else would open the real microphone fails instead, so that nobody in the room is ever recorded.
+    await owner('window.__realMicrophone = 0; navigator.mediaDevices.getUserMedia = async () => { window.__realMicrophone++; throw new Error("No real microphone in a test"); }; 1');
     return { app, owner, open, asked, script, checks, checked, close };
   } catch (error) {
     await close();
@@ -329,6 +340,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     await bringToFront();
   }, 180_000);
   beforeEach(() => { t.script.length = 0; t.checks.length = 0; });
+  afterEach(async () => { expect(await t.owner('window.__realMicrophone')).toBe(0); });
   afterAll(async () => {
     if (mouseAt) user32.setCursor(mouseAt.x, mouseAt.y);
     form?.stdin?.end();
