@@ -504,6 +504,25 @@ describe('deleting one of several', () => {
     expect(t.hooks.decide.mock.calls.at(-1)![1][0].outcome).toContain('They mean "Hard 2.txt"');
   });
 
+  it('gives the other one no new name either', async () => {
+    const rename = JSON.stringify({ action: 'type', element: 'e1', text: 'Notes', replace: true });
+    const t = setup([rename, rename, done('ok')], { task: 'Rename the first hard file to Notes', driver: { observe: looks(list) }, hooks: { meant: vi.fn(async () => '{"numbers":[1]}') } });
+    await t.run();
+    expect(t.driver.act).not.toHaveBeenCalled();
+    expect(t.hooks.decide.mock.calls.at(-1)![1][0].outcome).toContain('They mean "Hard 2.txt"');
+  });
+
+  it('finishes a new name without a question, and asks about any other text there', async () => {
+    const rename = JSON.stringify({ action: 'type', element: 'e3', text: 'Notes', replace: true });
+    const enter = JSON.stringify({ action: 'keys', combo: 'enter', risky: true, english: 'Enter', effect: 'Rename the file' });
+    for (const [value, asks] of [['Notes.js', 0], ['Other.js', 1]] as const) {
+      const open = { ...list, elements: [el({ id: 'e9', kind: 'Edit', name: value, value, valueMark: '1:a', editable: true, focused: true })] };
+      const t = setup([rename, enter, done('ok')], { task: 'Rename icons to Notes', driver: { observe: looks(list, open) } });
+      await t.run();
+      expect(t.hooks.ask).toHaveBeenCalledTimes(asks);
+    }
+  });
+
   it.each([['Delete the first hard file', '{"numbers":[1]}', 'e2'], ['Delete hard.txt', '', 'e1'], ['Delete icons', '', 'e3']])('does not ask for “%s”', async (task, reply, id) => {
     const meant = vi.fn(async () => reply);
     const t = setup([click(id), done('ok')], { task, driver: { observe: looks(list) }, hooks: { meant } });

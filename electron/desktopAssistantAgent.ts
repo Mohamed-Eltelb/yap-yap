@@ -15,7 +15,7 @@ import {
   type AgentElement,
   type AgentObservation,
   type AgentRiskReason,
-  seenText, typeTargets, visibleElementName,
+  isFileName, renamedFile, savesName, seenText, typeTargets, visibleElementName,
 } from './desktopAssistantAgentActions';
 import { agentQuestion, askedDialog, askedName, askedReply, askedStep, confirmsDeletion, isPlainDelete, losesFile, meantReply, similarFiles, withEdit, type AskedQuestion, type MeantQuestion } from './desktopAssistantAgentAsked';
 
@@ -212,8 +212,13 @@ function refusesCookies(action: AgentAction, seen: AgentObservation): boolean {
 }
 
 /** The names of what a press selects, opens or deletes. */
-function actsOn(action: AgentAction, { elements }: AgentObservation): string[] {
-  if (action.action === 'click') return elements.filter((e) => e.id === action.element).map((e) => e.name);
+function actsOn(action: AgentAction, observation: AgentObservation): string[] {
+  const { elements } = observation;
+  // The cell with the name of a file is called "Name".
+  const called = (e: AgentElement) => (isFileName(e, observation) && e.value) || e.name;
+  if (action.action === 'click') return elements.filter((e) => e.id === action.element).map(called);
+  const renamed = renamedFile(action, observation);
+  if (renamed) return [called(renamed)];
   if (action.action !== 'keys' || !/(?:^|\+)(?:enter|delete|f2)$/i.test(action.combo)) return [];
   return elements.filter((e) => e.focused && !e.editable).flatMap((e) => (e.selectedNames?.length ? e.selectedNames : [e.name]));
 }
@@ -605,6 +610,8 @@ export async function runDesktopAssistantAgent(
     /** Where that step ended, and the windows that were open before it. None of them comes to the front by itself. */
     let landed: { hwnd?: string; opens: boolean; open: ReadonlySet<string> } | undefined;
     /** The window as it was before the last press, and what that was for. */
+    /** What the last step typed. */
+    let wrote: string | undefined;
     let pastPress: { seen: AgentObservation; effect?: string } | undefined;
     /** The row that was pointed at instead of being pressed. */
     let pointedAt: string | undefined;
@@ -916,7 +923,10 @@ export async function runDesktopAssistantAgent(
       // The AI may call it harmless, and not every language is in the lists. Only a "no" is let through.
       if (onto && followsDeletion(current) && losesFile(current, [task, ...said]) && ![onto.name, 'english' in action ? action.english : ''].some((name) => /^(?:no|cancel|close|don['’]t delete)$/i.test(name?.trim() ?? ''))) unclear = sure = true;
       const confirms = !unclear && followsDeletion(current) && confirmsDeletion(agentPressTarget(action, current), current, [task, ...said], deleted!.names);
-      if (!sure && !playing.has(current.window.hwnd)) {
+      // They asked for the new name, and this is only the end of it.
+      const saves = !unclear && savesName(action, current, wrote);
+      if (saves) sure = false;
+      else if (!sure && !playing.has(current.window.hwnd)) {
         sure = await isRiskyThere(action, current);
         if (end.signal.aborted) return endedResult();
       }
@@ -1022,6 +1032,7 @@ export async function runDesktopAssistantAgent(
         landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'hover', 'scroll', 'zoom', 'look_closer', 'read_window'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
         if (action.action !== 'wait_for_change' && action.action !== 'take_back' && !PASSIVE.has(action.action)) failedSteps.clear();
         already = undefined;
+        wrote = action.action === 'type' ? action.text : undefined;
         if (action.action === 'type') edited = replaced ? { from: replaced, to: action.text } : behind.trim() ? { from: behind, to: behind + action.text } : undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
         if (sure && deletes(action, current)) deleted = { process: current.window.process, windows: new Set([current.window.hwnd, ...current.windows.map((w) => w.hwnd)]), step: steps, names: actsOn(action, current) };

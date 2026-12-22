@@ -657,6 +657,12 @@ export function renamedFile(action: AgentAction, observation: AgentObservation):
   const found = typeTargets(action, observation);
   return found.length === 1 && isFileName(found[0], observation) ? found[0] : undefined;
 }
+/** Whether Enter only finishes the new name that was just typed: the field in which Explorer renames is called what it holds. */
+export function savesName(action: AgentAction, observation: AgentObservation, wrote: string | undefined): boolean {
+  if (action.action !== 'keys' || action.combo.trim().toLowerCase() !== 'enter' || !wrote?.trim() || observation.window.dialog || processKey(observation.window.process) !== 'explorer') return false;
+  const [field, ...more] = observation.elements.filter((e) => e.focused);
+  return !!field && !more.length && field.kind === 'Edit' && !!field.editable && !field.automationId && !!field.value && field.name === field.value && field.value.startsWith(wrote.trim());
+}
 /** What only a dialog with a list of files has: that list, the folders beside it, its search box, its address bar and the file name. */
 const FILE_PARTS = new Set(['listview', 'ProperTreeHost', 'SearchEditBox', OLD_ADDRESS, '1148']);
 /** Where Windows shows the open windows: Task View and Alt+Tab, in Windows 11 and 10. Their titles are translated. */
