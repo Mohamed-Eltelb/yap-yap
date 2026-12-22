@@ -96,6 +96,7 @@ vi.mock('../../electron/desktopAssistantAppVersions', async importOriginal => ({
 }));
 vi.mock('../../electron/desktopAssistantScreenCrop', () => ({ captureScreenArea: mocks.crop }));
 vi.mock('../../electron/win32', () => ({ foregroundWindow: mocks.foreground, windowFrame: mocks.windowFrame }));
+vi.mock('../../electron/desktopAssistantPointer', () => ({ createAssistantPointer: () => ({ show: vi.fn(), recover: vi.fn() }) }));
 vi.mock('../../electron/windowFocus', () => ({ nativeWindowId: () => '101' }));
 vi.mock('../../electron/desktopAssistantGlass', () => ({ clearDesktopAssistantGlass: vi.fn(), setDesktopAssistantGlass: vi.fn() }));
 

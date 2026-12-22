@@ -64,6 +64,7 @@ vi.mock('../../electron/desktopAssistantAppCatalog', async original => ({
 vi.mock('../../electron/desktopAssistantWindowsInventory', async original => ({
   ...await original<typeof import('../../electron/desktopAssistantWindowsInventory')>(), readRegisteredDesktopAssistantApps: async () => [],
 }));
+vi.mock('../../electron/desktopAssistantPointer', () => ({ createAssistantPointer: () => ({ show: vi.fn(), recover: vi.fn() }) }));
 vi.mock('../../electron/windowFocus', () => ({ nativeWindowId: () => '101' }));
 vi.mock('../../electron/desktopAssistantGlass', () => ({ clearDesktopAssistantGlass: vi.fn(), setDesktopAssistantGlass: mocks.glass }));
 

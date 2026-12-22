@@ -17,6 +17,7 @@ import { clearDesktopAssistantGlass, setDesktopAssistantGlass } from './desktopA
 import { isDesktopAssistantShortcut, type AssistantOwnerEvent, type AssistantOwnerUpdate, type AssistantPanelState, type DesktopAssistantShortcut } from './desktopAssistantProtocol';
 import { cursorOverHud, hudWindowShape, type HudHitRect } from './hudBounds';
 import { setAssistantOutputMute } from './systemAudio';
+import { createAssistantPointer } from './desktopAssistantPointer';
 import { createDesktopAssistantMarkup } from './desktopAssistantMarkup';
 import { createDesktopAssistantBlocks, type ScreenContent } from './desktopAssistantBlocks';
 import { captureScreenArea } from './desktopAssistantScreenCrop';
@@ -135,6 +136,8 @@ export function createDesktopAssistant(deps: {
   /** What the assistant writes on the screen, and the frames it draws. */
   const blocks = createDesktopAssistantBlocks(deps.isDev);
 
+  const pointer = createAssistantPointer(() => path.join(app.getPath('userData'), 'assistant-pointer'), () => screen.getPrimaryDisplay().scaleFactor);
+
   const agentTask = createDesktopAssistantAgentTask({
     send: sendToOwner,
     turn: () => state && session && overlay?.isVisible() ? { id: state.id, session } : undefined,
@@ -167,6 +170,7 @@ export function createDesktopAssistant(deps: {
       // If the user clicked the panel before, the window behind it is the one the task is about.
       if (passive && overlay.isFocused()) overlay.blur();
     },
+    showPointer: own => pointer.show(own),
     createDriver: destinations => deps.agentDriver ?? createWindowsAgentDriver({
       ownWindow: hwnd => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && nativeWindowId(window.getNativeWindowHandle()) === hwnd),
       captureWindow, patchDifference, changeWatch, coverAreas,
@@ -1395,6 +1399,8 @@ export function createDesktopAssistant(deps: {
     powerMonitor.on('lock-screen', close);
     screen.on('display-metrics-changed', syncGlass);
     app.on('before-quit', close);
+    process.on('exit', () => pointer.show(false));
+    pointer.recover();
   }
 
   return {

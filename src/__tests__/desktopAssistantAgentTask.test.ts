@@ -46,6 +46,7 @@ function setup() {
     finish: vi.fn((_message: string, _fromScreen?: true, _view?: AgentView) => { turnId = 'turn-after'; }),
     closeView: vi.fn(() => { log.push('view off'); }),
     setPassive: vi.fn((passive: boolean) => { log.push(passive ? 'passive' : 'focusable'); }),
+    showPointer: vi.fn((_own: boolean) => {}),
     createDriver: vi.fn((_to: AgentDestinations): AgentDriver => driver),
     handBack: vi.fn(),
     pauseIdle: vi.fn(),
@@ -575,4 +576,26 @@ it('warms up once, when a session starts with the setting on', () => {
   t.agent.sessionStarted();
   expect(t.driver.warmUp).toHaveBeenCalledOnce();
   expect(t.driver.observe).not.toHaveBeenCalled();
+});
+
+it('has its own pointer only while it works with the mouse', async () => {
+  const t = setup();
+  const shown = () => t.host.showPointer.mock.calls.at(-1)?.[0];
+  await t.begin();
+  expect(shown()).toBeUndefined();
+  await t.decide({ action: 'click', element: 'e1' });
+  expect(t.driver.act).toHaveBeenCalledOnce();
+  expect(shown()).toBe(true);
+  await t.decide({ action: 'ask_user', question: 'Which channel?' });
+  expect(shown()).toBe(false);
+  t.agent.stop();
+  await t.flush();
+  expect(shown()).toBe(false);
+
+  const again = setup();
+  await again.begin();
+  await again.decide({ action: 'click', element: 'e1' });
+  again.agent.stop();
+  await again.flush();
+  expect(again.host.showPointer.mock.calls.at(-1)?.[0]).toBe(false);
 });

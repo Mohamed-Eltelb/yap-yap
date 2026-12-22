@@ -19,6 +19,10 @@ type User32 = {
   GetClipboardSequenceNumber: () => number;
   GetPhysicalCursorPos: (point: Buffer) => number;
   mouse_event: (flags: number, x: number, y: number, data: number, extra: number) => void;
+  CreateIconFromResourceEx: (bits: Buffer, bytes: number, icon: number, version: number, width: number, height: number, flags: number) => number | bigint;
+  SetSystemCursor: (cursor: number | bigint, id: number) => number;
+  DestroyCursor: (cursor: number | bigint) => number;
+  SystemParametersInfoW: (action: number, param: number, data: null, flags: number) => number;
   DwmGetWindowAttribute: (hwnd: bigint, attribute: number, value: Buffer, size: number) => number;
 };
 
@@ -51,6 +55,10 @@ function load(): User32 | null {
       GetClipboardSequenceNumber: lib.func('uint32_t __stdcall GetClipboardSequenceNumber()'),
       GetPhysicalCursorPos: lib.func('int __stdcall GetPhysicalCursorPos(void *point)'),
       mouse_event: lib.func('void __stdcall mouse_event(uint32_t flags, uint32_t x, uint32_t y, uint32_t data, uintptr_t extra)'),
+      CreateIconFromResourceEx: lib.func('intptr_t __stdcall CreateIconFromResourceEx(const void *bits, uint32_t bytes, int icon, uint32_t version, int width, int height, uint32_t flags)'),
+      SetSystemCursor: lib.func('int __stdcall SetSystemCursor(intptr_t cursor, uint32_t id)'),
+      DestroyCursor: lib.func('int __stdcall DestroyCursor(intptr_t cursor)'),
+      SystemParametersInfoW: lib.func('int __stdcall SystemParametersInfoW(uint32_t action, uint32_t param, void *data, uint32_t flags)'),
       DwmGetWindowAttribute: koffi.load('dwmapi.dll')
         .func('int32_t __stdcall DwmGetWindowAttribute(intptr_t hWnd, uint32_t attribute, void *value, uint32_t size)'),
     };
@@ -165,6 +173,21 @@ export function cursorPosition(): { x: number; y: number } | undefined {
   const point = Buffer.alloc(8);
   return load()?.GetPhysicalCursorPos(point) ? { x: point.readInt32LE(0), y: point.readInt32LE(4) } : undefined;
 }
+
+/** Puts a pointer in the place of one of Windows' own, for all programs, until `loadUserPointers`. */
+export function replacePointer(resource: Buffer, size: number, id: number): boolean {
+  const api = load();
+  const cursor = api?.CreateIconFromResourceEx(resource, resource.length, 0, 0x00030000, size, size, 0);
+  if (!api || !cursor) return false;
+  // Windows owns the pointer from here on, unless it refused it.
+  if (api.SetSystemCursor(cursor, id)) return true;
+  api.DestroyCursor(cursor);
+  return false;
+}
+
+const SPI_SETCURSORS = 0x0057;
+/** Loads all pointers again as the user has set them. */
+export const loadUserPointers = (): boolean => Boolean(load()?.SystemParametersInfoW(SPI_SETCURSORS, 0, null, 0));
 
 const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 

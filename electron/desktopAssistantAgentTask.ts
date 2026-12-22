@@ -51,6 +51,8 @@ export type AgentTaskHost = {
   closeView(): void;
   /** While passive, the panel cannot take the focus from the window the task works in. */
   setPassive(passive: boolean): void;
+  /** The mouse looks like Yap Yap's while that works with it, and like the user's own at any other time. */
+  showPointer(own: boolean): void;
   createDriver(destinations: AgentDestinations): AgentDriver;
   /** The task did nothing, and its request is answered without one. */
   handBack(): void;
@@ -171,6 +173,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     current = undefined;
     clearTimeout(task.timer);
     task.abort.abort();
+    host.showPointer(false);
     host.closeCard();
     host.closeView();
     host.send({ kind: 'agent-end', task: task.task, ...(declined ? { declined } : {}) });
@@ -185,7 +188,10 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     task.stage = 'running';
     clearTimeout(task.timer);
     const show = (label: string, wanted?: true) => {
-      if (current === task && task.lastWords === undefined) host.showStep(label, task.destinations, { goal: task.goal, ...(wanted ? { wanted } : {}) });
+      if (current !== task || task.lastWords !== undefined) return;
+      // The user has to do something, so the mouse is theirs.
+      if (wanted) host.showPointer(false);
+      host.showStep(label, task.destinations, { goal: task.goal, ...(wanted ? { wanted } : {}) });
     };
     show('Looking at the window');
 
@@ -249,6 +255,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
           timer = setTimeout(() => done(), AGENT_ANSWER_GRACE_MS);
         }, AGENT_QUESTION_MS);
         task.question = open;
+        host.showPointer(false);
         signal.addEventListener('abort', () => done(), { once: true });
         const put = (observation: AgentObservation, action: AgentAction) =>
           host.listen(question, agentView(action, observation, question, element => void choose(element, observation, action)), task.goal);
@@ -287,6 +294,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         act: async (action, observation, signal) => {
           if (signal.aborted || current !== task) return { ok: false, kind: 'failed', reason: 'Stopped.' };
           task.acting = true;
+          host.showPointer(true);
           try {
             const result = await used.act(action, observation, signal);
             task.already = result.ok ? undefined : result.already ?? task.already;
