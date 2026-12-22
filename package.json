@@ -1,6 +1,6 @@
 {
   "name": "yap-yap",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "Dictate, translate, and ask questions from any text field with your own AI providers.",
   "private": true,
   "homepage": "https://yapyapapp.site",
@@ -104,7 +104,14 @@
       ]
     },
     "mac": {
-      "target": [{ "target": "dmg", "arch": ["arm64"] }],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
       "artifactName": "Yap-Yap-${version}-macos-arm64.${ext}",
       "category": "public.app-category.productivity",
       "minimumSystemVersion": "13.0",
