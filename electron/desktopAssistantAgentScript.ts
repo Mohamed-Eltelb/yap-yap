@@ -823,7 +823,6 @@ function Invoke-Click {
     if (!(Test-Same $now)) { return 'STALE' }
     $under = $null
     try { $under = $auto::FromPoint([Windows.Point]::new($x, $y)) } catch {}
-    $hit = if ($under) { $under.GetRuntimeId() -join ',' }
     $onTarget = $false
     for ($depth = 0; $under -and $depth -lt 8; $depth++) {
       if (($under.GetRuntimeId() -join ',') -ceq $id) { $onTarget = $true; break }
@@ -831,16 +830,6 @@ function Invoke-Click {
     }
     $word = Get-Refusal
     if ($word) { return $word }
-    # Some pages only name what holds the control, up to the page itself. That lies around it and not over it.
-    if (!$onTarget -and $hit -and $hit -cne $rootId) {
-      $around = $rawWalker.GetParent($element)
-      for ($depth = 0; $around -and $depth -lt 60; $depth++) {
-        $step = $around.GetRuntimeId() -join ','
-        if ($step -ceq $hit) { $onTarget = $true }
-        if ($onTarget -or $step -ceq $rootId) { break }
-        $around = $rawWalker.GetParent($around)
-      }
-    }
     if (!$onTarget -and $now.Offscreen -and [YapYapAgent]::RootAt($x, $y) -eq $hwnd) { $onTarget = Test-InSubmenu $now }
     if (!$onTarget) { return 'covered' }
   }
@@ -851,7 +840,11 @@ function Invoke-Click {
   if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $verb = 'Invoke' }
   elseif ($element.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $verb = 'Toggle' }
   elseif ($element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $verb = 'Select' }
-  else { Stop-With 'COVERED' }
+  elseif ($element.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+    # A button that opens a menu. Some pages name what lies around it instead of the button, so it can also look covered when it is not.
+    $verb = switch ([string]$pattern.Current.ExpandCollapseState) { 'Collapsed' { 'Expand' } 'Expanded' { 'Collapse' } }
+  }
+  if (!$verb) { Stop-With 'COVERED' }
   $now = Read-Again $element
   if ((Get-StampNow $now) -cne $env:YAPYAP_AGENT_TARGET) { Stop-With 'STALE' }
   if (!(Test-Same $now)) { Stop-With 'STALE' }

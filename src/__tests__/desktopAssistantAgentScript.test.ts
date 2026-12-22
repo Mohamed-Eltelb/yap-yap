@@ -59,6 +59,10 @@ public class FakeBox { public bool IsEmpty; public double Left, Top, Right, Bott
 public class FakePattern {
   public FakeElement Of;
   public void Invoke() { World.Send("invoke:" + Of.Name); }
+  public void Expand() { World.Send("expand:" + Of.Name); }
+  public void Collapse() { World.Send("collapse:" + Of.Name); }
+  public FakePattern Current { get { return this; } }
+  public string ExpandCollapseState { get { return Of.Expand; } }
 }
 // What a control holds, as both patterns that can be asked for it.
 public class FakeText {
@@ -105,7 +109,7 @@ public class FakeElement {
     return false;
   }
   public void SetFocus() { World.Focus = Live; World.Send("focus:" + Live.AutomationId); }
-  public bool TryGetCurrentPattern(object pattern, out object found) { found = Live.Invokable ? new FakePattern { Of = Live } : null; return Live.Invokable; }
+  public bool TryGetCurrentPattern(object pattern, out object found) { bool has = ((System.Windows.Automation.AutomationIdentifier)pattern).ProgrammaticName.StartsWith("ExpandCollapse") ? Live.Expand != null : Live.Invokable; found = has ? new FakePattern { Of = Live } : null; return has; }
   public object GetCurrentPattern(object pattern) {
     if (((System.Windows.Automation.AutomationIdentifier)pattern).ProgrammaticName.StartsWith("SelectionItem")) { if (World.Selected == null) throw new InvalidOperationException(); return new FakeSelection(); }
     World.Event("value:" + Live.AutomationId); if (Live.Text == null) throw new InvalidOperationException(); return new FakeText { Value = Live.Text }; }
@@ -308,7 +312,6 @@ const cases: Case[] = [
   { name: 'an open submenu is seen', mode: 'observe', before: SUBMENU, said: /^(?!.*"offscreen":true).*"name":"High"/, sent: [] },
   { name: 'a row says that it has a submenu', mode: 'observe', before: SUBMENU, said: /"submenu":true/, sent: [] },
   { name: 'File, Edit and View do not', mode: 'observe', before: "$bar = New-Fake 'bar' @{ Kind = 'MenuBar'; Box = @(0, 0, 1000, 30) }; $file = New-Fake 'file' @{ Kind = 'MenuItem'; Name = 'File'; Expand = 'Collapsed'; Parent = $bar }", said: /^(?!.*"submenu").*"name":"File"/, sent: [] },
-  { name: 'a page that only names what lies around the control', ...click, before: "$around = New-Fake 'around' @{ Kind = 'Group' }; $target = New-Fake 'inner' @{ Kind = 'Button'; Name = 'Inner'; Box = @(100, 300, 200, 340); Parent = $around }; [World]::Under = $around", said: ['DOWN', 'UP', 'OK 150,320'], sent: CLICK },
   // Many buttons, and a menu that is nothing but text
   { name: 'the texts by the mouse of a window full of buttons', mode: 'observe', before: "1..160 | ForEach-Object { [void](New-Fake ('b' + $_) @{ Kind = 'Button'; Name = ('Button ' + $_) }) }; 1..60 | ForEach-Object { [void](New-Fake ('t' + $_) @{ Kind = 'Text'; Name = ('Far ' + $_); IsKeyboardFocusable = $false }) }; [void](New-Fake 'row' @{ Kind = 'Text'; Name = 'Row by the mouse'; Box = @(480, 590, 560, 610); IsKeyboardFocusable = $false })", said: /"name":"Row by the mouse"/, sent: [] },
   // A search box with suggestions
@@ -322,6 +325,9 @@ const cases: Case[] = [
   { name: 'a covered button and the mouse moved before the fallback', ...click, then: all(COVER, on('read:root', 3, '[World]::Cursor = @(1, 1)')), said: 'MOVED', sent: [] },
   { name: 'a covered button and another window before the fallback', ...click, then: all(COVER, on('read:root', 3, '[World]::FrontWindow = [IntPtr]::new(2)')), said: 'WINDOW 150,320', sent: [] },
   { name: 'a covered button and a stop before the fallback', ...click, then: all(COVER, on('read:root', 3, '[World]::Input.Close()')), said: 'CANCELLED 150,320', sent: [] },
+  ...([['Collapsed', 'expand'], ['Expanded', 'collapse']] as const).map(([state, sent]) => ({ name: `a covered menu button, ${state}`, ...click, before: `$target = $next; $next.Invokable = $false; $next.Expand = '${state}'`, then: COVER, said: ['PRESSED', 'OK 150,320'], sent: [`${sent}:Next`] })),
+  { name: 'a covered row that opens nothing', ...click, before: "$target = $next; $next.Invokable = $false; $next.Expand = 'LeafNode'", then: COVER, said: 'COVERED 150,320', sent: [] },
+  { name: 'a layer without a name over a button, where Windows names what holds both', ...click, before: "$target = $next; $next.Parent = $around = New-Fake 'around' @{ Kind = 'Group' }", then: on('move', 10, '[World]::Under = $around'), said: ['PRESSED', 'OK 150,320'], sent: ['invoke:Next'] },
   { name: 'a covered control that cannot be activated', ...click, before: '$target = $next; $next.Invokable = $false', then: COVER, said: 'COVERED 150,320', sent: [] },
 
   // A click on a point
