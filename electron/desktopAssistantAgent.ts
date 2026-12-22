@@ -248,12 +248,15 @@ function wouldUndo(action: AgentAction, seen: AgentObservation, before: readonly
  * Whether a press would do the opposite of what the model says it does: "Mute the microphone" on a switch "Mute" that is on,
  * or on a button that reads "Unmute". It is that way already. Both words are English, or nothing is said about it.
  */
-function isSoAlready(action: AgentAction, seen: AgentObservation): boolean {
+function isSoAlready(action: AgentAction, seen: AgentObservation, said: readonly string[] = []): boolean {
   const target = action.action === 'click' ? seen.elements.find((e) => e.id === action.element) : undefined;
-  const word = (text?: string) => /^[a-z]+/i.exec(text?.trim() ?? '')?.[0].toLowerCase().replace(/s$/, '') ?? ''; // "Mutes" is "mute"
+  const word = (text?: string) => /^[a-z]+/i.exec(text?.trim() ?? '')?.[0].toLowerCase().replace(/s$/, '').replace(/ing$/, 'e') ?? ''; // "Mutes" and "Muting" are "mute"
   const [wanted, name] = [word(action.effect), word(target?.name)];
   if (!target || target.editable || !wanted || !name) return false;
   const reverse = (one: string, other: string) => one === `un${other}` || one === `dis${other}`;
+  // They said "unmute me", and the only button reads "Mute" because they are not muted: models press it, and say that it mutes.
+  const last = said.at(-1)?.toLowerCase() ?? '';
+  if (!target.on && new RegExp(`\\b(?:un|dis)${name}\\b`).test(last) && !new RegExp(`\\b${name}\\b`).test(last)) return true;
   if (target.on !== undefined) return target.on ? wanted === name : reverse(wanted, name);
   return reverse(name, wanted) || reverse(wanted, name);
 }
@@ -675,7 +678,7 @@ export async function runDesktopAssistantAgent(
         continue;
       }
       const undoes = wouldUndo(action, current, before);
-      if (!undoes && isSoAlready(action, current)) {
+      if (!undoes && isSoAlready(action, current, [...said, ...(hooks.heard?.() ?? []).filter(({ continued }) => continued).map(({ text }) => text)])) {
         planned = [];
         if (soAlready++) return result('done', pressed.length ? SAY.alreadyDone : SAY.alreadySo);
         steps++;
@@ -683,7 +686,9 @@ export async function runDesktopAssistantAgent(
         continue;
       }
       // "Mute me", and the only button reads "Unmute" because they are muted: models press it.
-      if (!undoes && takesBack(action, current)) {
+      // In another script no word of theirs can be compared with the name of the switch.
+      const flips = action.action === 'click' && current.elements.some((e) => e.id === action.element && e.on !== undefined) && /[^\p{Script=Latin}\P{L}]/u.test(said.join(' '));
+      if (!undoes && (flips || takesBack(action, current))) {
         hooks.progress(label);
         const wanted = await isAsked(action, current);
         if (end.signal.aborted) return endedResult();

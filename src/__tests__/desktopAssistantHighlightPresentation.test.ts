@@ -419,27 +419,27 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  const judged = async (t: Awaited<ReturnType<typeof askedAloud>>, verdict: string | undefined, words = '') => {
-    send('desktop-assistant:owner-update', t.owner, { phase: 'answer-checked', id: stateFor(t.panel).id, ...(verdict ? { text: JSON.stringify({ verdict, words }) } : {}) });
+  const judged = async (t: Awaited<ReturnType<typeof askedAloud>>, yes?: unknown) => {
+    send('desktop-assistant:owner-update', t.owner, { phase: 'answer-checked', id: stateFor(t.panel).id, yes });
     await vi.advanceTimersByTimeAsync(0);
   };
 
   it('lets a model read an answer that is more than a plain yes', async () => {
     const t = await askedAloud('Remove-Item C:/temp/old.log');
     await t.answer('Yes, you can run it.');
-    expect(t.events('check-answer')).toMatchObject([{ request: 'What is my IP address?', question: expect.stringContaining('Remove-Item C:/temp/old.log'), reply: 'Yes, you can run it.' }]);
+    expect(t.events('check-answer')).toMatchObject([{ question: expect.stringContaining('Remove-Item C:/temp/old.log'), reply: 'Yes, you can run it.' }]);
     expect(mocks.run).not.toHaveBeenCalled();
-    await judged(t, 'asked', 'Yes, you can run it');
+    await judged(t, true);
     expect(mocks.run).toHaveBeenCalledExactlyOnceWith('Remove-Item C:/temp/old.log', expect.any(AbortSignal));
     expect(t.events('explain-command')).toMatchObject([{ request: 'What is my IP address?' }]);
-    await judged(t, 'asked', 'Yes, you can run it');
+    await judged(t, true);
     expect(mocks.run).toHaveBeenCalledOnce();
   });
 
-  it.each([['no answer', undefined, ''], ['an unsure one', 'unsure', ''], ['words the user did not say', 'asked', 'delete it']])('runs nothing on %s from the model', async (_name, verdict, words) => {
+  it.each([undefined, false, 'yes'])('runs nothing when the model says %s', async yes => {
     const t = await askedAloud('Remove-Item C:/temp/old.log');
     await t.answer('Well, you could run it I guess');
-    await judged(t, verdict, words);
+    await judged(t, yes);
     expect(mocks.run).not.toHaveBeenCalled();
     expect(t.events('ask')).toHaveLength(2);
   });
@@ -450,12 +450,12 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
     await t.answer('Yes, you can run it.');
     await vi.advanceTimersByTimeAsync(50_000);
     expect(reply(t.panel).at(-1)).toContain('expired');
-    send('desktop-assistant:owner-update', t.owner, { phase: 'answer-checked', id, text: '{"verdict":"asked","words":"Yes, you can run it"}' });
+    send('desktop-assistant:owner-update', t.owner, { phase: 'answer-checked', id, yes: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it.each(['Can you run it?', 'Yes, but wait until I close Discord', 'Yes, but only in Documents', 'ايوه بس في المستندات'])('takes “%s” for a new request, without asking a model', async words => {
+  it.each(['Can you run it?', 'Yes, once I close Discord', 'Yes, in five minutes', 'Yes, but wait until I close Discord', 'Yes, but only in Documents', 'ايوه بس في المستندات'])('takes “%s” for a new request, without asking a model', async words => {
     const t = await askedAloud('Remove-Item C:/temp/old.log');
     await t.answer(words);
     expect(t.events('check-answer')).toEqual([]);
@@ -466,7 +466,7 @@ describe.skipIf(process.platform !== 'win32')('Desktop Assistant: commands the m
   it('takes anything else for a new request, and remembers what was asked', async () => {
     const t = await askedAloud('Remove-Item C:/temp/old.log');
     await t.answer('Show me the file');
-    await judged(t, 'not_asked');
+    await judged(t, false);
     expect(mocks.run).not.toHaveBeenCalled();
     expect(t.events('ask')).toHaveLength(2);
     expect(t.events('remember').at(-1)).toMatchObject({ question: 'What is my IP address?', answer: expect.stringContaining('Remove-Item C:/temp/old.log') });

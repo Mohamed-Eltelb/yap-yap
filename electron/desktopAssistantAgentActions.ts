@@ -1054,7 +1054,8 @@ function buildModelObservation(observation: AgentObservation) {
         name: clean(e.name, NAME_CHARS),
         // A secret field's content never leaves the main process.
         ...(!secret && e.value !== undefined ? { value: clean(e.value, VALUE_CHARS) } : {}),
-        ...(e.on !== undefined ? { on: e.on } : {}),
+        // A button "Mute" that is on unmutes. Models read its name and press it the wrong way round.
+        ...(e.on !== undefined ? { on: e.on, press: `turns “${clean(e.name, NAME_CHARS)}” ${e.on ? 'off' : 'on'}` } : {}),
         ...(e.disabled ? { disabled: true as const } : {}),
         ...(e.focused ? { focused: true as const } : {}),
         ...(e.editable ? { editable: true as const } : {}),

@@ -3,7 +3,7 @@ import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/d
 import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantBareOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, isDesktopAssistantSettings, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig, RetentionPolicy } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { askDesktopAssistantImage, checkDesktopAssistantAsked, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import { askDesktopAssistantImage, checkDesktopAssistantYes, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
 import { startAudioRecording, type RecorderSession, type RecorderTaps } from './audioRecorder';
 import { startLiveTranscription, type LiveTranscription } from '../services/live';
 import { transcribeRecording } from '../services/live/transcribe';
@@ -509,14 +509,9 @@ export function useDesktopAssistant(options: AssistantOptions) {
         void answerRegion(event);
       } else if (event.kind === 'check-answer') {
         const provider = latest.current.answerProvider;
-        const { question, reply } = event;
-        const tell = (text?: string) => bridge.ownerUpdate({ id: event.id, phase: 'answer-checked', ...(text !== undefined ? { text } : {}) });
-        if (!provider) tell();
-        else {
-          const check = () => checkDesktopAssistantAsked(provider, { said: [event.request], step: { does: question, app: '', window: '' }, allowed: [], answer: { question, reply } }, new AbortController().signal);
-          // "Yes, but only in Documents" passes for a yes now and then, so two have to agree.
-          void Promise.all([check(), check()]).then(([one, other]) => tell(/"verdict":"asked"/.test(one) ? other : one), () => tell());
-        }
+        const tell = (yes: boolean) => bridge.ownerUpdate({ id: event.id, phase: 'answer-checked', yes });
+        if (!provider) tell(false);
+        else void checkDesktopAssistantYes(provider, event.question, event.reply).then(tell, () => tell(false));
       } else if (event.kind === 'explain-command' && event.session === session) {
         const provider = latest.current.answerProvider;
         const reply = (text: string) => bridge.ownerUpdate({ id: event.id, phase: 'answered', text });

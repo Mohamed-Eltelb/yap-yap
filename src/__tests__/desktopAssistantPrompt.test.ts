@@ -201,6 +201,15 @@ describe('agent step request', () => {
     expect(body.stream).toBeUndefined();
   });
 
+  it('keeps what was asked in an older conversation apart, and says that it is over', async () => {
+    const mock = fetch as unknown as ReturnType<typeof vi.fn>;
+    mock.mockResolvedValue(reply({ choices: [{ message: { content: '{"action":"done","message":"ok"}' } }] }));
+    const old = { said: '6 hours ago', question: 'Mute my microphone', answer: 'Done.' };
+    await nextDesktopAssistantAgentStep(groq, 'Can you hear me?', steps, observation, new AbortController().signal, [old, ...previous]);
+    expect(JSON.parse((bodyOf(mock).messages as Json[]).find(m => m.role === 'user')!.content)).toEqual({ earlier: [old], previous, task: 'Can you hear me?', steps, observation });
+    expect(systemOf(mock)).toContain('The requests in previous and earlier are over');
+  });
+
   it('describes exactly the actions, limits and key names the parser accepts', async () => {
     const mock = fetch as unknown as ReturnType<typeof vi.fn>;
     await step();

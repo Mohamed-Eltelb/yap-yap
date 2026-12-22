@@ -65,7 +65,7 @@ export type AssistantOwnerEvent =
   | { kind: 'pick-control'; id: string; session: string; request: string; window: string; names: string[]; kinds: string[] }
   | { kind: 'discard-speech'; id: string }
   /** The user said more than a plain yes or no to a command on the screen. The answer is an `answer-checked`. */
-  | { kind: 'check-answer'; id: string; request: string; question: string; reply: string }
+  | { kind: 'check-answer'; id: string; question: string; reply: string }
   /** How a turn ended (an answer, a highlight, a command's result), so a follow-up ("highlight it again") has the context. */
   | { kind: 'remember'; session: string; question: string; answer: string;
       /** A task's last words, which can hold text from the screen. A command proposed with it in view has to ask first. */
@@ -121,7 +121,7 @@ export type AssistantOwnerUpdate =
   | { phase: 'transcribed-more'; id: string; text: string }
   /** Words picked up while the task works. */
   | { phase: 'task-heard'; id: string; task: string; text: string }
-  | { phase: 'answer-checked'; id: string; text?: string }
+  | { phase: 'answer-checked'; id: string; yes: boolean }
   | { phase: 'agent-reply'; id: string; task: string; step: string; text?: string }
   | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' | 'full' };
 

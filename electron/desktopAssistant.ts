@@ -30,7 +30,6 @@ import { nativeWindowId } from './windowFocus';
 import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
-import { askedReply } from './desktopAssistantAgentAsked';
 import { createDesktopAssistantAgentTask, hasCondition, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentView } from './desktopAssistantAgentTask';
 import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
 import { captureCloser, captureWindow, changeWatch, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
@@ -1029,7 +1028,7 @@ export function createDesktopAssistant(deps: {
     const no = !yes && (isSpokenNo(text) || isAgentStopWord(text) || isClearWord(text));
     if (!yes && !no && checked === undefined && !hasCondition(text)) {
       confirm!.reply = { id, msg };
-      sendToOwner({ kind: 'check-answer', id, request: turnRequest ?? '', question, reply: text });
+      sendToOwner({ kind: 'check-answer', id, question, reply: text });
       return true;
     }
     confirm = undefined;
@@ -1312,7 +1311,7 @@ export function createDesktopAssistant(deps: {
     if (msg.phase === 'answer-checked') {
       const reply = confirm?.reply;
       if (reply?.id !== id || working || state.phase !== 'thinking') return;
-      if (!answeredAloud(id, reply.msg, askedReply(msg.text, [reply.msg.text]))) handleUpdate(reply.msg);
+      if (!answeredAloud(id, reply.msg, msg.yes === true)) handleUpdate(reply.msg);
       return;
     }
     if (confirm && !working && state.phase === 'thinking') {

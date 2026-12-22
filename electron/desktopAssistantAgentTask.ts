@@ -194,7 +194,7 @@ const NO = /^(?:(?:no|nope|nah|not now|don t|don t do it|don t do that|don t run
 export const isSpokenYes = (text: string) => YES.test(plainWords(text));
 /** A question back, or a yes with a condition such as "but wait until I close Discord". Models let some of those pass for a yes. */
 export const hasCondition = (text: string) => /[?؟？]/u.test(text)
-  || /(?<!\p{L})(?:but|only|except|unless|until|till|after|before|wait|stop|instead|not|don t|aber|nur|erst|mais|pero|solo|mas|ama|sadece|но|только|بس|لكن|لما|استن[ىي])(?!\p{L})/iu.test(plainWords(text));
+  || /(?<!\p{L})(?:but|once|when|if|later|minutes?|hours?|only|except|unless|until|till|after|before|wait|stop|instead|not|don t|aber|nur|erst|mais|pero|solo|mas|ama|sadece|но|только|بس|لكن|لما|استن[ىي])(?!\p{L})/iu.test(plainWords(text).replace(/\bwhy not\b/gi, ''));
 export const isSpokenNo = (text: string) => NO.test(plainWords(text));
 
 /**

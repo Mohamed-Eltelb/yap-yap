@@ -178,7 +178,7 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
     else if (row) items = [row.name];
   }
   if (items.length > MAX_ITEMS || items.some((name) => !name.trim() || isDisguised(judgedText(name), true) || (!chose.includes(name) && longerThanSaid(name, said)))) return undefined;
-  return knownStep(action, observation) ?? {
+  const step = knownStep(action, observation) ?? {
     does: shown(describeAgentAction(action, observation, 'approval'), TEXT_CHARS),
     app: shown(appOf(observation.window), APP_CHARS),
     window: shown(observation.window.title, NAME_CHARS),
@@ -186,6 +186,9 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
     ...fieldsOf(observation),
     ...('effect' in action && action.effect ? { says: shown(action.effect, NAME_CHARS) } : {}),
   };
+  // "Click Mute" says nothing about which way it goes.
+  const flips = action.action === 'click' ? elements.find((e) => e.id === action.element && e.on !== undefined) : undefined;
+  return flips ? { ...step, does: `${step.does}, which turns “${shown(flips.name, NAME_CHARS)}” ${flips.on ? 'off' : 'on'}` } : step;
 }
 
 /** A name from the screen, as the check gets it. */

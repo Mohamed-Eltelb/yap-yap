@@ -344,12 +344,31 @@ describe('a press that would undo an earlier one', () => {
     expect(act).not.toHaveBeenCalled();
   });
 
+  it.each(['Mute the microphone', 'Unmute the microphone', 'Unmuting the microphone', 'Muting the microphone'])('never mutes someone who asked to be unmuted and is: “%s”', async (effect) => {
+    for (const element of ['e1', 'e2']) for (const task of ['Unmute me.', 'Can you unmute it again?']) {
+      const act = vi.fn(async (): Promise<AgentActResult> => ({ ok: true }));
+      const t = setup(Array<Decide>(5).fill(JSON.stringify({ action: 'click', element, english: 'Mute', effect, risky: false, finish: 'You are unmuted now.' })), { task, observation: call(false), driver: { act } });
+      expect(await t.run()).toMatchObject({ outcome: 'done', message: 'It’s that way already, so I pressed nothing.' });
+      expect(act).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([['e1', true, 'Unmute the microphone'], ['e2', true, 'Unmute the microphone'], ['e1', false, 'Mute the microphone'], ['e2', false, 'Mute the microphone'], ['e3', false, 'Deafen yourself'], ['e2', true, 'Turn the microphone on']])(
     'presses %s (muted: %s) to %s', async (element, muted, effect) => {
       const t = setup([JSON.stringify({ action: 'click', element, english: 'Mute', effect, risky: false }), done('ok')], { observation: call(muted) });
       await t.run();
       expect(t.driver.act).toHaveBeenCalledOnce();
     });
+
+  it('asks a model which way a switch should go when the user speaks another script', async () => {
+    for (const [verdict, presses] of [[NOT_ASKED, 0], ['{"verdict":"asked","words":"افتح المايك في Discord"}', 1]] as const) {
+      const asked = vi.fn(async (_question: AskedQuestion) => verdict);
+      const t = setup([...Array<Decide>(presses || 2).fill(JSON.stringify({ action: 'click', element: 'e1', english: 'Mute', effect: 'Mute the microphone', risky: false })), done('ok')], { task: 'افتح المايك في Discord', observation: call(false), hooks: { asked } });
+      await t.run();
+      expect(t.driver.act).toHaveBeenCalledTimes(presses);
+      expect(asked.mock.calls[0][0].step.does).toContain('turns “Mute” on');
+    }
+  });
 
   it('leaves another switch alone', async () => {
     const t = discord([press('e1'), press('e3', 'Deafen'), done('ok')]);
