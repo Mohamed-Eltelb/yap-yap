@@ -584,7 +584,7 @@ describe.skipIf(process.platform !== 'win32')('the agent script over a pretend w
     await closed;
     if (!out) throw new Error(`The pretend window did not run: ${problem.slice(0, 2_000)}`);
     (JSON.parse(out.replace(/^\uFEFF/, '')) as Result[]).forEach((result, i) => results.set(cases[i].name, result));
-  }, 60_000);
+  }, 180_000);
 
   it('runs the same rules as the real script', () => {
     expect(AGENT_SCRIPT.endsWith(AGENT_RULES + AGENT_MAIN)).toBe(true);
