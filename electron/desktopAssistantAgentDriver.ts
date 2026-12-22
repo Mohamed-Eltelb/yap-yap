@@ -32,7 +32,7 @@ export type WindowsAgentDriverDeps = {
   coverAreas(shot: AgentScreenshot, areas: readonly AgentRect[]): AgentScreenshot | undefined;
   /** How much the picture changed around a screenshot point, 0-255; undefined when it cannot be compared. */
   patchDifference(before: AgentScreenshot, after: AgentScreenshot, x: number, y: number): number | undefined;
-  changeWatch(before: AgentScreenshot, different: number): (now: AgentScreenshot) => number[];
+  changeWatch(before: AgentScreenshot, different: number): (now: AgentScreenshot) => { x: number; y: number }[];
   supportsImages(): boolean;
   pauseEscape(paused: boolean): void;
   /** Physical pixels. */
@@ -55,8 +55,13 @@ const MOUSE_SLACK = 3;
 const OPEN_WAIT_MS = 10_000;
 const OPEN_POLL_MS = 100;
 const WATCH_POLL_MS = 150;
-/** A game shows by then whether it took a word. */
-const JUDGED_MS = 900;
+/** A game shows by then whether it took a word, and has stopped flashing or shaking because it did not. */
+const JUDGED_MS = 800;
+/** Tiles of 8x8 pixels that have to be new at once: fewer are a blinking cursor or a small counter. */
+const NEW_TILES = 10;
+/** The same for the letters alone, which are this close to their middle. */
+const NEW_LETTER_TILES = 4;
+const LETTERS_REACH = 56;
 /**
  * For the most changed 8x8 tile. Another label at 10-14 px measured 21 or more, even in grey on grey. A blinking caret
  * measured 12-33, so it cannot be told apart and also stops the click.
@@ -395,6 +400,9 @@ function looksLikeApp(name: string, window: AgentObservation['window']): boolean
   return wanted !== '' && (plain(window.process) === wanted || plain(window.title).endsWith(wanted));
 }
 
+/** How many lines and clicks of a drawing lie on top in a window, so that exactly these can be undone, also in a later task. */
+const drawn = new Map<string, number>();
+
 export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDriver {
   const run = deps.runScript ?? runAgentScript;
   const foreground = deps.foreground ?? foregroundWindow;
@@ -462,8 +470,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   };
 
   /** What ended the last waits, and how often in a row. A clock that only ticks must not keep waking the model. */
-  let woke = new Map<number, number>();
+  let woke = new Map<string, number>();
   const MAX_WAKES = 3;
+  /** The last move in a game was not made, because the screen seemed to have changed. */
+  let heldBack = false;
   /** Looks several times a second, until something is different. Nothing leaves this computer. */
   const watch = async (differs: (shot: AgentScreenshot, now: AgentScreenshot) => boolean, observation: AgentObservation, ms: number, signal: AbortSignal): Promise<AgentActResult & { changed?: boolean }> => {
     const shot = observation.screenshot;
@@ -540,10 +550,10 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       case 'click':
         return runAction('click', observation, targetEnv, signal);
       case 'wait_for_change': {
-        let changes: ((now: AgentScreenshot) => number[]) | undefined;
+        let changes: ReturnType<typeof deps.changeWatch> | undefined;
         return watch((shot, now) => {
-          const fresh = (changes ??= deps.changeWatch(shot, MAX_PATCH_DIFFERENCE))(now);
-          if (!fresh.some((tile) => (woke.get(tile) ?? 0) < MAX_WAKES)) return false;
+          const fresh = (changes ??= deps.changeWatch(shot, MAX_PATCH_DIFFERENCE))(now).map(({ x, y }) => `${x},${y}`);
+          if (fresh.length < NEW_TILES || !fresh.some((tile) => (woke.get(tile) ?? 0) < MAX_WAKES)) return false;
           woke = new Map(fresh.map((tile) => [tile, (woke.get(tile) ?? 0) + 1]));
           return true;
         }, observation, action.seconds * 1000, signal);
@@ -551,27 +561,56 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       case 'try_words': {
         const tried: string[] = [];
         woke.clear();
-        const placeChanged = (shot: AgentScreenshot, now: AgentScreenshot) => {
-          const difference = deps.patchDifference(shot, now, action.x, action.y);
-          return difference === undefined || difference > MAX_PATCH_DIFFERENCE;
+        const shot = observation.screenshot;
+        if (!shot) return no('failed', 'There is no screenshot of the game.');
+        const { left, top, right, bottom } = shot.window;
+        const [across, down] = [shot.width / (right - left), shot.height / (bottom - top)];
+        const field = observation.elements.find((e) => e.focused && e.editable)?.bounds;
+        // What is typed shows up in the field, so that says nothing. Models often give the field as the place of the letters,
+        // so where the field is known, anything new outside it counts instead.
+        const outside = ({ x, y }: { x: number; y: number }) => !field || x < (field.left - left) * across - 12 || x > (field.right - left) * across + 12 || y < (field.top - top) * down - 12 || y > (field.bottom - top) * down + 12;
+        const changes = deps.changeWatch(shot, MAX_PATCH_DIFFERENCE);
+        /** Looks until the time is up, and then says whether the last look shows something new that stays. */
+        const turnedOver = async (ms: number) => {
+          let fresh: { x: number; y: number }[] = [];
+          const looked = await watch((_, now) => { fresh = changes(now); return false; }, observation, ms, signal);
+          const changed = field ? fresh.filter(outside).length >= NEW_TILES : fresh.filter(({ x, y }) => Math.abs(x - action.x) < LETTERS_REACH && Math.abs(y - action.y) < LETTERS_REACH).length >= NEW_LETTER_TILES;
+          return { ...looked, changed };
         };
-        // The words were thought of for letters that may be gone by now.
-        const early = await watch(placeChanged, observation, 0, signal);
-        if (!early.ok) return early;
-        if (early.changed) return { ok: true, note: 'Typed nothing: the letters changed in the meantime. Look at whose turn it is, and at the new letters.' };
+        // The words were thought of for letters that may be gone by now. Not typing twice in a row would be worse than a wrong word.
+        const early = heldBack ? undefined : await turnedOver(WATCH_POLL_MS);
+        heldBack = false;
+        if (early && !early.ok) return early;
+        if (early?.changed) heldBack = true;
+        if (early?.changed) return { ok: true, note: 'Typed nothing: the letters changed in the meantime. Look at whose turn it is, and at the new letters.' };
         for (const word of action.words) {
           const sent = await runAction('submit', observation, { ...focusEnv, YAPYAP_AGENT_TEXT: Buffer.from(word, 'utf8').toString('base64') }, signal);
           if (!sent.ok) return tried.length && sent.kind === 'stale' ? { ok: true, note: `Tried ${tried.join(', ')}. The field is gone, so the turn is over.` } : sent;
           tried.push(word);
-          const after = await watch(placeChanged, observation, JUDGED_MS, signal);
+          const after = await turnedOver(JUDGED_MS);
           if (!after.ok) return { ...after, already: 'typed-all' };
-          if (after.changed) return { ok: true, note: `“${word}” was accepted, or the turn is over: the letters changed.${tried.length > 1 ? ` Not accepted: ${tried.slice(0, -1).join(', ')}.` : ''}` };
+          if (after.changed) return { ok: true, note: `“${word}” was accepted, or the turn is over: the screen changed.${tried.length > 1 ? ` Not accepted: ${tried.slice(0, -1).join(', ')}.` : ''}` };
         }
-        return { ok: true, note: `Not accepted: ${tried.join(', ')}. The same letters are still there, so try other words.` };
+        return { ok: true, note: `Not accepted: ${tried.join(', ')}. Nothing changed, so try other words.` };
+      }
+      case 'take_back': {
+        const { hwnd } = observation.window;
+        if (!drawn.get(hwnd)) return no('failed', 'Nothing here was drawn by you, so nothing was taken back.');
+        for (let left = drawn.get(hwnd)!; left > 0; left -= 100) {
+          const undone = await runAction('keys', observation, { ...focusEnv, YAPYAP_AGENT_KEYS: `${KEY_CODES.ctrl},${KEY_CODES.z}`, YAPYAP_AGENT_TIMES: String(Math.min(100, left)) }, signal);
+          if (!undone.ok) return undone;
+          drawn.set(hwnd, Math.max(0, left - 100));
+        }
+        return { ok: true };
       }
       case 'click_at':
-      case 'draw':
         return clickAt(action, observation, signal);
+      case 'draw': {
+        const made = await clickAt(action, observation, signal);
+        const { hwnd } = observation.window;
+        if (made.ok) drawn.set(hwnd, (drawn.get(hwnd) ?? 0) + action.strokes.length);
+        return made;
+      }
       case 'type': {
         // With nothing focused there is no telling where the text would go.
         if (!target && !one(undefined)) return WORDS.NOFOCUS;
@@ -588,7 +627,12 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
           ...focusEnv, YAPYAP_AGENT_KEYS: keys.join(','), ...(action.times ? { YAPYAP_AGENT_TIMES: String(action.times) } : {}), ...(field ? { YAPYAP_AGENT_VALUE: field.valueMark ?? 'none' } : {}),
           ...(item ? { YAPYAP_AGENT_SELECTION: item.selectionMark ?? 'none' } : {}),
         };
-        if (!names.includes('esc')) return runAction('keys', observation, env, signal);
+        if (!names.includes('esc')) {
+          const pressed = await runAction('keys', observation, env, signal);
+          const { hwnd } = observation.window;
+          if (pressed.ok && action.combo === 'ctrl+z') drawn.set(hwnd, Math.max(0, (drawn.get(hwnd) ?? 0) - (action.times ?? 1)));
+          return pressed;
+        }
         // Yap Yap's own Escape shortcut would take the key and stop the task. It is off only from the moment the script is
         // ready to press, so that the user can stop the task with it until then.
         let paused = false;

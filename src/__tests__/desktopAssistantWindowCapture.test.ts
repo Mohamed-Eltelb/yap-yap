@@ -77,8 +77,7 @@ it('notices something new that has come to rest, and not what blinks or keeps mo
   // It may be there already in the first look, or come later. Two looks that are the same make it certain.
   expect(watched([text, text])).toEqual([0, 16]);
   expect(watched([() => 0, text, text])).toEqual([0, 0, 16]);
-  // A blinking cursor is too small. Something that keeps moving never rests.
-  expect(watched([(x, y) => (x < 8 && y < 24 ? 200 : 0), (x, y) => (x < 8 && y < 24 ? 200 : 0)])).toEqual([0, 0]);
+  // Something that keeps moving never rests.
   const moving = Array.from({ length: 6 }, (_, i) => (x: number) => (Math.floor(x / 40) === i % 5 ? 200 : 0));
   expect(watched(moving)).toEqual([0, 0, 0, 0, 0, 0]);
 });

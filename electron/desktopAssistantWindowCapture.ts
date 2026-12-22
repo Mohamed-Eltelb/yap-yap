@@ -65,14 +65,11 @@ export function coverAreas(shot: AgentScreenshot, areas: readonly AgentRect[]): 
   }
 }
 
-/** Tiles of 8x8 pixels that have to be new at once: fewer are a blinking cursor or a small counter. */
-const NEW_TILES = 10;
-
 /**
  * Notices what is new in a window, such as "Your turn", next to things that keep moving. Called with one picture after the
- * other, it gives the places of the tiles that differ from the first picture and have come to rest, or none.
+ * other, it gives the middle of each 8x8 tile that differs from the first picture and has come to rest.
  */
-export function changeWatch(before: AgentScreenshot, different: number): (now: AgentScreenshot) => number[] {
+export function changeWatch(before: AgentScreenshot, different: number): (now: AgentScreenshot) => { x: number; y: number }[] {
   const bitmapOf = (shot: AgentScreenshot) => { const image = nativeImage.createFromDataURL(shot.pngDataUrl); return { ...image.getSize(), data: image.toBitmap() }; };
   const first = bitmapOf(before);
   const [across, down] = [Math.floor(first.width / TILE), Math.floor(first.height / TILE)];
@@ -84,19 +81,20 @@ export function changeWatch(before: AgentScreenshot, different: number): (now: A
     }
     return sum / (TILE * TILE * 3) > different;
   };
+  const place = (tile: number) => ({ x: ((tile % across) + 0.5) * TILE, y: (Math.floor(tile / across) + 0.5) * TILE });
   const moved = new Uint16Array(across * down);
   let last: Buffer | undefined;
   return (shot) => {
     const now = bitmapOf(shot);
-    if (now.width !== first.width || now.height !== first.height || now.data.length !== first.data.length) return Array.from(moved.keys());
-    const found: number[] = [];
+    if (now.width !== first.width || now.height !== first.height || now.data.length !== first.data.length) return Array.from(moved.keys(), place);
+    const found: { x: number; y: number }[] = [];
     for (let tile = 0; tile < moved.length; tile++) {
       const moves = last !== undefined && differs(last, now.data, tile);
       if (moves) moved[tile]++;
-      if (last && !moves && moved[tile] < 2 && differs(first.data, now.data, tile)) found.push(tile);
+      if (last && !moves && moved[tile] < 2 && differs(first.data, now.data, tile)) found.push(place(tile));
     }
     last = now.data;
-    return found.length >= NEW_TILES ? found : [];
+    return found;
   };
 }
 

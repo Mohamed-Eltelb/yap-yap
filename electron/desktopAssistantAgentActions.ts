@@ -76,6 +76,8 @@ export type AgentAction = (
   | { action: 'click_at'; x: number; y: number }
   /** Each stroke is made with the button held. One of a single point is a click. */
   | { action: 'draw'; strokes: [number, number][][] }
+  /** Undoes all that Yap Yap drew in the window in front, and nothing older. */
+  | { action: 'take_back' }
   /** Waits until something in the window is new, without asking the model. */
   | { action: 'wait_for_change'; seconds: number }
   /** A move in a word game: each word with Enter after it, until the place around the point looks different. */
@@ -276,7 +278,7 @@ export function redactAgentValue(value: string): string {
 
 // --- Parsing ---------------------------------------------------------------------------------------------------------
 
-const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user', 'hand_over'];
+const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'draw', 'take_back', 'wait_for_change', 'try_words', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user', 'hand_over'];
 /** One word, so that this can never write a message. */
 const SINGLE_WORD = /^[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}'’-]{0,38}[\p{L}\p{M}\p{N}])?$/u;
 const MAX_WORDS = 8;
@@ -421,6 +423,7 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       }
       return { action: { action: 'click_at', x, y, ...common } };
     }
+    case 'take_back': return { action: { action: name, ...common } };
     case 'wait_for_change':
     case 'try_words': {
       const [x, y, shot] = [field('x'), field('y'), observation?.screenshot];
@@ -1114,6 +1117,8 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       return `${v('Waiting for a change', 'Wait for a change')}${where}`;
     case 'try_words':
       return form === 'approval' ? `Play a word game, turn after turn, by typing single words with Enter after each${where}` : `Trying ${action.words.map((word) => label(word, 40)).join(', ')}${where}`;
+    case 'take_back':
+      return `${v('Taking back the drawing', 'Take back the drawing')}${where}`;
     case 'draw':
       return `${v('Drawing', 'Draw')} ${action.strokes.length === 1 ? 'a line' : `${action.strokes.length} lines`}${where}`;
     case 'type': {

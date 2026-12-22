@@ -604,7 +604,8 @@ export async function runDesktopAssistantAgent(
           steps--;
           continue;
         }
-        remember(label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
+        // What a drawing shows cannot be told from its number of lines.
+        remember(action.action === 'draw' && action.effect ? `${label}: ${oneLine(action.effect, MAX_OUTCOME_CHARS)}` : label, outcome.note ? `ok, but: ${outcome.note}` : 'ok');
         const last = history.slice(-MAX_SAME_STEPS);
         const turns = history.slice(-MAX_TAKING_TURNS).map((step) => step.action);
         if (turns.length === MAX_TAKING_TURNS && new Set(turns).size === 2 && turns.every((step, i) => i < 2 || step === turns[i - 2])) return result('failed', SAY.repeatedFailure);

@@ -43,7 +43,7 @@ describe('shapes', () => {
 describe('a whole picture', () => {
   const canvas = { left: 100, top: 200, width: 1000, height: 500 };
   const controls = ['Pencil', 'Fill', 'Black', 'Red', 'Blue', 'White'].map((name, i) => ({ id: `e${i + 1}`, name }));
-  const plan = (shapes: unknown, more = {}) => drawingActions('Here: ' + JSON.stringify({ pencil: 'e1', fill: 'e2', shapes, ...more }), canvas, controls, 'a box');
+  const plan = (shapes: unknown, more = {}) => drawingActions('Here: ' + JSON.stringify({ pencil: 'e1', fill: 'e2', shapes, ...more }), canvas, controls);
   type Made = { action: string; element?: string; strokes: [number, number][][] };
   const made = (shapes: unknown, more = {}) => (plan(shapes, more) as Made[]).map((step) => step.element ?? step.strokes);
 
@@ -77,6 +77,56 @@ describe('a whole picture', () => {
     expect(steps.slice(3).map((step) => (Array.isArray(step) ? step.length : step))).toEqual(['e2', 'e6', 32, 'e3', 32, 'e4', 1]);
   });
 
+  it('puts what would be hidden completely on top of what hides it', () => {
+    const corners = [[250, 50], [750, 50], [950, 400], [50, 400]];
+    const board = { type: 'board', points: corners, rows: 8, columns: 8, color: 'White', color2: 'Black', line: 'Black' };
+    const top = { type: 'polygon', points: corners, color: 'Red', line: 'Black' };
+    expect(made([board, top])).toEqual(made([top, board]));
+    expect(made([board, top]).slice(3).map((step) => (Array.isArray(step) ? step.length : step))).toEqual(['e2', 'e6', 32, 'e3', 32]);
+    const [wall, window] = [{ type: 'rectangle', points: [[100, 100], [500, 400]], color: 'Red', line: 'Black' }, { type: 'rectangle', points: [[200, 200], [300, 300]], color: 'White', line: 'Black' }];
+    expect(made([window, wall])).toEqual(made([wall, window]));
+  });
+
+  it('splits a large picture into steps that are allowed', () => {
+    const steps = plan(Array.from({ length: 60 }, (_, i) => ({ type: 'ellipse', points: [[10 + i * 15, 10], [22 + i * 15, 480]], color: 'e4', line: 'e3' }))) as Made[];
+    const draws = steps.filter((step) => step.action === 'draw');
+    expect(draws.length).toBeGreaterThan(2);
+    for (const { strokes } of draws) { expect(strokes.length).toBeLessThanOrEqual(300); expect(strokes.flat().length).toBeLessThanOrEqual(2500); }
+  });
+
+  // Paint draws a line one pixel wide, on a window that can be larger than the picture of it.
+  it.each([1, 1.5, 2, 2.4])('lets no color run out when the window is %s times as large as its picture', (scale) => {
+    const board = { type: 'board', points: [[250, 50], [750, 50], [950, 400], [50, 400]], rows: 8, columns: 8, color: 'White', color2: 'Black', line: 'Black' };
+    const scene = [{ type: 'rectangle', points: [[100, 200], [420, 440]], color: 'Blue', line: 'Black' }, { type: 'polygon', points: [[80, 205], [260, 90], [440, 205]], color: 'Red', line: 'Black' }, { type: 'rectangle', points: [[220, 300], [300, 440]], color: 'White', line: 'Black' },
+      { type: 'ellipse', points: [[390, 150], [560, 330]], color: 'Red', line: 'Black' }, { type: 'ellipse', points: [[480, 230], [640, 380]], color: 'Blue', line: 'Black' }, { type: 'polygon', points: [[600, 60], [903, 217], [555, 411]], color: 'Red', line: 'Black' }];
+    // This ellipse once ended half a pixel from where it began.
+    const ellipse = [{ type: 'ellipse', points: [[433, 87], [539, 222]], color: 'Blue', line: 'Black' }];
+    for (const shapes of [ellipse, [board, { type: 'polygon', points: [[50, 400], [950, 400], [950, 450], [50, 450]], color: 'Red', line: 'Black' }], scene]) {
+      const [w, h] = [Math.round(1000 * scale), Math.round(500 * scale)];
+      const at = ([x, y]: readonly number[]) => [Math.round((x - 100) * scale), Math.round((y - 200) * scale)];
+      const wall = new Uint8Array(w * h);
+      const draws = (plan(shapes) as (Made & { effect: string })[]).filter((step) => step.action === 'draw');
+      for (const { strokes } of draws.filter(({ effect }) => effect.endsWith('lines'))) for (const stroke of strokes) for (let i = 1; i < stroke.length; i++) {
+        const [[x1, y1], [x2, y2]] = [at(stroke[i - 1]), at(stroke[i])];
+        const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1), 1);
+        for (let k = 0; k <= steps; k++) wall[Math.round(y1 + ((y2 - y1) * k) / steps) * w + Math.round(x1 + ((x2 - x1) * k) / steps)] = 1;
+      }
+      for (const { strokes } of draws.filter(({ effect }) => effect.endsWith('colors'))) for (const [point] of strokes) {
+        const [x, y] = at(point);
+        const seen = new Uint8Array(wall);
+        expect(seen[y * w + x]).toBe(0);
+        const queue = [y * w + x];
+        seen[queue[0]] = 1;
+        for (let read = 0; read < queue.length; read++) {
+          const from = queue[read];
+          for (const next of [from - 1, from + 1, from - w, from + w]) if (next >= 0 && next < seen.length && !seen[next]) { seen[next] = 1; queue.push(next); }
+        }
+        // The empty canvas around the picture was never reached.
+        expect(seen[0], `${point} at ${scale}`).toBe(0);
+      }
+    }
+  });
+
   it('only draws lines without a fill tool or a color', () => {
     const box = { type: 'rectangle', points: [[100, 100], [300, 200]], line: 'e3' };
     expect(made([{ ...box, color: 'e4' }], { fill: null })).toHaveLength(3);
@@ -87,7 +137,7 @@ describe('a whole picture', () => {
     const line = { type: 'line', points: [[0, 0], [5, 5]], line: 'e3' };
     expect(plan([line], { pencil: 'e9' })).toBeUndefined();
     for (const shapes of [undefined, [], [null], [{ ...line, line: 'e9' }], [{ type: 'star', line: 'e3' }]]) expect(plan(shapes)).toBeUndefined();
-    expect(drawingActions('I cannot', canvas, controls, 'x')).toBeUndefined();
+    expect(drawingActions('I cannot', canvas, controls)).toBeUndefined();
   });
 
   it('finds the edges of the canvas around a point', () => {

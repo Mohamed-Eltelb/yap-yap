@@ -105,6 +105,13 @@ public static class YapYapAgent {
     try { sent = Send(all.ToArray()); } finally { if (!sent) Send(ups.ToArray()); }
     return sent;
   }
+  [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScanEx(char letter, IntPtr layout);
+  // The key that types this letter alone in that window, 0 when its keyboard has none, such as an Arabic one for "a".
+  public static int KeyOf(char letter, IntPtr window) {
+    uint process; short key = VkKeyScanEx(letter, GetKeyboardLayout(GetWindowThreadProcessId(window, out process)));
+    return key == -1 || (key >> 8) != 0 ? 0 : key & 0xFF;
+  }
   public static bool Text(string text) {
     List<INPUT> all = new List<INPUT>();
     foreach (char unit in text) { all.Add(Key(0, unit, 4)); all.Add(Key(0, unit, 4 | 2)); }
@@ -884,8 +891,9 @@ function Invoke-Submit {
   # A word that was not accepted can still be there.
   if ($field -and ![YapYapAgent]::Combo(@(0x11, 0x41))) { Stop-With 'LOST' }
   # A game without a real field listens to the keys themselves.
-  if (!$field -and $text -match '^[a-zA-Z0-9]+$') {
-    foreach ($letter in $text.ToUpperInvariant().ToCharArray()) { if (![YapYapAgent]::Combo(@([int]$letter))) { Stop-With 'LOST' }; Start-Sleep -Milliseconds 8 }
+  $codes = @($text.ToLowerInvariant().ToCharArray() | ForEach-Object { [YapYapAgent]::KeyOf($_, $hwnd) })
+  if (!$field -and $codes -notcontains 0) {
+    foreach ($code in $codes) { if (![YapYapAgent]::Combo(@($code))) { Stop-With 'LOST' }; Start-Sleep -Milliseconds 8 }
   } elseif (![YapYapAgent]::Text($text)) { Stop-With 'LOST' }
   Start-Sleep -Milliseconds 40
   $now = Get-Focused

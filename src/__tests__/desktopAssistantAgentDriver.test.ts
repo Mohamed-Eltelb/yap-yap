@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWindowsAgentDriver, parseAgentObservation, type WindowsAgentDriverDeps } from '../../electron/desktopAssistantAgentDriver';
-import { agentActionRisk, type AgentObservation, type AgentRect, type AgentScreenshot } from '../../electron/desktopAssistantAgentActions';
+import { agentActionRisk, type AgentAction, type AgentObservation, type AgentRect, type AgentScreenshot } from '../../electron/desktopAssistantAgentActions';
 import { AGENT_BOOTSTRAP, AGENT_SCRIPT, AGENT_TERMINAL_RULE } from '../../electron/desktopAssistantAgentScript';
 import { GLIDE_SCRIPT } from '../../electron/desktopAssistantGlideScript';
 
@@ -16,6 +16,10 @@ const message = raw(2, { kind: 'Edit', name: 'Message', editable: true, multilin
 const shot: AgentScreenshot = { pngDataUrl: 'data:image/png;base64,AA==', width: 960, height: 540, window: { left: 100, top: 50, right: 2020, bottom: 1130 } };
 const signal = new AbortController().signal;
 
+type Places = { x: number; y: number }[];
+/** Twelve places that look new, next to each other from here. */
+const fresh = (x: number, y: number): Places => Array.from({ length: 12 }, (_, i) => ({ x: x + (i % 4) * 8, y: y + Math.floor(i / 4) * 8 }));
+
 function setup(output: string | ((mode: string) => string), more: Partial<WindowsAgentDriverDeps> = {}) {
   let at: { x: number; y: number } | undefined = { x: 500, y: 400 };
   const runScript = vi.fn(async (mode: string, env: Record<string, string>, _signal: AbortSignal, onReady?: () => boolean | Promise<boolean>) => {
@@ -27,7 +31,7 @@ function setup(output: string | ((mode: string) => string), more: Partial<Window
     ownWindow: () => false,
     captureWindow: vi.fn(async (): Promise<AgentScreenshot | undefined> => shot),
     coverAreas: vi.fn((picture: AgentScreenshot, _areas: readonly AgentRect[]): AgentScreenshot | undefined => picture),
-    patchDifference: vi.fn((): number | undefined => 0), changeWatch: vi.fn(() => (): number[] => []),
+    patchDifference: vi.fn((): number | undefined => 0), changeWatch: vi.fn(() => (): Places => []),
     supportsImages: () => true,
     pauseEscape: vi.fn(),
     cursor: () => at,
@@ -527,12 +531,31 @@ it('draws strokes where the picture shows them, and lets go of a button that was
   expect(cut.deps.release).toHaveBeenCalledWith('left');
 });
 
+it('takes back exactly what it drew in that window, and nothing older', async () => {
+  const observation = { ...seen([search]), screenshot: shot };
+  const { driver, runScript } = setup('OK');
+  const back = () => driver.act({ action: 'take_back' }, observation, signal);
+  const times = () => runScript.mock.calls.filter(([mode]) => mode === 'keys').map(([, env]) => env.YAPYAP_AGENT_TIMES);
+  for (let had = await back(); had.ok; had = await back());
+  runScript.mockClear();
+  expect(await back()).toMatchObject({ ok: false, reason: expect.stringContaining('Nothing here was drawn') });
+  const lines = (count: number): AgentAction => ({ action: 'draw', strokes: Array.from({ length: count }, (_, i) => [[i, 1], [i, 9]]) });
+  for (const count of [120, 6]) expect(await driver.act(lines(count), observation, signal)).toEqual({ ok: true });
+  // One that was undone by hand is not undone again.
+  expect(await driver.act({ action: 'keys', combo: 'ctrl+z' }, observation, signal)).toEqual({ ok: true });
+  // The next task has a driver of its own.
+  expect(await setup('OK').driver.act({ action: 'take_back' }, { ...observation, window: { ...observation.window, hwnd: '77' } }, signal)).toMatchObject({ ok: false });
+  expect(await back()).toEqual({ ok: true });
+  expect(times()).toEqual([undefined, '100', '25']);
+  expect(await back()).toMatchObject({ ok: false });
+});
+
 describe('playing a word game', () => {
   const observation = { ...seen([search]), screenshot: shot };
-  const play = (words: string[]) => ({ action: 'try_words' as const, words, x: 10, y: 20 });
+  const play = (words: string[]) => ({ action: 'try_words' as const, words, x: 500, y: 300 });
   /** The game takes the word at this place in the list, or none. */
-  const game = (takes: number, output: string | ((mode: string) => string) = 'TYPED\nOK') => {
-    const t = setup(output, { patchDifference: vi.fn(() => (t.runScript.mock.calls.length > takes ? 90 : 0)) });
+  const game = (takes: number, output: string | ((mode: string) => string) = 'TYPED\nOK', where = fresh(490, 290)) => {
+    const t = setup(output, { changeWatch: () => () => (t.runScript.mock.calls.length > takes ? where : []) });
     return t;
   };
   const words = (t: ReturnType<typeof setup>) => t.runScript.mock.calls.map(([, env]) => Buffer.from(env.YAPYAP_AGENT_TEXT, 'base64').toString());
@@ -545,10 +568,29 @@ describe('playing a word game', () => {
     expect(words(t)).toEqual(['trane', 'train']);
   });
 
+  it('does not take the typed word, or a little counter, for a new turn', async () => {
+    const field = { left: 100, top: 50, right: 500, bottom: 90 };
+    const inField = { ...observation, elements: observation.elements.map((e) => ({ ...e, bounds: field })) };
+    const bare = { ...observation, elements: [] };
+    const notes = await Promise.all([
+      game(0, undefined, fresh(20, 4)).driver.act(play(['trane']), inField, signal),
+      game(0, undefined, fresh(490, 290).slice(0, 9)).driver.act(play(['trane']), inField, signal),
+      // The model gave the field as the place of the letters. What is new elsewhere still tells.
+      game(0, undefined, fresh(800, 400)).driver.act({ ...play(['trane']), x: 30, y: 10 }, inField, signal),
+      // Without a field that can be read, only the letters count.
+      game(0, undefined, fresh(800, 400)).driver.act(play(['trane']), bare, signal),
+      game(0).driver.act(play(['trane']), bare, signal),
+    ]);
+    expect(notes.map((result) => 'note' in result && result.note?.includes('was accepted'))).toEqual([false, false, true, false, true]);
+  });
+
   it('types nothing when the letters changed while it was thinking', async () => {
     const t = game(-1);
     expect(await t.driver.act(play(['train']), observation, signal)).toMatchObject({ ok: true, note: expect.stringContaining('Typed nothing') });
     expect(t.runScript).not.toHaveBeenCalled();
+    // Something may only keep changing there. A second time it does not hold back.
+    await t.driver.act(play(['train']), observation, signal);
+    expect(t.runScript).toHaveBeenCalledOnce();
   });
 
   it('says so when no word was accepted, and stops with the turn', async () => {
@@ -562,16 +604,16 @@ describe('playing a word game', () => {
   it('waits for a change, and ends with another window or a stop', async () => {
     const action = { action: 'wait_for_change' as const, seconds: 0.4 };
     let looks = 0;
-    expect(await setup('OK', { changeWatch: () => () => (++looks > 1 ? [1, 2] : []) }).driver.act(action, observation, signal)).toMatchObject({ ok: true, note: 'It looks different now.' });
+    expect(await setup('OK', { changeWatch: () => () => (++looks > 1 ? fresh(0, 0) : []) }).driver.act(action, observation, signal)).toMatchObject({ ok: true, note: 'It looks different now.' });
     expect(await setup('OK').driver.act(action, observation, signal)).toMatchObject({ ok: true, note: 'Nothing changed there so far.' });
     expect(await setup('OK', { foreground: () => '9' }).driver.act(action, observation, signal)).toMatchObject({ ok: false, kind: 'window' });
     // A clock that ticks at the same place ends only the first waits, but something new next to it still does.
-    let fresh = [7];
-    const clock = setup('OK', { changeWatch: () => () => fresh });
+    let places = fresh(0, 0);
+    const clock = setup('OK', { changeWatch: () => () => places });
     const notes: unknown[] = [];
     for (let i = 0; i < 4; i++) notes.push(await clock.driver.act(action, observation, signal));
     expect(notes.map((note) => (note as { note: string }).note.startsWith('It looks'))).toEqual([true, true, true, false]);
-    fresh = [7, 8];
+    places = fresh(8, 0);
     expect(await clock.driver.act(action, observation, signal)).toMatchObject({ note: 'It looks different now.' });
     const stop = new AbortController();
     const waiting = setup('OK').driver.act({ ...action, seconds: 30 }, observation, stop.signal);

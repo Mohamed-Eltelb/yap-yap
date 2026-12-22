@@ -58,7 +58,8 @@ export function shapeStrokes(shape: unknown): DrawStroke[] | undefined {
       const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
       if (type === 'rectangle') return [[[left, top], [right, top], [right, bottom], [left, bottom], [left, top]]];
       return [Array.from({ length: ELLIPSE_POINTS + 1 }, (_, i): DrawPoint => {
-        const turn = (2 * Math.PI * i) / ELLIPSE_POINTS;
+        // It ends exactly where it began. Off by a rounding, a color would run out through the gap.
+        const turn = (2 * Math.PI * (i % ELLIPSE_POINTS)) / ELLIPSE_POINTS;
         return [(left + right) / 2 + ((right - left) / 2) * Math.cos(turn), (top + bottom) / 2 + ((bottom - top) / 2) * Math.sin(turn)];
       })];
     }
@@ -88,8 +89,9 @@ export function shapeStrokes(shape: unknown): DrawStroke[] | undefined {
  * lines are hidden, and where to click to fill an area so that no color runs out, is worked out here.
  */
 export const DRAWING_PROMPT = [
-  'You design a picture that Yap Yap then draws in a paint app. The input is JSON: draw (what to draw), canvas (its width and height), and controls (what can be pressed in the app).',
+  'You design a picture that Yap Yap then draws in a paint app. The input is JSON: draw (what to draw), asked (the words of the user, who can also have asked for other things than the picture), canvas (its width and height), and controls (what can be pressed in the app).',
   'Reply with one JSON object and nothing else: {"pencil":"id","fill":"id","shapes":[{"type":"polygon","points":[[0,0],[10,0],[10,10]],"color":"id","line":"id"}]}',
+  'With before and change in the input, before is your last design of the picture. Do what change says, and all that asked wants in the picture, and keep everything else exactly as it was. Reply with the whole new design.',
   'pencil: the id of the pencil, or of a thin brush. fill: the id of the tool that fills an area, null when there is none.',
   'shapes: from back to front. A later shape covers what is behind it, as with paper cut-outs. So draw every thing whole, and put what is in front after it. color: the id of its color, null when it only has an outline. line: the id of the color of its outline, usually black, never white.',
   'Types: "polygon" with its corners in order. "rectangle" and "ellipse" with two opposite corners. "line" through all its points, not closed and without color. "board", a surface of squares in two colors, with its four corners in order around it, "rows", "columns" and "color2"; it comes out in true perspective.',
@@ -194,6 +196,34 @@ function layerOf(shape: Record<string, unknown>, place: (point: DrawPoint) => Dr
   return shape.type === 'line' || !color ? { lines, line, areas: [], covers: [] } : { lines, line, areas: [{ corners, color }], covers: [corners] };
 }
 
+const areaOf = (corners: readonly DrawPoint[]) => Math.abs(corners.reduce((sum, [x, y], i) => { const [x2, y2] = corners[(i + 1) % corners.length]; return sum + x * y2 - x2 * y; }, 0)) / 2;
+
+/**
+ * Nobody draws what cannot be seen, so a shape that a later one hides completely was only put in the wrong order, such as the
+ * squares of a board before its plain top. It goes on top of that one.
+ */
+function inOrder(layers: readonly Layer[]): Layer[] {
+  const order = [...layers];
+  for (const layer of layers) {
+    // The middle of each area, and points just inside its corners.
+    const points = layer.areas.flatMap(({ corners }) => {
+      const middle: DrawPoint = [corners.reduce((sum, [x]) => sum + x, 0) / corners.length, corners.reduce((sum, [, y]) => sum + y, 0) / corners.length];
+      return [middle, ...corners.map(([x, y]): DrawPoint => [x + (middle[0] - x) * 0.1, y + (middle[1] - y) * 0.1])];
+    });
+    if (!points.length) continue;
+    // Of two that are the same size, the one with a pattern belongs on top.
+    const hides = (other: Layer) => other.covers.some((corners) => points.every((point) => isInside(corners, point, 0)))
+      && (other.areas.length < layer.areas.length || areaOf(other.covers[0]) > 1.02 * areaOf(layer.covers[0]));
+    const over = layers.slice(layers.indexOf(layer) + 1).filter(hides).map((other) => order.indexOf(other));
+    if (!over.length) continue;
+    const at = order.indexOf(layer);
+    if (Math.max(...over) < at) continue;
+    order.splice(at, 1);
+    order.splice(Math.max(...over), 0, layer);
+  }
+  return order;
+}
+
 /** Where to click with the fill tool, by color: the point of each closed area that is furthest from its edges. */
 function fillPoints(layers: readonly Layer[], lines: readonly DrawStroke[], { left, top, width, height }: DrawingCanvas): Map<string, DrawPoint[]> {
   const [w, h] = [Math.floor(width), Math.floor(height)];
@@ -247,8 +277,20 @@ function fillPoints(layers: readonly Layer[], lines: readonly DrawStroke[], { le
   return found;
 }
 
+/** One step takes up to 300 lines with 2,500 points, see `parseAgentAction`. */
+function inSteps(strokes: readonly DrawStroke[]): DrawStroke[][] {
+  const steps: DrawStroke[][] = [];
+  let points = Infinity;
+  for (const stroke of strokes) {
+    if (points + stroke.length > 2_000 || steps[steps.length - 1].length >= 250) { steps.push([]); points = 0; }
+    steps[steps.length - 1].push(stroke);
+    points += stroke.length;
+  }
+  return steps;
+}
+
 /** The plan as actions, in pixels of the screenshot: the outlines first, then color by color. Undefined when it makes no sense. */
-export function drawingActions(plan: string, canvas: DrawingCanvas, controls: readonly Control[], what: string): Record<string, unknown>[] | undefined {
+export function drawingActions(plan: string, canvas: DrawingCanvas, controls: readonly Control[]): Record<string, unknown>[] | undefined {
   let read: Record<string, unknown>;
   try { read = JSON.parse(plan.slice(plan.indexOf('{'), plan.lastIndexOf('}') + 1)) as Record<string, unknown>; } catch { return undefined; }
   if (!read || !Array.isArray(read.shapes) || !read.shapes.length || read.shapes.length > MAX_SHAPES) return undefined;
@@ -262,7 +304,7 @@ export function drawingActions(plan: string, canvas: DrawingCanvas, controls: re
   const place = ([x, y]: DrawPoint): DrawPoint => [
     Math.round(canvas.left + Math.min(canvas.width - 4, Math.max(3, x * scale))), Math.round(canvas.top + Math.min(canvas.height - 4, Math.max(3, y * scale)))];
   // One odd shape is left out: what is missing shows afterwards.
-  const layers = (read.shapes as unknown[]).flatMap((shape) => (shape && typeof shape === 'object' ? layerOf(shape as Record<string, unknown>, place, control, black) ?? [] : []));
+  const layers = inOrder((read.shapes as unknown[]).flatMap((shape) => (shape && typeof shape === 'object' ? layerOf(shape as Record<string, unknown>, place, control, black) ?? [] : [])));
   const byLine = new Map<string, DrawStroke[]>();
   layers.forEach(({ lines, line }, i) => {
     const over = layers.slice(i + 1).flatMap(({ covers }) => covers);
@@ -271,13 +313,14 @@ export function drawingActions(plan: string, canvas: DrawingCanvas, controls: re
   });
   if (!byLine.size) return undefined;
   const pick = (id: string) => ({ action: 'click', element: id, english: controls.find((one) => one.id === id)!.name, effect: `Choose ${controls.find((one) => one.id === id)!.name} for the drawing`, risky: false });
-  const draw = (strokes: DrawStroke[], part: string) => ({ action: 'draw', strokes, english: 'Canvas', effect: `Draw ${what}: ${part}`, risky: false });
+  // What it shows stays out of the words: "remove the tree" would read like a step that deletes something.
+  const draw = (strokes: DrawStroke[], part: string) => ({ action: 'draw', strokes, english: 'Canvas', effect: `Draw the picture: ${part}`, risky: false });
   const actions: Record<string, unknown>[] = [pick(pencil)];
-  for (const [color, strokes] of byLine) actions.push(pick(color), draw(strokes, 'the lines'));
+  for (const [color, strokes] of byLine) actions.push(pick(color), ...inSteps(strokes).map((some) => draw(some, 'the lines')));
   const points = fill ? fillPoints(layers, [...byLine.values()].flat(), canvas) : new Map<string, DrawPoint[]>();
   if (fill && points.size) {
     actions.push(pick(fill));
-    for (const [color, at] of points) actions.push(pick(color), draw(at.map((point) => [point]), 'the colors'));
+    for (const [color, at] of points) actions.push(pick(color), ...inSteps(at.map((point) => [point])).map((some) => draw(some, 'the colors')));
   }
   return actions;
 }

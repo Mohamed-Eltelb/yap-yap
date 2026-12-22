@@ -8,7 +8,7 @@ import type { DictationContext, SelectedText } from '../../../electron/dictation
 import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
 import { webUrl } from '../../../electron/webUrl';
-import { canvasUnits, drawingActions, DRAWING_PROMPT } from './assistantDrawing';
+import { canvasUnits, drawingActions, DRAWING_PROMPT, type DrawingCanvas } from './assistantDrawing';
 import { assistantDrawing, assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
 import { desktopAssistantActionInstructions, DESKTOP_ASSISTANT_TASK_MARKER, DESKTOP_ASSISTANT_TASK_OFFER_MARKER } from '../../../electron/desktopAssistantActions';
 import type { ModelObservation } from '../../../electron/desktopAssistantAgentActions';
@@ -2272,16 +2272,35 @@ const AGENT_STEP_TIMEOUT_MS = 40_000;
 const withoutTools = new Set<string>();
 
 /** A whole picture, laid out by the text model: the first step, with all others after it. */
-async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, picture: AssistantPicture | undefined, pngDataUrl: string, elements: ModelObservation['elements'], signal: AbortSignal): Promise<string> {
-  const wanted = await assistantDrawing(call, picture, pngDataUrl).catch(() => undefined);
+/** The last whole picture, so that a part of it can be changed, also in a later request. */
+let lastDrawing: { app: string; what: string; change?: string; plan: string; canvas: DrawingCanvas; size: string } | undefined;
+/** What the last step of a picture says in the history. */
+const DRAWING_DONE = 'The picture is finished';
+const drawingIn = (app: string, picture: AssistantPicture | undefined) => (picture && lastDrawing?.app === app && lastDrawing.size === `${picture.across} ${picture.down}` ? lastDrawing : undefined);
+
+async function planDrawing(planner: ProviderConfig, call: AssistantToolCall, picture: AssistantPicture | undefined, pngDataUrl: string, { elements, window }: Pick<ModelObservation, 'elements' | 'window'>, task: unknown, signal: AbortSignal): Promise<string> {
+  const size = `${picture?.across} ${picture?.down}`;
+  const found = call.name === 'draw_picture' ? await assistantDrawing(call, picture, pngDataUrl).catch(() => undefined) : undefined;
+  const before = drawingIn(window.process, picture);
+  // An empty place between the parts of the last picture is no new canvas: what is asked for then becomes part of that picture.
+  const fresh = found && before && found.canvas.width * found.canvas.height < 0.9 * before.canvas.width * before.canvas.height ? undefined : found;
+  const last = fresh ? undefined : before;
+  const wanted = fresh ?? last;
+  const change = [call.args.change, call.args.what].find((text): text is string => typeof text === 'string')?.trim().slice(0, 500) ?? '';
   const controls = elements.filter((e) => e.name && !e.editable && !e.secret).map(({ id, name, kind }) => ({ id, name, kind }));
   // An empty drawing is told to the model as one that makes no sense, so it tries another way.
   let actions: Record<string, unknown>[] | undefined;
   if (wanted) {
-    const user = JSON.stringify({ draw: wanted.what, canvas: canvasUnits(wanted.canvas), controls });
+    const user = JSON.stringify({ draw: wanted.what, canvas: canvasUnits(wanted.canvas), controls, asked: task, ...(last ? { before: last.plan, change } : {}) });
     for (let attempt = 0; attempt < 2 && !actions; attempt++) {
-      actions = drawingActions(await callLlm(planner, DRAWING_PROMPT, user, false, signal, 'error'), wanted.canvas, controls, wanted.what);
+      const plan = await callLlm(planner, DRAWING_PROMPT, user, false, signal, 'error');
+      actions = drawingActions(plan, wanted.canvas, controls);
+      if (actions) lastDrawing = { app: window.process, what: wanted.what, ...(last ? { change } : {}), plan, canvas: wanted.canvas, size };
     }
+    // The model that looks at it next only knows from the steps that nothing is left to do.
+    const end = actions?.at(-1);
+    if (end) end.effect = `${DRAWING_DONE}${last ? ', and the change is in it' : ''}`;
+    if (last && actions) actions.unshift({ action: 'take_back' });
   }
   signal.throwIfAborted();
   const [first, ...next] = actions ?? [{ action: 'draw', strokes: [] }];
@@ -2297,8 +2316,13 @@ async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssista
   const picture = pngDataUrl && size // A server of the user's own may not know the newer format.
     ? await assistantPicture(pngDataUrl, size, provider.id === 'custom' ? 'image/jpeg' : 'image/webp') : undefined;
   const format = provider.id === 'gemini' ? 'gemini' : provider.id === 'openai' || provider.id === 'groq' || provider.id === 'custom' ? 'openai' : 'anthropic';
-  const { path, body } = assistantToolBody(format, target.model, JSON.stringify(input), picture, 4096,
-    assistantToolsFor(input.observation, Boolean(picture), !input.steps.length));
+  const actions = input.steps.map((step) => String((step as { action?: unknown }).action));
+  const drawn = drawingIn(input.observation.window.process, picture);
+  const finished = Boolean(drawn) && Boolean(actions.at(-1)?.includes(DRAWING_DONE));
+  // Only here, because words such as "remove the tree" in the step itself would read like one that deletes something.
+  const steps = input.steps.map((step, i) => (finished && i === input.steps.length - 1 ? { ...(step as object), outcome: drawn!.change ? `Done, all of it: ${drawn!.change}` : `Done: ${drawn!.what}` } : step));
+  const { path, body } = assistantToolBody(format, target.model, JSON.stringify({ ...input, steps }), picture, 4096,
+    assistantToolsFor(input.observation, Boolean(picture), !input.steps.length, Boolean(drawn), actions.some((action) => action.startsWith('Taking back the drawing')), finished));
   if (format === 'openai') Object.assign(body, provider.id === 'openai' ? { store: false, max_completion_tokens: 4096 } : { max_tokens: 4096 });
   const key = provider.apiKey.trim();
   const headers: Record<string, string> = { 'Content-Type': 'application/json',
@@ -2318,7 +2342,7 @@ async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssista
       if (response.ok) {
         const calls = assistantToolCalls(format, await response.json());
         signal.throwIfAborted();
-        if (calls[0]?.name === 'draw_picture') return await planDrawing(planner, calls[0], picture, pngDataUrl ?? '', input.observation.elements, signal);
+        if (calls[0]?.name === 'draw_picture' || calls[0]?.name === 'change_picture') return await planDrawing(planner, calls[0], picture, pngDataUrl ?? '', input.observation, input.task, signal);
         const reply = assistantToolReply(calls, picture);
         if (reply) return reply;
       } else {
@@ -2384,7 +2408,7 @@ const DESKTOP_ASSISTANT_ASKED_PROMPT = [
   'When there is an answer, look at nothing else: the user was asked because said did not ask for it. If reply means yes, in any language and wording ("yes", "go ahead", "do it"), the verdict is "asked" with words copied from reply. If it means no, asks something back or wants something else, it is "not_asked".',
   'Without one, "asked" needs a yes to each of these:',
   '1. Complete: said already names what or whom. "send hi to" is not finished: "unsure". "send it" and "delete this" are finished: they mean the text, the person and the thing that the step shows now.',
-  '2. Same act: the step is what they asked for, or a needed part of it. Deleting a file includes selecting it, pressing Delete and saying yes to the question about that file. Finding or playing something includes pressing Enter in a search field. Playing a game for them includes every move in that game. Writing something does not include sending it, looking does not include paying, replying to one person does not include replying to all, and one thing does not include all of them.',
+  '2. Same act: the step is what they asked for, or a needed part of it. Deleting a file includes selecting it, pressing Delete and saying yes to the question about that file. Finding or playing something includes pressing Enter in a search field. Playing a game for them, or playing it to its end, is made of single moves: each move in that game is the same act. Writing something does not include sending it, looking does not include paying, replying to one person does not include replying to all, and one thing does not include all of them.',
   '3. Same thing: a name in chose is the one they meant, so the step must be about that one, and then it fits: with said "delete the hard file" and chose "Hard 2.txt", deleting Hard 2.txt is "asked", with words from said. chose never changes what they want done. Otherwise every detail they gave fits what the step shows: the name, the person, the place or folder, the price, the number. Compare the whole name, apart from an ending such as .txt: one with more words in it is another one. When a detail they gave cannot be seen in the step, and allowed does not settle it, answer "unsure".',
   '4. Same number: for one thing asked for, one step of that kind in allowed is enough, and another thing is "not_asked". A dialog that speaks of several things, or of another one than the step in allowed, is "not_asked".',
   '5. Same text: what would be sent or typed means what they wanted said, in any words or language, and nothing else goes along with it. When they said what to send and no field or types shows it, or the text ends in "…" or cannot be read, answer "unsure".',

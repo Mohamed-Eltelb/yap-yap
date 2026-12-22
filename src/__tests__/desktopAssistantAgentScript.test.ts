@@ -24,7 +24,7 @@ public static class World {
   public static FakeElement Root, Focus, Under;
   // The items of a list that are selected, null when the list does not say.
   public static List<FakeElement> Selected;
-  public static bool FocusThrows, HeldDown, Higher, Physical, Swapped;
+  public static bool ArabicKeys; public static bool FocusThrows, HeldDown, Higher, Physical, Swapped;
   public static IntPtr FrontWindow, TopAtPoint;
   public static string FrameNow, Path;
   public static int[] Cursor;
@@ -132,6 +132,7 @@ public static class YapYapDesk {
 public static class YapYapAgent {
   public static bool PhysicalPixels() { return World.Physical; }
   public static bool Combo(int[] keys) { World.Send("combo:" + string.Join(",", keys)); return true; }
+  public static int KeyOf(char letter, IntPtr window) { return World.ArabicKeys ? 0 : (int)char.ToUpperInvariant(letter); }
   public static bool Text(string text) { World.Send("text:" + text); return true; }
   public static bool Stroke(int[] points, uint down, uint up) { World.Send("stroke:" + string.Join(",", points)); bool moved = World.Cursor[0] == 1; if (!moved) World.Cursor = new int[] { points[points.Length - 2], points[points.Length - 1] }; return !moved; }
   public static bool Wheel(int amount) { World.Send("wheel:" + amount); return true; }
@@ -456,6 +457,7 @@ const cases: Case[] = [
   // A move in a word game.
   { name: 'enters a word in place of the one before', mode: 'submit', env: type('train'), said: ['TYPED', 'OK'], sent: ['combo:17,65', 'text:train', 'combo:13'] },
   { name: 'presses the keys of a word when the game has no field', mode: 'submit', env: type('ab1'), before: '[World]::Focus = $null', said: ['TYPED', 'OK'], sent: ['combo:65', 'combo:66', 'combo:49', 'combo:13'] },
+  { name: 'types a word as text when the keyboard has other letters', mode: 'submit', env: type('ab'), before: '[World]::Focus = $null; [World]::ArabicKeys = $true', said: ['TYPED', 'OK'], sent: ['text:ab', 'combo:13'] },
   { name: 'does not press Enter once the focus is elsewhere', mode: 'submit', env: type('train'), then: on('!text:train', 1, '[World]::Focus = $message'), said: ['TYPED', 'STALE'], sent: ['combo:17,65', 'text:train'] },
   { name: 'does not press Enter in another window', mode: 'submit', env: type('train'), then: on('!text:train', 1, '[World]::FrontWindow = [IntPtr]::new(2)'), said: ['TYPED', 'WINDOW'], sent: ['combo:17,65', 'text:train'] },
   { name: 'enters no word into a password field', mode: 'submit', env: type('train'), before: '$search.IsPassword = $true', said: 'SECRET', sent: [] },
