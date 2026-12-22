@@ -190,6 +190,45 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     }
   });
 
+  describe('with a model that sees', () => {
+    const SEES = { ...TO, image: 'Groq · eyes' };
+    const seeing = async (text: string) => {
+      const t = setup();
+      t.tell({ phase: 'agent-setting', on: true, destinations: SEES });
+      const id = t.say(text);
+      await flush();
+      const start = async () => { t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: SEES }); await flush(); };
+      return { t, id, start };
+    };
+
+    it.each(['Am I muted or not?', 'open Discord', 'click Next', 'click Send', 'highlight the Reload button', 'What do I do now?'])('begins “%s” with a look at the screen, and does nothing before it', async text => {
+      const { t, id } = await seeing(text);
+      expect(t.of('ask')).toEqual([{ kind: 'ask', id, sees: true }]);
+      expect(t.of('discard-speech')).toEqual([]);
+      expect(mocks.launched).toEqual([]);
+      expect(mocks.probe).not.toHaveBeenCalled();
+    });
+
+    it('answers a question from what it sees, and presses nothing', async () => {
+      const { t, start } = await seeing('Am I muted or not?');
+      await start();
+      await t.decide({ action: 'done', message: 'Yes, you are muted.' });
+      expect(t.state()).toMatchObject({ phase: 'starting', message: 'Yes, you are muted.' });
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('gives a request that is not about the screen to the rest of the assistant, with its words', async () => {
+      const { t, id, start } = await seeing('What is the weather tomorrow?');
+      await start();
+      await t.decide({ action: 'hand_over' });
+      expect(t.of('ask').at(-1)).toEqual({ kind: 'ask', id, handed: 'What is the weather tomorrow?' });
+      expect(t.state()).toMatchObject({ phase: 'thinking', id });
+      t.tell({ phase: 'answered', id, text: 'Sunny.' });
+      expect(t.state()).toMatchObject({ phase: 'starting', message: 'Sunny.' });
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+  });
+
   const spoken = async (setting: 'on' | 'off' | 'unknown', text: string) => {
     const t = setup(setting);
     const id = t.say(text);

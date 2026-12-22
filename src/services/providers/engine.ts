@@ -8,6 +8,7 @@ import type { DictationContext, SelectedText } from '../../../electron/dictation
 import type { RewritePasteResult } from '../../../electron/rewriteVerification';
 import type { OtherAppData } from '../../../electron/otherApps';
 import { webUrl } from '../../../electron/webUrl';
+import { assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor } from './assistantTools';
 import { desktopAssistantActionInstructions, DESKTOP_ASSISTANT_TASK_MARKER, DESKTOP_ASSISTANT_TASK_OFFER_MARKER } from '../../../electron/desktopAssistantActions';
 import type { ModelObservation } from '../../../electron/desktopAssistantAgentActions';
 import type { AskedQuestion } from '../../../electron/desktopAssistantAgentAsked';
@@ -2266,6 +2267,54 @@ const DESKTOP_ASSISTANT_AGENT_PROMPT = [
 /** Time allowed for one decision. */
 const AGENT_STEP_TIMEOUT_MS = 40_000;
 
+/** Models that turned out not to take tools, by address and name. They get the instructions without tools from then on. */
+const withoutTools = new Set<string>();
+
+/** The next step of a model that sees the screen and works it through tools. Undefined when this model does not take tools. */
+async function nextStepWithTools(target: DesktopAssistantImageTarget, input: { steps: readonly unknown[]; observation: Omit<ModelObservation, 'screenshot'> } & Record<string, unknown>, pngDataUrl: string | undefined, size: { width: number; height: number } | undefined, signal: AbortSignal): Promise<string | undefined> {
+  const { provider } = target;
+  const id = `${target.base} ${target.model}`;
+  if (withoutTools.has(id)) return undefined;
+  if (pngDataUrl && !pngBase64(pngDataUrl)) throw new Error('Not a picture.');
+  const picture = pngDataUrl && size // A server of the user's own may not know the newer format.
+    ? await assistantPicture(pngDataUrl, size, provider.id === 'custom' ? 'image/jpeg' : 'image/webp') : undefined;
+  const format = provider.id === 'gemini' ? 'gemini' : provider.id === 'openai' || provider.id === 'groq' || provider.id === 'custom' ? 'openai' : 'anthropic';
+  const { path, body } = assistantToolBody(format, target.model, JSON.stringify(input), picture, 4096,
+    assistantToolsFor(input.observation, Boolean(picture), !input.steps.length));
+  if (format === 'openai') Object.assign(body, provider.id === 'openai' ? { store: false, max_completion_tokens: 4096 } : { max_tokens: 4096 });
+  const key = provider.apiKey.trim();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json',
+    ...(format === 'gemini' ? { 'x-goog-api-key': key } : format === 'anthropic'
+      ? { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' } : key ? { Authorization: 'Bearer ' + key } : {}) };
+  const content = JSON.stringify(body);
+  // One more try, because a busy provider or a short break in the connection must not end the task.
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    let status = 0;
+    const sentAt = performance.now();
+    try {
+      // The same rules as for any picture: no redirects, no cookies, nothing cached.
+      const response = await fetch(target.base + path, { method: 'POST', headers, body: content, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal });
+      status = response.status;
+      if (response.ok) assistantSent(content.length, performance.now() - sentAt);
+      if (response.ok) {
+        const reply = assistantToolReply(assistantToolCalls(format, await response.json()), picture);
+        signal.throwIfAborted();
+        if (reply) return reply;
+      } else {
+        const said = extractErrorMessage(await response.text().catch(() => ''), status);
+        if ((status === 400 || status === 404 || status === 422) && /tool|function/i.test(said) && !/failed to (?:call|generate)|tool_use_failed|failed_generation|validation failed/i.test(said)) { withoutTools.add(id); return undefined; }
+        if (status === 401 || status === 403) throw new ImageModelError(`${target.destination} couldn’t answer: ${said.slice(0, 200)}`);
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof ImageModelError) throw error;
+    }
+    if (attempt === 2) throw imageModelFailure(target);
+    await new Promise((resolve) => setTimeout(resolve, status === 429 || status >= 500 ? 1_500 * (attempt + 1) : 300));
+  }
+}
+
 /**
  * The model's next action for an agent task, as the raw reply: the caller parses and judges it, and treats it as untrusted.
  * With `image` the request goes to that target; without, to the provider's AI model. It never streams or searches the web.
@@ -2276,10 +2325,19 @@ export async function nextDesktopAssistantAgentStep(
   previous: readonly { question: string; answer: string }[] = [],
   image?: { target: DesktopAssistantImageTarget; pngDataUrl: string },
   heard: readonly string[] = [],
+  /** The model that sees. It works with tools, also for a step without a picture. */
+  sees?: DesktopAssistantImageTarget,
 ): Promise<string> {
   signal.throwIfAborted();
   // Earlier answers and the screen are data, so they travel in the user message and never in the system prompt.
   const user = JSON.stringify({ task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation });
+  if (sees) {
+    const { screenshot, ...seen } = observation;
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(AGENT_STEP_TIMEOUT_MS)]);
+    const reply = await nextStepWithTools(sees, { request: task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop);
+    stop.throwIfAborted();
+    if (reply !== undefined) return reply;
+  }
   if (image) {
     return requestImageModel(DESKTOP_ASSISTANT_AGENT_PROMPT, user, image.pngDataUrl, image.target, signal,
       { timeoutMs: AGENT_STEP_TIMEOUT_MS, maxTokens: 8192, timeoutRejects: true });

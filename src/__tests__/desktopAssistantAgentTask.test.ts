@@ -47,6 +47,7 @@ function setup() {
     closeView: vi.fn(() => { log.push('view off'); }),
     setPassive: vi.fn((passive: boolean) => { log.push(passive ? 'passive' : 'focusable'); }),
     createDriver: vi.fn((_to: AgentDestinations): AgentDriver => driver),
+    handBack: vi.fn(),
     pauseIdle: vi.fn(),
     resumeIdle: vi.fn(),
   } satisfies AgentTaskHost;

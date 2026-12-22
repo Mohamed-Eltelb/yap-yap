@@ -52,6 +52,8 @@ export type AgentTaskHost = {
   /** While passive, the panel cannot take the focus from the window the task works in. */
   setPassive(passive: boolean): void;
   createDriver(destinations: AgentDestinations): AgentDriver;
+  /** The task did nothing, and its request is answered without one. */
+  handBack(): void;
   pauseIdle(): void;
   resumeIdle(): void;
 };
@@ -295,6 +297,11 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         },
       };
       const result = await runDesktopAssistantAgent(task.request, watched, hooks, task.abort.signal);
+      if (result.outcome === 'handed' && task.lastWords === undefined && current === task) {
+        end(task);
+        host.handBack();
+        return;
+      }
       message = task.lastWords === undefined ? result.message : withAlready(task.lastWords, result.already);
       if (result.outcome === 'done' && task.lastWords === undefined) {
         fromScreen = true;
@@ -340,6 +347,8 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     /** A task is offered, being turned on, working or waiting for the user. */
     active: () => current !== undefined,
     asking: () => current?.question !== undefined,
+    /** Whether requests begin with a look at the screen: tasks are on, and there is a model that sees. */
+    sees: () => setting?.on === true && Boolean(setting.destinations?.image),
     /** Whether the owner has said anything about the setting. Until it does, agent mode does not exist. */
     known: () => setting !== undefined,
     stop,

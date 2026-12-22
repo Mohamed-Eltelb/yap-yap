@@ -51,7 +51,9 @@ export type AgentHooks = {
   now(): number;
 };
 
-export type AgentResult = { outcome: 'done' | 'stopped' | 'failed' | 'cancelled'; message: string; steps: number; already?: AgentAlready;
+export type AgentResult = { outcome: 'done' | 'stopped' | 'failed' | 'cancelled'
+  /** Nothing was done, and the request is for the rest of Yap Yap. */
+  | 'handed'; message: string; steps: number; already?: AgentAlready;
   /** Set when the last action has notes to put on the screen. */
   shown?: { action: AgentAction; observation: AgentObservation } };
 
@@ -81,6 +83,7 @@ const MAX_FAILURES_IN_A_ROW = 3;
 const MAX_CHANGES_IN_A_ROW = 3;
 const MAX_BAD_REPLIES_IN_A_ROW = 2;
 const MAX_MESSAGE_CHARS = 300;
+const MAX_ANSWER_CHARS = 2_000;
 const MAX_OUTCOME_CHARS = 200;
 
 // What the user reads. None of these carries error text from the machine.
@@ -101,6 +104,7 @@ const SAY = {
   wentWrong: 'Something went wrong, so I stopped.',
   doneFallback: 'Done.',
   alreadyDone: 'That’s done.',
+  alreadySo: 'It’s that way already, so I pressed nothing.',
   askFallback: 'I need a bit more information to continue. What should I do?',
 } as const;
 
@@ -136,6 +140,12 @@ function oneLine(text: unknown, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : flat;
 }
 
+/** The same for an answer that may have paragraphs and lists. */
+function severalLines(text: string): string {
+  return text.replace(/\r\n?/g, '\n').split('\n').map((line) => `${/^ +(?=[-*\d])/.exec(line)?.[0] ?? ''}${oneLine(line, MAX_ANSWER_CHARS)}`).join('\n')
+    .replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_ANSWER_CHARS);
+}
+
 /**
  * Whether a step is one to be sure about. Opening an app, a control nobody can name and an ordinary shortcut are part of
  * working on a task; deleting, sending, paying and the like are not, unless the user asked for them.
@@ -167,6 +177,20 @@ function wouldUndo(action: AgentAction, seen: AgentObservation, before: readonly
     e.kind === target.kind && e.bounds.left === left && e.bounds.top === top && e.bounds.right === right && e.bounds.bottom === bottom
     && (e.on !== undefined && target.on !== undefined ? e.on !== target.on && e.name === target.name : isOpposite(e.name, target.name))));
   return changed ? `${left},${top},${right},${bottom}` : undefined;
+}
+
+/**
+ * Whether a press would do the opposite of what the model says it does: "Mute the microphone" on a switch "Mute" that is on,
+ * or on a button that reads "Unmute". It is that way already. Both words are English, or nothing is said about it.
+ */
+function isSoAlready(action: AgentAction, seen: AgentObservation): boolean {
+  const target = action.action === 'click' ? seen.elements.find((e) => e.id === action.element) : undefined;
+  const word = (text?: string) => /^[a-z]+/i.exec(text?.trim() ?? '')?.[0].toLowerCase().replace(/s$/, '') ?? ''; // "Mutes" is "mute"
+  const [wanted, name] = [word(action.effect), word(target?.name)];
+  if (!target || target.editable || !wanted || !name) return false;
+  const reverse = (one: string, other: string) => one === `un${other}` || one === `dis${other}`;
+  if (target.on !== undefined) return target.on ? wanted === name : reverse(wanted, name);
+  return reverse(name, wanted) || reverse(wanted, name);
 }
 
 /** Takes the steps planned ahead off a reply. They act on whatever has the focus by then, so they never name an element. */
@@ -360,6 +384,8 @@ export async function runDesktopAssistantAgent(
     let pressedAfter: readonly AgentHeard[] | undefined;
     /** Presses the model was told not to do, because they would undo an earlier one. */
     const warned = new Set<string>();
+    /** How often the model wanted to press something that would have done the opposite of what it said. */
+    let soAlready = 0;
 
     for (;;) {
       if (steps >= AGENT_MAX_STEPS) return result('failed', SAY.tooManySteps);
@@ -401,9 +427,17 @@ export async function runDesktopAssistantAgent(
       const action = parsed.action;
       if (action.goal) hooks.goal?.(action.goal);
 
-      if (action.action === 'done') {
+      if (action.action === 'hand_over') {
+        if (!steps) return result('handed', '');
         steps++;
-        const last = result('done', oneLine(action.message, MAX_MESSAGE_CHARS) || SAY.doneFallback);
+        remember('hand over', 'Not possible any more, because you have begun. Go on yourself, or call it done and say what is missing.');
+        continue;
+      }
+
+      if (action.action === 'done') {
+        // Without a step before it, this is the answer to a question, and may need more than a line.
+        const last = result('done', (steps ? oneLine(action.message, MAX_MESSAGE_CHARS) : severalLines(action.message)) || SAY.doneFallback);
+        last.steps = ++steps;
         return action.notes ? { ...last, shown: { action, observation: current } } : last;
       }
 
@@ -445,6 +479,13 @@ export async function runDesktopAssistantAgent(
         steps++;
         remember(label, `failed: ${AGENT_ENTER_REFUSED}`);
         if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
+        continue;
+      }
+      if (isSoAlready(action, current)) {
+        planned = [];
+        if (soAlready++) return result('done', SAY.alreadySo);
+        steps++;
+        remember(label, 'not done: it is that way already, and pressing this would do the opposite. If that is what the user wanted, say so and finish.');
         continue;
       }
       const undoes = wouldUndo(action, current, before);

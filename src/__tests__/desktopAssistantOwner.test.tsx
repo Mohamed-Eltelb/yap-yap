@@ -255,7 +255,7 @@ it.each([
   ['[[YAP_OFFER:default-apps]]', { phase: 'offer', action: 'default-apps', text: 'You can do this in default app settings.' }],
   ['[[YAP_OFFER:default-apps]]\n\n', { phase: 'offer', action: 'default-apps', text: 'You can do this in default app settings.' }],
   // No such page.
-  ['[[YAP_OFFER:mute-output]]', { phase: 'answered', text: 'Couldn’t identify a supported command. Try “check memory” or “open sound settings”.' }],
+  ['[[YAP_OFFER:mute-output]]', { phase: 'answered', text: 'I didn’t get an answer from the AI. Please say it again.' }],
 ])('offers the page when the advice is missing, if there is such a page: %j', async (answer, expected) => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   mocks.transcribe.mockResolvedValueOnce('Where do I pick my browser?');

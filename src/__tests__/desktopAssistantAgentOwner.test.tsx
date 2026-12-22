@@ -43,7 +43,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); delete window.yapyap; vi.useRealTimers(); });
 
 /** Says something, and lets the model answer it with `reply`. */
-async function ask(reply: string, id = 'a', searchedWeb = false, event: { several?: true; said?: string } = {}) {
+async function ask(reply: string, id = 'a', searchedWeb = false, event: { several?: true; sees?: true; said?: string } = {}) {
   const { said = 'Mute me in the call.', ...flags } = event;
   mocks.record.mockResolvedValueOnce({ cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
     stop: async () => ({ blob: new Blob(['x']), durationMs: 400, dataUrl: '', mimeType: 'audio/webm', heardSpeech: true }) });
@@ -238,6 +238,22 @@ it('says when the user really began to speak, only while tasks are possible', as
   render(<Owner />);
   await ask('Hello.');
   expect(reports.filter(r => r.phase === 'speech')).toEqual([]);
+});
+
+it('starts with a look at the screen, without asking the model that cannot see', async () => {
+  render(<Owner agent image={imageTarget('Gemini · eyes')} />);
+  await ask('unused', 'a', false, { sees: true });
+  expect(mocks.answer).not.toHaveBeenCalled();
+  expect(of('propose-task')).toHaveLength(1);
+  // The look showed that it is about something else: the same words get an ordinary answer, and no second task.
+  await act(async () => emit({ kind: 'agent-end', task: of('propose-task')[0].task }));
+  mocks.answer.mockReset().mockResolvedValueOnce({ answer: 'Sunny.', finalText: 'Sunny.', searchedWeb: false });
+  await act(async () => emit({ kind: 'ask', id: 'a', handed: 'What is the weather?' }));
+  expect(mocks.answer).toHaveBeenCalledOnce();
+  expect(JSON.stringify(mocks.answer.mock.calls[0])).toContain('What is the weather?');
+  expect(mocks.answer.mock.calls[0][3].desktopAssistant).not.toHaveProperty('agent');
+  expect(of('answered')).toEqual([{ phase: 'answered', id: 'a', text: 'Sunny.' }]);
+  expect(of('propose-task')).toHaveLength(1);
 });
 
 it('answers a step from the frozen copies, whatever changes in the settings', async () => {

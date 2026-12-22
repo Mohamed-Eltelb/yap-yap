@@ -98,7 +98,7 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     let text: string | undefined;
     try {
       text = await nextDesktopAssistantAgentStep(frozen.provider, event.request, event.steps, event.observation, request.signal, frozen.previous,
-        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl } : undefined, event.heard);
+        event.pngDataUrl && frozen.image ? { target: frozen.image, pngDataUrl: event.pngDataUrl } : undefined, event.heard, frozen.image);
     } catch { /* main says that there was no answer */ }
     if (!request.signal.aborted) reply(text);
   }

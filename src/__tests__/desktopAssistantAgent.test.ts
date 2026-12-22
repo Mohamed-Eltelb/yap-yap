@@ -153,6 +153,20 @@ describe('a press that would undo an earlier one', () => {
     expect(t.presses).toEqual(['e1', 'e2']);
   });
 
+  it.each([['e1', 'Mute the microphone'], ['e2', 'Mute the microphone'], ['e2', 'Mutes the microphone']])('presses nothing to mute someone who is muted: %s', async (element, effect) => {
+    const act = vi.fn(async (): Promise<AgentActResult> => ({ ok: true }));
+    const t = setup(Array<Decide>(5).fill(JSON.stringify({ action: 'click', element, english: 'Mute', effect, risky: false })), { observation: call(true), driver: { act } });
+    expect(await t.run()).toMatchObject({ outcome: 'done', message: 'It’s that way already, so I pressed nothing.' });
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it.each([['e1', true, 'Unmute the microphone'], ['e2', true, 'Unmute the microphone'], ['e1', false, 'Mute the microphone'], ['e2', false, 'Mute the microphone'], ['e3', false, 'Deafen yourself'], ['e2', true, 'Turn the microphone on']])(
+    'presses %s (muted: %s) to %s', async (element, muted, effect) => {
+      const t = setup([JSON.stringify({ action: 'click', element, english: 'Mute', effect, risky: false }), done('ok')], { observation: call(muted) });
+      await t.run();
+      expect(t.driver.act).toHaveBeenCalledOnce();
+    });
+
   it('leaves another switch alone', async () => {
     const t = discord([press('e1'), press('e3', 'Deafen'), done('ok')]);
     await t.run();
@@ -755,9 +769,25 @@ describe('runDesktopAssistantAgent', () => {
 
     it('does not cut a character in half', async () => {
       const text = 'a'.repeat(298) + '😀'.repeat(100); // a cut at 299 UTF-16 units would leave half an emoji
-      const result = await setup([JSON.stringify({ action: 'done', message: text })]).run();
+      const result = await setup([SAFE, JSON.stringify({ action: 'done', message: text })]).run();
       expect([...result.message].length).toBeLessThanOrEqual(300);
       expect(result.message).toBe(`${'a'.repeat(298)}😀…`);
+    });
+
+    it('gives an answer that needed no step its lines and its length', async () => {
+      const text = `Two things:\n- one\n- two${'\n'.repeat(5)}${'long '.repeat(100)}`;
+      const result = await setup([JSON.stringify({ action: 'done', message: text })]).run();
+      expect(result).toMatchObject({ outcome: 'done', steps: 1 });
+      expect(result.message).toBe(text.replace('\n\n\n\n\n', '\n\n').trim());
+    });
+
+    it('hands over a request that is not about the screen, but only before it began', async () => {
+      const at = setup(['{"action":"hand_over"}']);
+      expect(await at.run()).toEqual({ outcome: 'handed', message: '', steps: 0 });
+      expect(at.driver.act).not.toHaveBeenCalled();
+      const late = setup([SAFE, '{"action":"hand_over"}', done('ok')]);
+      expect(await late.run()).toMatchObject({ outcome: 'done', message: 'ok' });
+      expect(late.hooks.decide.mock.calls[2][1].at(-1)!.outcome).toContain('you have begun');
     });
 
     it('falls back to plain text when the model says nothing readable', async () => {

@@ -1054,14 +1054,14 @@ describe('with Yap Yap’s own window in front', () => {
       expect(parseAgentAction(reply, own), reply).toHaveProperty('action');
     }
     for (const reply of ['{"action":"keys","combo":"tab"}', '{"action":"type","text":"hi"}', '{"action":"scroll","direction":"down"}', '{"action":"wait","seconds":1}', '{"action":"click","element":"e1"}']) {
-      expect(parseAgentAction(reply, own), reply).toEqual({ error: 'No app is in front, so only open_app, switch_to, ask_user, done are possible now' });
+      expect(parseAgentAction(reply, own), reply).toEqual({ error: 'No app is in front, so only open_app, switch_to, ask_user, done, hand_over are possible now' });
     }
     for (const action of [{ action: 'keys', combo: 'tab' }, { action: 'scroll', direction: 'down' }] as AgentAction[]) expect(risk(action, own)).toBe('refused');
     expect(risk({ action: 'open_app', name: 'Discord' }, own)).toBe('safe');
   });
 
   it('tells the model so, and nothing about the window', () => {
-    expect(modelObservation(own)).toEqual({ window: { title: '', process: '' }, elements: [], windows: [{ id: 'w1', app: 'Discord' }], possible: ['open_app', 'switch_to', 'ask_user', 'done'] });
+    expect(modelObservation(own)).toEqual({ window: { title: '', process: '' }, elements: [], windows: [{ id: 'w1', app: 'Discord' }], possible: ['open_app', 'switch_to', 'ask_user', 'done', 'hand_over'] });
     expect(modelObservation(obs([]))).not.toHaveProperty('possible');
   });
 });

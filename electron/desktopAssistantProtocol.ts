@@ -54,7 +54,11 @@ export type AssistantOwnerEvent =
   | { kind: 'pause'; id: string }
   | { kind: 'ask-region'; id: string; session: string; question: string; pngDataUrl: string }
   /** `several`: the words hold a second thing to do, so opening an app or pointing at a control is not all of it. */
-  | { kind: 'ask'; id: string; appNotFound?: true; several?: true }
+  | { kind: 'ask'; id: string; appNotFound?: true; several?: true;
+      /** Begin with a look at the screen, whatever the request is. */
+      sees?: true;
+      /** That look showed that the request has nothing to do with the screen. These are its words again. */
+      handed?: string }
   /** Ask the model which of a window's visible control names the user described. */
   /** Answer the user's question from the output of a command they approved. `fallback` is shown if that fails. */
   | { kind: 'explain-command'; id: string; session: string; request: string; steps: { command: string; output: string }[]; fallback: string; more: boolean }

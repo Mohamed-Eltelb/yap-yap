@@ -285,7 +285,11 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
     }
 
-    async function answer(current: Turn, { appNotFound, several }: Pick<Extract<AssistantOwnerEvent, { kind: 'ask' }>, 'appNotFound' | 'several'>) {
+    async function answer(current: Turn, { appNotFound, several, sees, handed }: Pick<Extract<AssistantOwnerEvent, { kind: 'ask' }>, 'appNotFound' | 'several' | 'sees' | 'handed'>) {
+      if (handed && turn === current && current.phase === 'answering') {
+        current.phase = 'awaiting';
+        current.transcript = handed;
+      }
       if (turn !== current || current.phase !== 'awaiting') return;
       current.phase = 'answering';
       let transcript = current.transcript;
@@ -313,6 +317,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         bridge?.ownerUpdate({ id: current.id, phase: 'transcribed-more', text: more });
       };
       if (current.more) { addWords(current.more); current.more = undefined; }
+      if (sees && agent.propose(current.id, 'task', previous())) return;
       // A model's answer to half a request is dropped when the user goes on speaking.
       let round = new AbortController();
       const again = Symbol('again');
@@ -328,7 +333,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         let lastPreview = '';
         // Both tries share one deadline: main stops waiting soon after it.
         const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]);
-        const mode = latest.current.agent === undefined || (!latest.current.agent && declined) ? undefined : latest.current.agent ? 'on' : 'offer';
+        const mode = handed || latest.current.agent === undefined || (!latest.current.agent && declined) ? undefined : latest.current.agent ? 'on' : 'offer';
         const tasks = mode ? { agent: mode } as const : {};
         const askModel = (needsTask?: true) => processTranscriptWithLlm(transcript!, 'ask', provider, {
           targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
@@ -406,13 +411,11 @@ export function useDesktopAssistant(options: AssistantOptions) {
           show(COULD_NOT_START_TASK);
           return;
         }
-        if (!offer && output && isDesktopAssistantActionOutput(output)) {
-          showFallback('Couldn’t identify a supported command. Try “check memory” or “open sound settings”.');
-          return;
-        }
-        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(offer?.text ?? output, transcript, true), true);
+        // A marker that names nothing Yap Yap has is left out. What the model wrote around it still counts.
+        const words = offer?.text ?? output.replace(/\[\[YAP_[^\]\r\n]*(?:\]\])?/g, '').trim();
+        const text = boundDesktopAssistantAnswer(withoutDesktopAssistantEcho(words, transcript, true), true);
         if (text) show(text, offer?.action ?? fallback?.action);
-        else showFallback('The AI did not return an answer. Try again.');
+        else showFallback('I didn’t get an answer from the AI. Please say it again.');
       } catch {
         showFallback('Could not get an answer. Check the AI provider or try again.');
       } finally {

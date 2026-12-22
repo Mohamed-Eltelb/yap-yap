@@ -79,6 +79,8 @@ export type AgentAction = (
   | { action: 'scroll'; element?: string; direction: 'up' | 'down' }
   | { action: 'wait'; seconds: number }
   | { action: 'done'; message: string; notes?: AgentNote[] }
+  /** The request is not about the screen, so the rest of Yap Yap answers it. */
+  | { action: 'hand_over' }
   /** `title`: why it asks. `about`: elements to mark, which the user can choose from when there are several. */
   | { action: 'ask_user'; question: string; title?: string; about?: string[]; notes?: AgentNote[] }
 ) & Common;
@@ -99,6 +101,8 @@ const LABEL_TEXT_CHARS = 60;
 const STATED_CHARS = 200;
 const GOAL_CHARS = 60;
 const NOTE_CHARS = 300;
+/** An answer can be a few paragraphs: "what is on my screen?" */
+const ANSWER_CHARS = 2_000;
 const MAX_NOTES = 3;
 const MAX_ABOUT = 4;
 /** With more items selected than this, their names are not read. */
@@ -266,9 +270,9 @@ export function redactAgentValue(value: string): string {
 
 // --- Parsing ---------------------------------------------------------------------------------------------------------
 
-const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user'];
+const ACTIONS = ['open_app', 'switch_to', 'click', 'click_at', 'type', 'keys', 'scroll', 'wait', 'done', 'ask_user', 'hand_over'];
 /** What is left to do while Yap Yap's own window is in front. */
-const OWN_WINDOW_ACTIONS = ['open_app', 'switch_to', 'ask_user', 'done'];
+const OWN_WINDOW_ACTIONS = ['open_app', 'switch_to', 'ask_user', 'done', 'hand_over'];
 const LINE_BREAK_OR_TAB = /[\r\n\u2028\u2029\u0085\u000b\u000c\t]/;
 // Control characters other than tab and the line breaks above.
 const OTHER_CONTROLS = /[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f]/;
@@ -443,8 +447,10 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return { error: 'wait needs a number of "seconds"' };
       return { action: { action: 'wait', seconds: Math.min(MAX_WAIT_SECONDS, Math.max(0, seconds)), ...common } };
     }
+    case 'hand_over':
+      return { action: { action: 'hand_over', ...common } };
     case 'done': {
-      const message = text('message', 'done', 500);
+      const message = text('message', 'done', ANSWER_CHARS);
       return 'error' in message ? message : { action: { action: 'done', message: message.value, ...notes(), ...common } };
     }
     default: {
@@ -1082,6 +1088,8 @@ function describeStep(action: AgentAction, observation: AgentObservation, form: 
       const n = Math.round(action.seconds * 10) / 10;
       return `${v('Waiting', 'Wait')} ${n} ${n === 1 ? 'second' : 'seconds'}`;
     }
+    case 'hand_over':
+      return v('Answering', 'Answer');
     case 'done':
       return label(action.message, 200);
     default:

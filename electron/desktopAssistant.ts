@@ -175,6 +175,14 @@ export function createDesktopAssistant(deps: {
       pauseEscape: paused => deps.pauseEscape?.(paused),
       cursor: cursorPosition,
     }),
+    handBack: () => {
+      if (!state || !session || !turnRequest || !overlay?.isVisible()) return;
+      const { id } = state;
+      working = 'answering';
+      update({ id, phase: 'thinking', activity: 'answering', message: lastResult });
+      timeWork();
+      sendToOwner({ kind: 'ask', id, handed: turnRequest });
+    },
     pauseIdle: () => {
       // The task has its own limits.
       clearTimeout(timer);
@@ -787,7 +795,7 @@ export function createDesktopAssistant(deps: {
     }
   }
 
-  function askOwner(id: string, about: { appNotFound?: true; several?: true } = {}) {
+  function askOwner(id: string, about: { appNotFound?: true; several?: true; sees?: true } = {}) {
     working = 'answering';
     timeWork();
     update({ id, phase: 'thinking', message: lastResult });
@@ -1225,6 +1233,8 @@ export function createDesktopAssistant(deps: {
       }
       // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
       const request = desktopAssistantRequest(msg.text);
+      // It looks first, and works from what it sees. Only what never needs the screen has a shorter way.
+      if (agentTask.sees() && ['ask', 'open-app', 'highlight', 'click', 'click-unavailable'].includes(request.kind)) { askOwner(id, { sees: true }); return; }
       // What one click cannot do may be a task. The owner answers with a task, or with the offer to turn tasks on.
       const tasks = agentTask.known();
       const asTask = request.kind === 'click-unavailable' && 'task' in request && tasks;
