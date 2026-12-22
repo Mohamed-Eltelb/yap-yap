@@ -554,6 +554,29 @@ describe('deleting one of several', () => {
     expect(t.driver.act).toHaveBeenCalledTimes(1);
   });
 
+  it.each([['No, the other one.', '{"numbers":[2]}', 'Hard.txt'], ['Yes.', '{"numbers":[]}', 'Hard 2.txt']])('takes the answer about a guessed file for the choice: %s', async (answer, meant, name) => {
+    const asked = vi.fn(async (q: AskedQuestion) => JSON.stringify(q.answer ? { verdict: answer === 'Yes.' ? 'asked' : 'not_asked', words: 'yes' } : { verdict: q.chose?.[0] === name ? 'asked' : 'unsure', words: 'delete the hard file' }));
+    const other = answer !== 'Yes.';
+    const t = setup([del, del, del, done('ok')].slice(other ? 0 : 1), { task: 'Delete the hard file', driver: { observe: looks(list, picked('Hard 2.txt'), ...(other ? [picked('Hard.txt')] : [])) },
+      hooks: { meant: vi.fn(async (q) => (q.answer.includes('other') && q.answer === answer ? meant : '{"numbers":[1]}')), asked, ask: vi.fn(async () => answer) } });
+    t.hooks.decide.mockReset().mockResolvedValueOnce(click('e2')).mockResolvedValueOnce(del).mockResolvedValueOnce(other ? del : done('ok')).mockResolvedValue(done('ok'));
+    await t.run();
+    expect(t.hooks.ask).toHaveBeenCalledTimes(1);
+    expect(t.driver.act).toHaveBeenCalledTimes(2);
+    if (other) expect(asked.mock.calls.at(-1)![0].chose).toEqual(['Hard.txt']);
+  });
+
+  it('never loses a file for good because the AI calls the press harmless', async () => {
+    const run = async (name: string, english: string) => {
+      const up: AgentObservation = { ...page, window: { hwnd: '7', title: 'Usuń plik', process: 'explorer', dialog: true }, elements: [el({ id: 'e1', kind: 'Text', name: 'Czy na pewno chcesz trwale usunąć ten plik? Hello' }), el({ id: 'e2', kind: 'Button', name })] };
+      const t = setup([del, JSON.stringify({ action: 'click', element: 'e2', risky: false, english, effect: 'Close the window' }), done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('Hello'), up) }, hooks: { asked: vi.fn(async () => JSON.stringify({ verdict: 'asked', words: 'Delete this file' })) } });
+      await t.run();
+      return [t.driver.act.mock.calls.length, t.hooks.ask.mock.calls.length];
+    };
+    expect(await run('Tak', 'Yes')).toEqual([1, 1]);
+    expect(await run('Nie', 'No')).toEqual([2, 0]);
+  });
+
   it('asks about a button in other letters only when its translation is risky', async () => {
     const run = async (name: string, meaning: string | undefined, action: object = { action: 'click', element: 'e2' }) => {
       const translate = vi.fn(async () => meaning);

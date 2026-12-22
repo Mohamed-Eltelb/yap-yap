@@ -525,7 +525,7 @@ export async function runDesktopAssistantAgent(
   /** What the user clicked when asked which one. It says what they mean, and permits nothing by itself. */
   const chose: string[] = [];
   /** Which of several files the AI takes their words for, and all that fit. It steers the next press, and is never taken for the user's choice. */
-  let guessed: { names: string[]; among: string[] } | undefined;
+  let guessed: { names: string[]; among: string[]; all: string[] } | undefined;
   /** The others they could have meant, until they say something new. Models go for the first one all the same. */
   let others: { names: string[]; heard: readonly AgentHeard[] | undefined } | undefined;
   /** What was selected when they asked: with "delete this", that is what they mean. */
@@ -740,7 +740,7 @@ export async function runDesktopAssistantAgent(
         if (reply.kind === 'aborted') return endedResult();
         const picked = reply.kind === 'ok' ? meantReply(reply.value, names.length) : [];
         if (picked.length) {
-          guessed = { names: picked.map((n) => alike[n - 1].name), among: names };
+          guessed = { names: picked.map((n) => alike[n - 1].name), among: names, all: alike.map((e) => e.name) };
           others = { names: alike.map((e) => e.name).filter((name) => !guessed!.names.includes(name)), heard: hooks.heard?.() };
         } else action = { action: 'ask_user', question: names.length > 4 ? 'Which of these do you mean?' : `Which one do you mean, ${names.slice(0, -1).map((name) => `“${name}”`).join(', ')} or “${names.at(-1)}”?`, about: alike.slice(0, 8).map((e) => e.id) };
       }
@@ -890,7 +890,9 @@ export async function runDesktopAssistantAgent(
       if (action.action === 'try_words' && asksForGame([task, ...said], current)) playing.add(current.window.hwnd);
       let sure = unclear || risk === 'risky' && matters(action, reasons) && !refusesCookies(action, current) && !(action.action === 'try_words' && playing.has(current.window.hwnd));
       // "Move this file to the Recycle Bin?" comes up because of what they asked for, so they are not asked the same thing again.
-      if (followsDeletion(current) && agentPressTarget(action, current) && risk === 'risky' && losesFile(current, [task, ...said]) && !/^(?:no|cancel)$/i.test(agentPressTarget(action, current)!.name.trim())) unclear = sure = true;
+      const onto = agentPressTarget(action, current);
+      // The AI may call it harmless, and not every language is in the lists. Only a "no" is let through.
+      if (onto && followsDeletion(current) && losesFile(current, [task, ...said]) && ![onto.name, 'english' in action ? action.english : ''].some((name) => /^(?:no|cancel|close|don['’]t delete)$/i.test(name?.trim() ?? ''))) unclear = sure = true;
       const confirms = !unclear && followsDeletion(current) && confirmsDeletion(agentPressTarget(action, current), current, [task, ...said], deleted!.names);
       if (!sure && !playing.has(current.window.hwnd)) {
         sure = await isRiskyThere(action, current);
@@ -913,6 +915,16 @@ export async function runDesktopAssistantAgent(
           if (!answer) return result('cancelled', SAY.cancelledNoAnswer);
           yes = await isAsked(action, current, { question, reply: answer });
           if (end.signal.aborted) return endedResult();
+          if (guessed && actsOn(action, current).some((name) => guessed!.names.includes(name))) {
+            // Now the user has spoken about the AI's pick: it is theirs, or they mean another one.
+            const { names, among, all } = guessed;
+            const reply = yes ? undefined : await race((s) => hooks.meant!({ request: task, question, options: among, answer }, s), AGENT_CHECK_MS);
+            if (reply?.kind === 'aborted') return endedResult();
+            const meant = yes ? names : reply?.kind === 'ok' ? meantReply(reply.value, all.length).map((n) => all[n - 1]) : [];
+            chose.push(...meant);
+            others = meant.length ? { names: all.filter((name) => !meant.includes(name)), heard: hooks.heard?.() } : undefined;
+            guessed = undefined;
+          }
           said.push(answer);
           if (!yes) {
             // "No", or something else to do. The model reads it and goes on from there.
