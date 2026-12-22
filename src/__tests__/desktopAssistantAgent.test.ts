@@ -102,6 +102,20 @@ async function start(t: { begin: () => Promise<AgentResult> }) {
 
 const STOPPED = 'Stopped. Nothing else was done.';
 
+it('does nothing while the user types, so the focus stays with them, and thinks again after it', async () => {
+  let typing = false;
+  const t = setup([async () => { typing = true; return SAFE; }, SAFE, done('ok')], { hooks: { typing: () => typing } });
+  const running = t.run();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(t.driver.act).not.toHaveBeenCalled();
+  expect(t.driver.observe).toHaveBeenCalledTimes(1);
+  typing = false;
+  await vi.advanceTimersByTimeAsync(5_000);
+  await running;
+  expect(t.driver.act).toHaveBeenCalledTimes(1);
+  expect(t.driver.observe.mock.calls.length).toBeGreaterThan(1);
+});
+
 beforeEach(() => {
   vi.useFakeTimers();
   liveListeners.clear();

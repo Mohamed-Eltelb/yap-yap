@@ -342,3 +342,43 @@ describe('tasks', () => {
     expect(control).toHaveBeenCalledExactlyOnceWith('stop-task');
   });
 });
+
+describe('typing and mute', () => {
+  const show = (state: Parameters<typeof DesktopAssistantPanelView>[0]['state']) => {
+    const control = vi.fn();
+    render(<DesktopAssistantPanelView state={state} control={control} enableInput enableMarkup />);
+    return control;
+  };
+
+  it('offers both beside the orb, also while a task works', () => {
+    const control = show({ phase: 'thinking', activity: 'acting', id: 't', targetLabel: 'Clicking Mute', goal: 'Mute' });
+    fireEvent.click(screen.getByRole('button', { name: 'Mute microphone' }));
+    expect(control).toHaveBeenLastCalledWith('mute');
+    fireEvent.click(screen.getByRole('button', { name: 'Type instead' }));
+    expect(control).toHaveBeenLastCalledWith('type-open');
+  });
+
+  it('sends what was typed with Enter, and closes only the field with Escape', () => {
+    const outside = vi.fn();
+    window.addEventListener('keydown', outside);
+    const control = show({ phase: 'starting', id: 't', typing: true });
+    const field = screen.getByRole('textbox', { name: 'Type a request' });
+    expect(document.activeElement).toBe(field);
+    fireEvent.submit(field);
+    expect(control).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: ' افتح المتصفح ' } });
+    fireEvent.submit(field);
+    expect(control).toHaveBeenLastCalledWith('type', 'افتح المتصفح');
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(control).toHaveBeenLastCalledWith('type-close');
+    expect(outside).not.toHaveBeenCalled();
+    window.removeEventListener('keydown', outside);
+  });
+
+  it('says that the microphone is off when muted, and that an answer is wanted', () => {
+    show({ phase: 'starting', id: 't', muted: true, typing: true, task: true, goal: 'Waiting for your answer', message: 'Which one?' });
+    expect(screen.getByRole('button', { name: 'Mute microphone' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('textbox', { name: 'Type your answer' })).toBeTruthy();
+    expect(screen.getByText('Waiting for you to type Microphone off.')).toBeTruthy();
+  });
+});

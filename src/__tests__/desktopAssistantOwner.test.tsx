@@ -84,6 +84,30 @@ it('immediately closes a recorder resolving after the turn was cancelled and sen
   expect(mocks.transcribe).not.toHaveBeenCalled();
 });
 
+it('takes typed words without the microphone', async () => {
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 't', session: 's', quiet: true }));
+  await act(async () => emit({ kind: 'typed', id: 't', session: 'old', text: 'no' }));
+  expect(report).not.toHaveBeenCalled();
+  await act(async () => emit({ kind: 'typed', id: 't', session: 's', text: 'Open Zed.' }));
+  expect(report.mock.calls.map(([msg]) => msg.phase)).toEqual(['listening', 'thinking', 'transcribed']);
+  expect(report).toHaveBeenLastCalledWith({ phase: 'transcribed', id: 't', text: 'Open Zed.', approval: 'safe' });
+  expect(mocks.record).not.toHaveBeenCalled();
+});
+
+it('lets go of the microphone when muted, and opens it again in the next session only', async () => {
+  const recorder = fakeRecorder();
+  mocks.record.mockResolvedValue(recorder);
+  render(<TestOwner />);
+  await act(async () => emit({ kind: 'start', id: 'm', session: 's' }));
+  await act(async () => emit({ kind: 'mute', on: true }));
+  expect(recorder.cancel).toHaveBeenCalledOnce();
+  await act(async () => emit({ kind: 'start', id: 'n', session: 's' }));
+  expect(mocks.record).toHaveBeenCalledOnce();
+  await act(async () => emit({ kind: 'start', id: 'o', session: 'next' }));
+  expect(mocks.record).toHaveBeenCalledTimes(2);
+});
+
 it('reports speech strength and returns the meter to zero on quiet frames', async () => {
   mocks.record.mockResolvedValueOnce(fakeRecorder());
   render(<TestOwner />);

@@ -8,7 +8,7 @@ import type { AgentDriver } from '../../electron/desktopAssistantAgent';
 import type { AssistantOwnerEvent, AssistantPanelState } from '../../electron/desktopAssistantProtocol';
 
 type Ipc = (event: unknown, ...args: unknown[]) => unknown;
-const mocks = vi.hoisted(() => ({ calls: new Map<string, Ipc>(), events: new Map<string, Ipc>(),
+const mocks = vi.hoisted(() => ({ input: { last: 0, now: 0 }, forward: vi.fn(() => true), calls: new Map<string, Ipc>(), events: new Map<string, Ipc>(),
   probe: vi.fn(), front: '999', page: { title: 'Test', buttons: [] as string[] }, prepareOpen: vi.fn(), eligibleLabels: vi.fn(), launched: [] as string[], glass: vi.fn(() => true) }));
 const area = { x: 0, y: 0, width: 1440, height: 900 };
 const windows: TestWindow[] = [];
@@ -26,7 +26,8 @@ class TestWindow extends EventEmitter {
   isDestroyed() { return this.destroyed; }
   isVisible() { return this.visible; }
   isFocused() { return this.focused; }
-  blur() { this.focused = false; }
+  blur() { this.focused = false; this.emit('blur'); }
+  focus() { this.focused = this.focusable; if (this.focused) this.emit('focus'); }
   onTaskbar = false;
   // As on Windows, where a window that can be focused also gets a taskbar button.
   setFocusable(on: boolean) { this.focusable = on; this.onTaskbar = on; }
@@ -53,7 +54,7 @@ vi.mock('electron', () => ({
   },
   powerMonitor: { on: vi.fn() }, globalShortcut: {}, shell: {}, clipboard: {}, desktopCapturer: {}, nativeImage: {},
 }));
-vi.mock('../../electron/win32', () => ({ foregroundWindow: () => mocks.front, cursorPosition: () => ({ x: 0, y: 0 }), releaseMouseButton: vi.fn(), windowFrame: vi.fn() }));
+vi.mock('../../electron/win32', () => ({ foregroundWindow: () => mocks.front, cursorPosition: () => ({ x: 0, y: 0 }), releaseMouseButton: vi.fn(), windowFrame: vi.fn(), lastInput: () => mocks.input, appWindowShown: () => true, bringForward: mocks.forward }));
 // The real check of a control, over a window that only exists here.
 vi.mock('../../electron/desktopAssistantControlClick', async original => {
   const real = await original<typeof import('../../electron/desktopAssistantControlClick')>();
@@ -224,6 +225,97 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       await flush();
       expect(t.of('think-ahead')).toEqual([]);
       expect(t.driver.instant).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('typing and mute', () => {
+    const listening = () => { const t = setup(); t.tell({ phase: 'listening', id: t.turnId() }); return t; };
+    beforeEach(() => { mocks.input = { last: 0, now: 0 }; mocks.forward.mockReset().mockReturnValue(true); });
+
+    it('takes a typed request like a spoken one, and gives the focus back first', async () => {
+      const t = listening();
+      t.press('type-open');
+      expect(t.panel.focused).toBe(true);
+      expect(t.state()).toMatchObject({ phase: 'starting', typing: true });
+      expect(t.of('start').at(-1)).toMatchObject({ quiet: true });
+      // Nothing is listened for, so it does not give up after a while either.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.state().phase).toBe('starting');
+      t.press('type', '  mute me  ');
+      expect(mocks.forward).toHaveBeenCalledWith('999');
+      expect(t.of('typed')).toEqual([{ kind: 'typed', id: t.turnId(), session: expect.any(String), text: 'mute me' }]);
+      expect(t.state()).not.toHaveProperty('typing');
+    });
+
+    it('listens again when the field is closed, and not while muted', () => {
+      const t = listening();
+      t.press('type-open');
+      t.press('type-close');
+      expect(t.of('start').at(-1)).not.toHaveProperty('quiet');
+      t.press('mute');
+      expect(t.of('mute')).toEqual([{ kind: 'mute', on: true }]);
+      expect(t.of('start').at(-1)).toMatchObject({ quiet: true });
+      expect(t.state()).toMatchObject({ phase: 'starting', muted: true });
+      t.press('type-open');
+      t.press('type-close');
+      expect(t.of('start').at(-1)).toMatchObject({ quiet: true });
+      t.press('mute');
+      expect(t.of('mute').at(-1)).toEqual({ kind: 'mute', on: false });
+      expect(t.of('start').at(-1)).not.toHaveProperty('quiet');
+      expect(t.state()).not.toHaveProperty('muted');
+    });
+
+    it('goes on with a task when muted, and hands it what is typed', async () => {
+      const t = listening();
+      await t.begin();
+      t.press('mute');
+      expect(t.state()).toMatchObject({ phase: 'thinking', activity: 'acting', muted: true });
+      expect(t.of('agent-end')).toEqual([]);
+      t.press('type-open');
+      expect(t.panel).toMatchObject({ focused: true, focusable: true });
+      t.press('type', 'only mute, do not leave');
+      expect(t.panel).toMatchObject({ focusable: false });
+      expect(t.of('agent-aside')).toEqual([expect.objectContaining({ words: 'only mute, do not leave' })]);
+      expect(t.of('typed')).toEqual([]);
+      expect(t.of('agent-end')).toEqual([]);
+    });
+
+    it('stops a task for a typed "stop"', async () => {
+      const t = listening();
+      await t.begin();
+      t.press('type-open');
+      t.press('type', 'stop');
+      await flush();
+      expect(t.of('agent-end')).toHaveLength(1);
+    });
+
+    it('opens the field for a question when muted, and takes the answer', async () => {
+      const t = listening();
+      await t.begin();
+      t.press('mute');
+      await t.decide({ action: 'ask_user', question: 'Which call?' });
+      expect(t.state()).toMatchObject({ phase: 'starting', muted: true, typing: true });
+      t.press('type', 'the first one');
+      const { id, text } = t.of('typed').at(-1)!;
+      for (const phase of ['listening', 'thinking']) t.tell({ phase, id });
+      t.tell({ phase: 'transcribed', id, text });
+      await flush();
+      expect(t.of('agent-step').at(-1)!.steps.at(-1)).toMatchObject({ action: expect.stringContaining('Which call?'), outcome: expect.stringContaining('the first one') });
+    });
+
+    it('takes no text that is empty, too long or from another window, and starts the next session with the microphone on', () => {
+      const t = listening();
+      t.press('type-open');
+      for (const text of ['   ', 'x'.repeat(1001)]) t.press('type', text);
+      mocks.events.get('desktop-assistant:control')!(frame(t.owner), t.state().id, 'type', 'mute me');
+      expect(t.of('typed')).toEqual([]);
+      t.press('mute');
+      t.press('type-close');
+      t.controller.close();
+      windows.length = 0;
+      mocks.calls.get('desktop-assistant:start')!(frame(t.owner));
+      mocks.calls.get('desktop-assistant:panel-ready')!(frame(windows[0]));
+      expect(t.of('start').at(-1)).not.toHaveProperty('quiet');
     });
   });
 

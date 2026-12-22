@@ -7,6 +7,7 @@ type User32 = {
   GetWindow: (hwnd: bigint, direction: number) => number | bigint;
   IsWindowVisible: (hwnd: bigint) => number;
   GetClassNameW: (hwnd: bigint, text: Buffer, size: number) => number;
+  SetForegroundWindow: (hwnd: bigint) => number;
   GetForegroundWindow: () => number | bigint;
   GetWindowThreadProcessId: (hwnd: bigint, pid: Buffer) => number;
   GetWindowLongW: (hwnd: bigint, index: number) => number;
@@ -44,6 +45,7 @@ function load(): User32 | null {
       IsWindowVisible: lib.func('int __stdcall IsWindowVisible(intptr_t hWnd)'),
       GetClassNameW: lib.func('int __stdcall GetClassNameW(intptr_t hWnd, void *text, int size)'),
       GetForegroundWindow: lib.func('intptr_t __stdcall GetForegroundWindow()'),
+      SetForegroundWindow: lib.func('int __stdcall SetForegroundWindow(intptr_t hWnd)'),
       GetWindowThreadProcessId: lib.func('uint32_t __stdcall GetWindowThreadProcessId(intptr_t hWnd, void *lpdwProcessId)'),
       GetWindowLongW: lib.func('int32_t __stdcall GetWindowLongW(intptr_t hWnd, int nIndex)'),
       SetWindowPos: lib.func(
@@ -215,6 +217,12 @@ export function appWindowShown(windowId: string): boolean {
   const text = Buffer.alloc(512);
   const length = api.GetClassNameW(hwnd, text, 256);
   return !SHELL_CLASSES.includes(text.toString('utf16le', 0, length * 2));
+}
+
+/** Puts a window in front. Windows allows it only while Yap Yap itself is in front. */
+export function bringForward(windowId: string): boolean {
+  const hwnd = parseHwnd(windowId);
+  return hwnd !== undefined && Boolean(load()?.SetForegroundWindow(hwnd));
 }
 
 /** Lets go of a mouse button, if Windows sees it as held. */

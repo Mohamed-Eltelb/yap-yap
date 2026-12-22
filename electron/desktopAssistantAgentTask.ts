@@ -56,6 +56,8 @@ export type AgentTaskHost = {
   closeView(): void;
   /** While passive, the panel cannot take the focus from the window the task works in. */
   setPassive(passive: boolean): void;
+  /** The user is typing into the panel, so nothing may take the focus from it. */
+  typing?(): boolean;
   /** The mouse looks like Yap Yap's while that works with it, and like the user's own at any other time. */
   showPointer(own: boolean): void;
   createDriver(destinations: AgentDestinations): AgentDriver;
@@ -357,6 +359,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       progress: show,
       slow: () => { if (current === task && task.lastWords === undefined) host.showStep(THINKING, task.destinations, { goal: task.goal, slow: true }); },
       goal: goal => { task.goal = goal; },
+      typing: () => host.typing?.() === true,
       heard: () => task.heard,
       overheard: () => task.overheard,
       sorting: () => (task.unsorted.length ? new Promise<void>(resolve => { task.sorted.add(resolve); }) : undefined),
@@ -584,6 +587,8 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         ...(screenshot && task.destinations.image ? { pngDataUrl: screenshot.pngDataUrl } : {}),
       });
     },
+    /** The same for words that the user typed. */
+    typed(text: string) { if (current) this.heard({ phase: 'task-heard', id: '', task: current.task, text }); },
     /** What the words turned out to be. */
     sorted(msg: Extract<AssistantOwnerUpdate, { phase: 'aside-sorted' }>) {
       const about = asides.get(msg.aside);

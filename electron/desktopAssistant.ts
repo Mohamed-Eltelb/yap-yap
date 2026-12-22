@@ -29,7 +29,7 @@ import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } 
 import { instantOrder, type InstantBefore, type InstantOrder } from './desktopAssistantInstant';
 import { setPointerSpeed } from './desktopAssistantGlideScript';
 import { nativeWindowId } from './windowFocus';
-import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
+import { appWindowShown, bringForward, cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask, hasCondition, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentView } from './desktopAssistantAgentTask';
@@ -121,6 +121,11 @@ export function createDesktopAssistant(deps: {
   let attachment: { png: string; thumb: string; destination?: string } | undefined;
   /** The microphone stays open while the assistant works. The panel says so. */
   let hearing = false;
+  /** The user turned the microphone off, for this session. */
+  let muted = false;
+  /** The field to type in is open, and the window that had the focus before it. */
+  let typing = false;
+  let typedOver: string | undefined;
   /** A dictation is about to start, so the task that ends now takes the session with it. */
   let givingWay = false;
   /** A command that waits for a spoken yes. What to run is what the block on the screen says. */
@@ -197,6 +202,7 @@ export function createDesktopAssistant(deps: {
       // If the user clicked the panel before, the window behind it is the one the task is about.
       if (passive && overlay.isFocused()) overlay.blur();
     },
+    typing: () => typing && Boolean(overlay && !overlay.isDestroyed() && overlay.isFocused()) && typedLately(),
     showPointer: own => pointer.show(own),
     front: foregroundWindow,
     differences: (before, now) => {
@@ -263,6 +269,7 @@ export function createDesktopAssistant(deps: {
     if ((next.phase === 'starting' || next.phase === 'listening' || next.phase === 'thinking') && next.message && next.message === plainText) next = { ...next, plain: true };
     if ((next.phase === 'starting' || next.phase === 'listening' || next.phase === 'thinking') && next.message && next.message === written) next = { ...next, onScreen: true };
     if ((next.phase === 'starting' || next.phase === 'listening') && agentTask.active()) next = { ...next, task: true };
+    { const { muted: _, typing: __, ...rest } = next; next = { ...rest, ...(muted ? { muted } : {}), ...(typing ? { typing } : {}) } as AssistantPanelState; }
     if (next.phase === 'thinking') { const { hearing: _, ...rest } = next; next = hearing ? { ...rest, hearing } : rest; }
     const phaseChanged = state?.id !== next.id || state.phase !== next.phase;
     if (phaseChanged && (next.phase === 'starting' || next.phase === 'listening')) noteExternalWindow();
@@ -272,6 +279,8 @@ export function createDesktopAssistant(deps: {
     }
     if (!phaseChanged) return;
     if (agentTask.active()) clearTimeout(timer);
+    // Without the microphone it waits for the user to type, as long as the session lasts.
+    else if (next.phase === 'starting' && (muted || typing)) clearTimeout(timer);
     else if (next.phase === 'starting') timerFor(38_000);
     else if (next.phase === 'listening') clearTimeout(timer);
     else if (next.phase === 'marking') clearTimeout(timer);
@@ -289,6 +298,9 @@ export function createDesktopAssistant(deps: {
     written = undefined;
     attachment = undefined;
     regionAnswerId = undefined;
+    muted = typing = false;
+    typedOver = undefined;
+    deps.pauseEscape?.(false);
     sessionClock.stop();
     if (state && session) sendToOwner({ kind: 'cancel', id: state.id, session });
     session = undefined;
@@ -361,7 +373,77 @@ export function createDesktopAssistant(deps: {
       return;
     }
     started = true;
-    sendToOwner(attachment ? { kind: 'start', id: state.id, session, image: true } : { kind: 'start', id: state.id, session });
+    sendToOwner({ kind: 'start', id: state.id, session, ...(attachment ? { image: true as const } : {}), ...(muted || typing ? { quiet: true as const } : {}) });
+  }
+
+  /** Begins the same turn again, with or without the microphone. */
+  function turnAgain() {
+    if (!state || !session || (state.phase !== 'starting' && state.phase !== 'listening')) return;
+    sendToOwner({ kind: 'pause', id: state.id });
+    started = rearming = false;
+    update({ ...state, phase: 'starting' });
+    // The phase may be the same, and then nothing has set the time.
+    if (muted || typing) clearTimeout(timer); else if (!agentTask.active()) timerFor(38_000);
+    beginVisibleTurn();
+  }
+
+  function toggleMute() {
+    if (!state || !session) return;
+    muted = !muted;
+    sendToOwner({ kind: 'mute', on: muted });
+    if (state.phase === 'starting' || state.phase === 'listening') turnAgain();
+    else update(state);
+  }
+
+  /** A pause for thought is part of typing. A field that is left alone holds up the work no longer. */
+  function typedLately() {
+    const input = lastInput();
+    return !input || input.now - input.last < 20_000;
+  }
+
+  /** The user wants to type. The panel takes the focus, which it never does otherwise, and a task waits meanwhile. */
+  function openTyping() {
+    if (!state || !session || !overlay || overlay.isDestroyed()) return;
+    const idle = state.phase === 'starting' || state.phase === 'listening';
+    if (!idle && !(state.phase === 'thinking' && agentTask.active())) return;
+    const before = foregroundWindow();
+    if (before && before !== '0' && before !== ownWindow()) typedOver = before;
+    const opened = !typing;
+    typing = true;
+    // Otherwise Escape would end the session or the task instead of closing the field.
+    deps.pauseEscape?.(true);
+    setPanelFocusable(true);
+    overlay.focus();
+    if (agentTask.asking()) agentTask.speech();
+    if (opened && idle && !muted) turnAgain(); else update(state);
+  }
+
+  /** The focus goes back to where it was, unless the user has taken it elsewhere already. */
+  function closeTyping() {
+    if (!typing) return;
+    typing = false;
+    deps.pauseEscape?.(false);
+    if (!overlay || overlay.isDestroyed()) return;
+    const focused = overlay.isFocused();
+    if (agentTask.active()) setPanelFocusable(false);
+    if (focused && !(typedOver && appWindowShown(typedOver) && bringForward(typedOver))) overlay.blur();
+    typedOver = undefined;
+  }
+
+  function takeTyped(value: unknown) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (!state || !session || !text || text.length > 1000) return;
+    if (state.phase === 'thinking' && agentTask.active()) {
+      closeTyping();
+      update(state);
+      agentTask.typed(text);
+    } else if ((state.phase === 'starting' || state.phase === 'listening') && started) {
+      closeTyping();
+      update(state);
+      if (state.phase === 'listening') sendToOwner({ kind: 'pause', id: state.id });
+      // From here on it is like something that was said.
+      sendToOwner({ kind: 'typed', id: state.id, session, text });
+    }
   }
 
   function nextTurn(message?: string, defer = false, suggestion?: DesktopAssistantSettings, fromScreen?: true, view?: AgentView | 'panel') {
@@ -432,7 +514,7 @@ export function createDesktopAssistant(deps: {
   function panelArea(): Rectangle[] {
     if (!overlay || overlay.isDestroyed()) return [];
     const { x, y, width, height } = overlay.getBounds();
-    const bar = Math.min(height, 124);
+    const bar = Math.min(height, typing ? 172 : 124);
     return [{ x, y: y + height - bar, width, height: bar }];
   }
 
@@ -491,6 +573,8 @@ export function createDesktopAssistant(deps: {
     lastResult = plainText = question;
     const id = randomUUID();
     update({ id, phase: 'starting', message: question, goal, ...(onScreen ? { onScreen } : {}) });
+    // It can't be answered aloud.
+    if (muted && !typing) openTyping();
     if (!defer) beginVisibleTurn();
     else sessionClock.retryAfterEmpty(() => {
       if (state?.id !== id) return;
@@ -530,6 +614,9 @@ export function createDesktopAssistant(deps: {
     sessionClock.start();
     window.webContents.on('will-frame-navigate', event => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // In another window, Escape is for Yap Yap again.
+    window.on('blur', () => { if (overlay === window && typing) deps.pauseEscape?.(false); });
+    window.on('focus', () => { if (overlay === window && typing) deps.pauseEscape?.(true); });
     window.on('closed', () => { if (overlay === window) close(); });
     window.on('hide', () => { if (overlay === window && state?.phase !== 'marking') close(); });
     window.webContents.on('render-process-gone', () => { if (overlay === window) close(); });
@@ -1083,6 +1170,7 @@ export function createDesktopAssistant(deps: {
     // The answer comes in with this turn's id, and the command belongs to the turn it runs in.
     if (commandTurn) commandTurn.id = id;
     update({ id, phase: 'starting', message: confirm.question, onScreen: true });
+    if (muted && !typing) openTyping();
     if (!defer) beginVisibleTurn();
     else sessionClock.retryAfterEmpty(() => {
       if (state?.id !== id) return;
@@ -1559,6 +1647,10 @@ export function createDesktopAssistant(deps: {
     ipcMain.on('desktop-assistant:control', (event, id: unknown, action: unknown, token: unknown) => {
       if (!isOwnFrame(event, overlay) || !state || id !== state.id) return;
       if (action === 'stop-task') agentTask.stop();
+      else if (action === 'mute') toggleMute();
+      else if (action === 'type-open') openTyping();
+      else if (action === 'type-close') { if (typing) { closeTyping(); if (muted) update(state); else if (state.phase === 'thinking') update(state); else turnAgain(); } }
+      else if (action === 'type') takeTyped(token);
       else if (action === 'cancel' || action === 'stop') { if (!agentTask.stop()) close(); }
       else if (action === 'accept-offer' && (state.phase === 'starting' || state.phase === 'listening')) acceptOffer(state.id, token);
       else if (action === 'drop-attachment' && attachment) {
@@ -1580,7 +1672,7 @@ export function createDesktopAssistant(deps: {
     });
     ipcMain.on('desktop-assistant:hit-regions', (event, value: unknown) => {
       if (!overlay || !isOwnFrame(event, overlay) || !Array.isArray(value)) return;
-      const rects = value.slice(0, 5).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
+      const rects = value.slice(0, 8).filter((rect): rect is HudHitRect => rect && typeof rect === 'object'
         && [rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite));
       hitRegions = hudWindowShape(rects, overlay.getContentBounds()).map(({ x, y, width, height }) => ({
         left: x, top: y, right: x + width, bottom: y + height,

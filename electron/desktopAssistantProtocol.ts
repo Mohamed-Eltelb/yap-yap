@@ -30,8 +30,16 @@ export function isDesktopAssistantShortcut(value: unknown): value is DesktopAssi
   return value === 'off' || isAssistantAccelerator(value);
 }
 
+/** Beside every state in which the user can say or type something. */
+export type AssistantInput = {
+  /** The user turned the microphone off. */
+  muted?: true;
+  /** The field to type in is open. */
+  typing?: true;
+};
+
 /** `plain`: the message is the model's or the screen's words during a task, so it is never rendered as Markdown. */
-export type AssistantPanelState =
+export type AssistantPanelState = AssistantInput & (
   | { phase: 'starting' | 'listening'; id: string; message?: string; plain?: true;
       /** A task is waiting for the user's spoken answer. */
       task?: true;
@@ -55,7 +63,7 @@ export type AssistantPanelState =
   | { phase: 'marking'; id: string }
   | { phase: 'preview'; id: string; token: string; title: string; command: string; run?: true;
       /** The command is not on the read-only allowlist, so it may change the PC. */
-      changes?: true };
+      changes?: true });
 
 /** What is known about the work when the user says something in the middle of it. */
 export type AssistantAside = {
@@ -69,7 +77,11 @@ export type AssistantAside = {
 };
 
 export type AssistantOwnerEvent =
-  | { kind: 'start'; id: string; session: string; image?: true }
+  /** `quiet`: the microphone stays off, because the user types or has muted it. */
+  | { kind: 'start'; id: string; session: string; image?: true; quiet?: true }
+  /** What the user typed instead of saying it. */
+  | { kind: 'typed'; id: string; session: string; text: string }
+  | { kind: 'mute'; on: boolean }
   | { kind: 'cancel'; id: string; session: string }
   | { kind: 'pause'; id: string }
   | { kind: 'ask-region'; id: string; session: string; question: string; pngDataUrl: string }
@@ -153,7 +165,8 @@ export type AssistantOwnerUpdate =
   | { phase: 'agent-reply'; id: string; task: string; step: string; text?: string; /** Why there is no answer, when trying again cannot help: no credits left, a wrong key. */ error?: string }
   | { phase: 'transcribed'; id: string; text: string; approval?: 'ask' | 'safe' };
 
-export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'accept-offer' | 'mark-screen' | 'drop-attachment' | 'stop-task';
+export type AssistantPanelAction = 'stop' | 'cancel' | 'approve' | 'reject' | 'accept-offer' | 'mark-screen' | 'drop-attachment' | 'stop-task'
+  | 'mute' | 'type-open' | 'type-close' | /** The text goes along as the token. */ 'type';
 
 export interface AssistantMarkupBridge {
   ready(): Promise<'draw' | 'highlight' | null>;

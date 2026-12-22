@@ -71,7 +71,8 @@ html.desktop-assistant-mode #splash { display: none; }
   display: flex;
   padding: 0 17px 14px;
 }
-.yy-assistant-mark-screen {
+/* Beside the orb: the microphone on one side, typing and marking on the other. */
+.yy-assistant-side {
   position: absolute;
   inset-inline-start: calc(100% + 6px);
   inset-block-start: 50%;
@@ -88,10 +89,55 @@ html.desktop-assistant-mode #splash { display: none; }
   color: var(--yy-assistant-muted);
   cursor: pointer;
 }
-.yy-assistant-mark-screen:hover {
+.yy-assistant-side:hover {
   background: #2f2f2f;
   color: var(--yy-assistant-ink);
 }
+.yy-assistant-mute { inset-inline: auto calc(100% + 6px); }
+.yy-assistant-keys ~ .yy-assistant-mark-screen { inset-inline-start: calc(100% + 44px); }
+/* Muted has to be seen at a glance: a spoken "stop" does nothing then. */
+.yy-assistant-mute[aria-pressed="true"] { background: #ff9b8f; color: var(--yy-assistant-inset); }
+.yy-assistant-keys[aria-pressed="true"] { background: var(--yy-assistant-focus); color: var(--yy-assistant-inset); }
+.yy-assistant-type {
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 340px;
+  padding: 5px 5px 5px 14px;
+  border-radius: 999px;
+  background: var(--yy-assistant-surface);
+  box-shadow: inset 0 0 0 1px #ffffff14;
+}
+.yy-assistant-type:focus-within { box-shadow: inset 0 0 0 1px #ffffff59; }
+.yy-assistant-type input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 20px;
+}
+.yy-assistant-type input::placeholder { color: #a6a6a6; opacity: 1; }
+.yy-assistant-type button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--yy-assistant-focus);
+  color: var(--yy-assistant-inset);
+  cursor: pointer;
+}
+.yy-assistant-type button:disabled { background: #ffffff1a; color: var(--yy-assistant-muted); cursor: default; }
 .yy-assistant-response {
   display: flex;
   min-height: 0;
@@ -423,5 +469,6 @@ html.desktop-assistant-mode #splash { display: none; }
   .yy-assistant-dismiss { filter: none; }
   .yy-assistant-command-button,
   .yy-assistant-copy { border-color: ButtonText; }
-  .yy-assistant-mark-screen { border: 1px solid ButtonText; box-shadow: none; }
+  .yy-assistant-side,
+  .yy-assistant-type { border: 1px solid ButtonText; box-shadow: none; }
 }

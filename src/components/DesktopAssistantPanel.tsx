@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, Copy, Mic, PenLine, WifiOff, X } from 'lucide-react';
+import { ArrowUp, Check, CircleAlert, Copy, Keyboard, Mic, MicOff, PenLine, WifiOff, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
 import { AnswerMarkdown } from './AnswerMarkdown';
@@ -63,6 +63,27 @@ function LiveAnswer({ text }: { text: string }) {
   );
 }
 
+/** Where the user types instead of speaking. What they wrote stays while the assistant goes on. */
+function TypeField({ label, onSend, onClose }: { label: string; onSend(text: string): void; onClose(): void }) {
+  const [text, setText] = useState('');
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => { field.current?.focus(); }, []);
+  return (
+    <form className="yy-assistant-type" data-region onSubmit={event => { event.preventDefault(); if (text.trim()) onSend(text.trim()); }}>
+      <input ref={field} dir="auto" value={text} maxLength={1000} placeholder={label} aria-label={label} autoComplete="off"
+        onChange={event => setText(event.target.value)}
+        onKeyDown={event => {
+          // Escape closes the field, and not the session or the task.
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+          event.stopPropagation();
+          event.nativeEvent.stopImmediatePropagation();
+          onClose();
+        }} />
+      <button type="submit" aria-label="Send" title="Send (Enter)" disabled={!text.trim()}><ArrowUp size={15} aria-hidden="true" /></button>
+    </form>
+  );
+}
+
 type Props = {
   state: Exclude<AssistantPanelState, { phase: 'marking' }>;
   control(action: AssistantPanelAction, token?: string): void;
@@ -70,9 +91,11 @@ type Props = {
   copyResponse?(): Promise<boolean>;
   setHitRegions?(rects: HudHitRect[]): void;
   enableMarkup?: boolean;
+  /** Typing, and turning the microphone off. */
+  enableInput?: boolean;
 };
 
-export function DesktopAssistantPanelView({ state, control, subscribeLevel, copyResponse, setHitRegions, enableMarkup }: Props) {
+export function DesktopAssistantPanelView({ state, control, subscribeLevel, copyResponse, setHitRegions, enableMarkup, enableInput }: Props) {
   const visualState = state.phase === 'thinking' ? state.activity ?? 'thinking' : state.phase;
   const title = state.phase === 'thinking' && state.activity === 'opening' && state.targetLabel
     ? `Opening ${state.targetLabel}…`
@@ -80,6 +103,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       ? `Running ${state.targetLabel}`
       : state.phase === 'thinking' && state.activity === 'acting' && state.targetLabel
         ? state.targetLabel + '…'
+      : state.phase === 'starting' && (state.typing || state.muted) ? 'Waiting for you to type'
       : activityLabels[visualState];
   const hearing = state.phase === 'thinking' && state.hearing;
   const microphone = state.phase === 'listening' || hearing ? 'Microphone on.' : 'Microphone off.';
@@ -95,13 +119,18 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const task = acting || ('task' in state && Boolean(state.task));
   const markable = enableMarkup && !task;
   const streaming = state.phase === 'thinking' && state.activity === 'answering' && !!answer;
+  /** It waits without listening. */
+  const silent = state.phase === 'starting' && Boolean(state.typing || state.muted);
+  const mutable = enableInput && (state.phase === 'starting' || state.phase === 'listening' || state.phase === 'thinking');
+  const typable = mutable && (state.phase !== 'thinking' || task);
+  const field = typable && Boolean(state.typing);
   const stopped = state.phase === 'error' || state.phase === 'ended';
   // Plain thinking and web search keep the previous answer on screen while the new request runs.
   const stale = state.phase === 'thinking' && (!state.activity || state.activity === 'searching') && Boolean(answer);
   const canCopy = Boolean(answer && copyResponse && !streaming && !stopped && !stale);
   const commandId = useId();
+  const root = useRef<HTMLElement>(null);
   const orb = useRef<HTMLButtonElement>(null);
-  const markup = useRef<HTMLButtonElement>(null);
   const attached = useRef<HTMLElement>(null);
   const card = useRef<HTMLElement>(null);
   const pill = useRef<HTMLDivElement>(null);
@@ -123,7 +152,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
 
   useLayoutEffect(() => {
     if (!setHitRegions || !orb.current) return;
-    const regions = [orb.current, card.current, markup.current, attached.current, pill.current].filter(region => region !== null);
+    const regions = [orb.current, card.current, attached.current, pill.current, ...root.current?.querySelectorAll<HTMLElement>('[data-region]') ?? []].filter(region => region !== null);
     const report = () => setHitRegions(regions.map(region => {
       const { left, top, right, bottom } = region.getBoundingClientRect();
       return { left, top, right, bottom };
@@ -136,7 +165,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       observer.disconnect();
       window.removeEventListener('resize', report);
     };
-  }, [hasCard, state.phase, setHitRegions, markable, Boolean(attachment), Boolean(under)]);
+  }, [hasCard, state.phase, setHitRegions, markable, mutable, typable, field, Boolean(attachment), Boolean(under)]);
 
   useLayoutEffect(() => {
     const area = detail.current;
@@ -171,6 +200,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
 
   return (
     <main
+      ref={root}
       className="yy-assistant"
       data-phase={visualState}
       data-result={answer && state.phase === 'listening' ? 'true' : undefined}
@@ -278,9 +308,22 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           </button>
         </section>
       )}
+      {field && <TypeField label={acting ? 'Ask or change something' : task ? 'Type your answer' : 'Type a request'} onSend={text => control('type', text)} onClose={() => control('type-close')} />}
       <div className="yy-assistant-dock">
+        {mutable && (
+          <button data-region type="button" className="yy-assistant-side yy-assistant-mute" aria-pressed={Boolean(state.muted)}
+            aria-label="Mute microphone" title={state.muted ? 'Turn the microphone on' : 'Turn the microphone off'} onClick={() => control('mute')}>
+            {state.muted ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
+          </button>
+        )}
+        {typable && (
+          <button data-region type="button" className="yy-assistant-side yy-assistant-keys" aria-pressed={field}
+            aria-label="Type instead" title={field ? 'Close the text field (Esc)' : 'Type instead'} onClick={() => control(field ? 'type-close' : 'type-open')}>
+            <Keyboard size={15} aria-hidden="true" />
+          </button>
+        )}
         {markable && (
-          <button ref={markup} type="button" className="yy-assistant-mark-screen" aria-label="Mark screen" title="Mark screen"
+          <button data-region type="button" className="yy-assistant-side yy-assistant-mark-screen" aria-label="Mark screen" title="Mark screen"
             onClick={() => control('mark-screen')}>
             <PenLine size={15} aria-hidden="true" />
           </button>
@@ -294,7 +337,7 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
           disabled={!state.id}
           onClick={() => control('stop')}
         >
-          <Orb {...activityOrbs[visualState]} size={56} className="yy-assistant-sphere" />
+          <Orb {...(silent ? activityOrbs.ended : activityOrbs[visualState])} size={56} className="yy-assistant-sphere" />
           <span className="yy-assistant-dismiss" aria-hidden="true"><X size={21} /></span>
         </button>
       </div>
@@ -333,7 +376,7 @@ export function DesktopAssistantPanel() {
   useEffect(() => {
     if (!state || !api) return;
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') api.control(state.id, 'cancel');
+      if (event.key === 'Escape') api.control(state.id, state.typing ? 'type-close' : 'cancel');
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
@@ -346,6 +389,7 @@ export function DesktopAssistantPanel() {
       subscribeLevel={api?.onLevel}
       setHitRegions={api?.setHitRegions}
       enableMarkup={Boolean(api) && (state.phase === 'starting' || state.phase === 'listening')}
+      enableInput={Boolean(api)}
       control={(action, token) => api?.control(state.id, action, token)}
       copyResponse={api ? () => api.copyResponse(state.id) : undefined}
     />

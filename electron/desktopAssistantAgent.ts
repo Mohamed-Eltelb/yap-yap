@@ -60,6 +60,8 @@ export type AgentChoice = { chose: string };
 export type AgentHooks = {
   /** Everything picked up while the task works, oldest first. A new array each time something is added. */
   heard?(): readonly AgentHeard[];
+  /** The user is typing into Yap Yap's own panel. Nothing is done meanwhile, because it would take the focus from them. */
+  typing?(): boolean;
   /** Words whose meaning is not clear yet, and talk that was not meant for Yap Yap. They can rule a step out all the same. A new array each time it changes. */
   overheard?(): readonly string[];
   /** Resolves once it is clear what the newest words are. Undefined when nothing waits for that. */
@@ -123,6 +125,7 @@ const MAX_LOOKS = 5;
 const MAX_SENT_BACK = 2;
 /** The user has to leave the mouse and the keyboard alone for this long before the task takes its window back. */
 export const AGENT_USER_IDLE_MS = 1_500;
+const TYPING_POLL_MS = 200;
 /** How often in a row a step may find that the window or the control is no longer the one it was decided for. */
 const MAX_CHANGES_IN_A_ROW = 9;
 const MAX_BAD_REPLIES_IN_A_ROW = 4;
@@ -503,7 +506,21 @@ export async function runDesktopAssistantAgent(
     return outcome;
   };
 
+  /** Waits while the user types. False when the task ended meanwhile. Their time doesn't count. */
+  const typed = async (): Promise<boolean> => {
+    if (!hooks.typing?.()) return true;
+    if (budgetUsedUp() || end.signal.aborted) return false;
+    pauseBudget();
+    while (hooks.typing()) if (!(await sleep(TYPING_POLL_MS))) return false;
+    // The window they came from takes a moment to be in front again, and their hand was on the mouse.
+    if (!(await sleep(TYPING_POLL_MS))) return false;
+    driver.resetMouse();
+    startBudget();
+    return true;
+  };
+
   const look = async (): Promise<Looked> => {
+    if (!(await typed())) return { result: endedResult() };
     for (let attempt = 0; attempt < MAX_LOOKS; attempt++) {
       const seen = await race((s) => driver.observe(s));
       if (seen.kind === 'aborted') return { result: endedResult() };
@@ -743,6 +760,9 @@ export async function runDesktopAssistantAgent(
         plannedFor = current.window.hwnd;
         plannedAfter = hooks.heard?.();
       }
+
+      // Worked out before they began to type, and what they type can change it.
+      if (hooks.typing?.()) { planned = []; observation = undefined; continue; }
 
       theirs ??= current.elements.filter((e) => e.focused && !e.editable).flatMap((e) => e.selectedNames ?? (e.selection === '1 this' ? [e.name] : []));
       const parsed = parseAgentAction(reply, current);

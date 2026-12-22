@@ -134,6 +134,9 @@ export function useDesktopAssistant(options: AssistantOptions) {
       else if (turn?.redo) turn.redo(text);
       else if (turn) turn.more = [turn.more, text].filter(Boolean).join(' ');
     }, on => bridge.ownerUpdate({ phase: 'hearing', on }));
+    /** The user turned the microphone off. Then nothing here may open it. */
+    let muted = false;
+    const listenAlong = () => { if (!muted) ears.start(); };
     const clearTimers = (current: Turn) => {
       clearTimeout(current.idle);
       clearTimeout(current.max);
@@ -162,7 +165,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         if (turn !== current || current.abort.signal.aborted) return;
         // The HUD must not claim the mic is off until the recorder has released its tracks.
         bridge?.ownerUpdate({ id: current.id, phase: 'thinking' });
-        if (latest.current.agent && result.blob.size && result.heardSpeech !== false) ears.start();
+        if (latest.current.agent && result.blob.size && result.heardSpeech !== false) listenAlong();
         const live = current.live;
         current.live = undefined;
         if (!result.blob.size || result.heardSpeech === false) {
@@ -191,7 +194,16 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
     }
 
-    async function start(id: string, picked: AssistantOptions, leftOver?: string, rest?: Promise<string>) {
+    /** Words that are there already, so nothing has to be recorded for them. */
+    function take(id: string, text: string) {
+      turn = { id, abort: new AbortController(), phase: 'awaiting', transcript: text, voicedFrames: 0 };
+      bridge?.ownerUpdate({ id, phase: 'listening' });
+      bridge?.ownerUpdate({ id, phase: 'thinking' });
+      if (latest.current.agent) listenAlong();
+      bridge?.ownerUpdate({ id, phase: 'transcribed', text, approval: 'safe' });
+    }
+
+    async function start(id: string, picked: AssistantOptions, leftOver?: string, rest?: Promise<string>, silent?: true) {
       cancel(Boolean(rest));
       if (rest) {
         // They are in the middle of the next request, so it is heard to its end instead of being cut off.
@@ -204,13 +216,10 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
       if (leftOver) {
         // "Open Discord", a breath, "and leave the call": the second half is the next request.
-        turn = { id, abort: new AbortController(), phase: 'awaiting', transcript: leftOver, voicedFrames: 0 };
-        bridge?.ownerUpdate({ id, phase: 'listening' });
-        bridge?.ownerUpdate({ id, phase: 'thinking' });
-        ears.start();
-        bridge?.ownerUpdate({ id, phase: 'transcribed', text: leftOver, approval: 'safe' });
+        take(id, leftOver);
         return;
       }
+      if (silent || muted) return;
       if (!picked.provider || !PROVIDER_CATALOG[picked.provider.id]?.supportsStt || !isProviderConfigured(picked.provider)) {
         reportError(id, 'provider');
         return;
@@ -280,6 +289,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
       }
       try {
         await ears.stop();
+        // Muted or cancelled meanwhile: then the microphone is not even opened.
+        if (turn !== current) { live?.abort(); return; }
         const recorder = await startAudioRecording(
           picked.microphoneId === 'default' ? undefined : picked.microphoneId,
           levels => {
@@ -473,13 +484,13 @@ export function useDesktopAssistant(options: AssistantOptions) {
 
     const stop = bridge.onOwnerEvent(event => {
       agent.onEvent(event);
-      if (event.kind === 'agent-step') ears.start();
+      if (event.kind === 'agent-step') listenAlong();
       else if (event.kind === 'agent-end') ears.finish();
       if (event.kind === 'start') {
         regionProvider = undefined;
         const leftOver = session === event.session && !event.image ? turn?.more?.slice(0, 1000) : undefined;
-        const rest = session === event.session && !event.image ? ears.rest() : undefined;
-        if (session !== event.session) history = loadAssistantMemory(latest.current.memoryRetention);
+        const rest = session === event.session && !event.image && !event.quiet ? ears.rest() : undefined;
+        if (session !== event.session) { history = loadAssistantMemory(latest.current.memoryRetention); muted = false; }
         session = event.session;
         if (event.image) {
           // A marked area rides on this turn. Freeze the image model named on the panel now,
@@ -491,7 +502,17 @@ export function useDesktopAssistant(options: AssistantOptions) {
             bridge.ownerUpdate({ id: event.id, phase: 'image-target', destination: target.destination });
           } else bridge.ownerUpdate({ id: event.id, phase: 'image-target', reason: choice.reason });
         }
-        void start(event.id, latest.current, leftOver, rest);
+        void start(event.id, latest.current, leftOver, rest, event.quiet);
+      } else if (event.kind === 'typed' && event.session === session) {
+        cancel();
+        take(event.id, event.text);
+      } else if (event.kind === 'mute') {
+        muted = event.on;
+        // Off means off: the recording ends too, and not only what is done with it.
+        if (muted) {
+          void ears.stop();
+          if (turn && (turn.phase === 'starting' || turn.phase === 'listening')) cancel();
+        } else if (agent.running()) listenAlong();
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
         regionProvider = undefined;
