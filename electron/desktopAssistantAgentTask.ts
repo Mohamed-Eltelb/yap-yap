@@ -3,6 +3,7 @@ import type { AskedQuestion, MeantQuestion } from './desktopAssistantAgentAsked'
 import { randomUUID } from 'node:crypto';
 import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentChoice, type AgentDriver, type AgentHeard, type AgentHooks, type AgentStep } from './desktopAssistantAgent';
 import { modelObservation, visibleElementName, type AgentAction, type AgentElement, type AgentObservation, type AgentRect, type AgentScreenshot } from './desktopAssistantAgentActions';
+import type { InstantOrder } from './desktopAssistantInstant';
 import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
 export const AGENT_QUESTION_MS = 60_000;
@@ -15,6 +16,8 @@ const MAX_HEARD = 20;
 export const AGENT_SORT_MS = 5_000;
 /** An answer that comes later than this is about something that is long past. */
 const ASIDE_ANSWER_MS = 45_000;
+/** For a plain order such as "scroll down". */
+const INSTANT_MS = 5_000;
 const ASIDE_STEPS = 12;
 const LOOKING = 'Looking at the window';
 const THINKING = 'Working out the next step';
@@ -508,6 +511,12 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     sees: () => setting?.on === true && Boolean(setting.destinations?.image),
     /** Whether the owner has said anything about tasks. Until it does, and off Windows, there are none. */
     known: () => setting !== undefined,
+    /** Does a plain order at once. False when it did not happen, and then it is a request like any other. */
+    async instant(order: InstantOrder): Promise<boolean> {
+      if (current || !setting?.on) return false;
+      const driver = host.createDriver(setting.destinations ?? { text: '' });
+      return (await driver.instant?.(order, AbortSignal.timeout(INSTANT_MS)).catch(() => undefined))?.ok === true;
+    },
     stop,
     /** Resolves once no task is left, which after a stop can take a moment. */
     settled: () => new Promise<void>(resolve => { if (current) waiting.add(resolve); else resolve(); }),

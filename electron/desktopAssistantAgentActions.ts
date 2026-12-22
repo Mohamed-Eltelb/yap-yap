@@ -608,7 +608,8 @@ const BLOCKED_PROCESSES = new Set([
   'conemu', 'conemu64', 'conemuc', 'conemuc64', 'cmder', 'mobaxterm', 'termius', 'securecrt', 'xshell', 'kitty', 'tabby',
   'warp', 'hyper', 'rio', 'ghostty', 'msrdcw', 'vmware-view', 'vmware-vmx', 'wfica32', 'cdviewer', 'tvnviewer',
 ]);
-const BROWSERS = new Set(['chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'comet', 'arc']);
+export const AGENT_BROWSERS: readonly string[] = ['chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'comet', 'arc'];
+const BROWSERS = new Set(AGENT_BROWSERS);
 const VERIFIED_EDITORS = new Set(['notepad', 'notepad++', 'wordpad', 'winword']);
 // Programs whose search box starts things: Enter there launches a program or runs a command.
 export const LAUNCHERS = new Set([

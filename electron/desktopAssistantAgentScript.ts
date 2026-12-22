@@ -4,7 +4,7 @@
 // cannot be read, it prints a word such as STALE and sends nothing.
 //
 // The source is ASCII, because it travels through stdin, and it never contains a value: those arrive in YAPYAP_AGENT_*.
-import { AGENT_NAMED_ITEMS, EXPLORER_FIELD, EXPLORER_SEARCH, LAUNCHERS, WRITES_NOTHING } from './desktopAssistantAgentActions';
+import { AGENT_BROWSERS, AGENT_NAMED_ITEMS, EXPLORER_FIELD, EXPLORER_SEARCH, LAUNCHERS, WRITES_NOTHING } from './desktopAssistantAgentActions';
 import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
 import { CODE_EDITORS, JETBRAINS_IDES } from './selectionCopy';
 
@@ -460,6 +460,7 @@ function Test-Editable($node) {
 }
 $noTyping = @(${list(AGENT_NO_TYPING)})
 $codeEditors = @(${list(AGENT_CODE_EDITORS)})
+$browsers = @(${list(AGENT_BROWSERS)})
 # True when only the frame of the app is known to have the focus. Keys would then go to a part nobody has named, which in
 # many apps can be a terminal.
 function Test-Frame($node) {
@@ -1223,6 +1224,39 @@ function Invoke-Scroll {
   Stop-With 'OK'
 }
 
+# What the user said in a few plain words, such as "scroll down" or "next tab". Nothing was read before it.
+function Invoke-Instant {
+  if ($env:YAPYAP_AGENT_KEYS) {
+    $app = Get-ProcessName ([YapYapAgent]::ProcessOf($hwnd))
+    $files = $app -eq 'explorer' -and $env:YAPYAP_AGENT_TABS -and [YapYapAgent]::ClassOf($hwnd) -ceq 'CabinetWClass'
+    if (!$files -and $browsers -notcontains $app) { Stop-With 'ELSEWHERE' }
+    Assert-Ready
+    if (![YapYapAgent]::Combo([int[]]($env:YAPYAP_AGENT_KEYS -split ','))) { Stop-With 'LOST' }
+    Stop-With 'OK'
+  }
+  $frame = [int[]]([YapYapAgent]::Frame($hwnd) -split ',')
+  $x, $y = $expectedAt
+  # Where the user points decides which part scrolls. The title and the toolbar do not, so then it is the middle.
+  if ([YapYapAgent]::RootAt($x, $y) -ne $hwnd -or $y -lt $frame[1] + 120) {
+    $x = [int](($frame[0] + $frame[2]) / 2); $y = [int](($frame[1] + $frame[3]) / 2)
+    $script:moving = $true
+    if (!(Move-YapYapPointer $x $y)) { Stop-With 'MOVED' }
+  }
+  $under = $auto::FromPoint([Windows.Point]::new($x, $y))
+  if ($under -and (Test-HoldsValue (Read-Again $under))) { Stop-With 'VALUE' }
+  if (Test-HoldsValue (Get-Focused)) { Stop-With 'VALUE' }
+  if ([YapYapAgent]::RootAt($x, $y) -ne $hwnd) { Stop-With 'COVERED' }
+  $left = if ($env:YAPYAP_AGENT_NOTCHES -ceq 'page') { [Math]::Max(3, [int](($frame[3] - $frame[1]) * 0.8 / 125)) } else { [int]$env:YAPYAP_AGENT_NOTCHES }
+  while ($left -gt 0) {
+    Assert-Ready
+    # Windows passes the amount on as a small number, so a long way takes several turns.
+    $turn = [Math]::Min(200, $left); $left -= $turn
+    if (![YapYapAgent]::Wheel($(if ($env:YAPYAP_AGENT_DIRECTION -ceq 'down') { -120 } else { 120 }) * $turn)) { Stop-With 'LOST' }
+    if ($left -gt 0) { Start-Sleep -Milliseconds 60 }
+  }
+  Stop-With 'OK'
+}
+
 # Opens an app the way a person does: its button on the taskbar, or else Windows Search. Nothing is started by a command.
 function Get-Plain([string]$name) { return ($name.ToLowerInvariant() -replace '[^\p{L}\p{N}]', '') }
 # "Edge" is what people call Microsoft Edge. Any other longer name can be another app: Visual Studio is not Visual Studio Code.
@@ -1352,7 +1386,8 @@ if ($mode -eq 'observe' -or $mode -eq 'read' -or $mode -eq 'windows') {
   if ([YapYapDesk]::Front() -ne $hwnd) { Stop-With 'WINDOW' }
   if ($mode -ne 'switch' -and $mode -ne 'open' -and [YapYapAgent]::Above([YapYapAgent]::ProcessOf($hwnd))) { Stop-With 'ADMIN' }
   if (!$env:YAPYAP_AGENT_CURSOR) { Stop-With 'MOVED' }
-  $expectedAt = [int[]]($env:YAPYAP_AGENT_CURSOR -split ',')
+  # A plain order goes to where the mouse is by now. Nothing was decided about where it was.
+  $expectedAt = if ($mode -ceq 'instant') { [YapYapDesk]::Position() } else { [int[]]($env:YAPYAP_AGENT_CURSOR -split ',') }
   Assert-Pointer
   # The user may still be letting go of the shortcut that started this.
   for ($i = 0; $i -lt 20 -and [YapYapAgent]::Held(); $i++) { Start-Sleep -Milliseconds 50 }
@@ -1376,6 +1411,7 @@ try {
     'submit' { Invoke-Submit }
     'keys' { Invoke-Keys }
     'scroll' { Invoke-Scroll }
+    'instant' { Invoke-Instant }
     'switch' { Invoke-Switch }
     'open' { Invoke-Open }
   }

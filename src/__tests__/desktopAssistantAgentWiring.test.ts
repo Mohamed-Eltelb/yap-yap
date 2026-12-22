@@ -83,6 +83,7 @@ function setup(setting: 'on' | 'off' | 'unknown' = 'on') {
       elements: [{ id: 'e1', stamp: 's', kind: 'Button', name: 'Mute', bounds }, { id: 'e2', stamp: 's', kind: 'Button', name: 'Leave call', bounds }],
     })),
     act: vi.fn<AgentDriver['act']>(async () => ({ ok: true })),
+    instant: vi.fn<NonNullable<AgentDriver['instant']>>(async () => ({ ok: true })),
     userMovedMouse: () => false, resetMouse: vi.fn(), warmUp: vi.fn(async () => undefined),
   };
   const controller = createDesktopAssistant({ owner: () => owner as unknown as Electron.BrowserWindow, isDev: false, canStart: () => true, onActiveChange: vi.fn(), agentDriver: driver });
@@ -185,6 +186,45 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     expect(t.of('think-ahead')).toEqual([expect.objectContaining({ id, request: 'Mute me.' })]);
     expect(t.driver.act).not.toHaveBeenCalled();
     expect(t.state().phase).toBe('listening');
+  });
+
+  describe('a plain order', () => {
+    const SEES = { ...TO, image: 'Groq · eyes' };
+    const seeing = () => { const t = setup(); t.tell({ phase: 'agent-setting', on: true, destinations: SEES }); return t; };
+
+    it('is done at once, without the AI, and repeated when asked', async () => {
+      const t = seeing();
+      t.say('Scroll down a bit.');
+      await flush();
+      expect(t.driver.instant).toHaveBeenLastCalledWith({ do: 'scroll', direction: 'down', notches: 2 }, expect.anything());
+      expect(t.of('ask')).toEqual([]);
+      expect(t.of('discard-speech')).toHaveLength(1);
+      expect(t.state().phase).toBe('starting');
+      expect(t.state()).not.toHaveProperty('message', expect.any(String));
+      t.say('again');
+      await flush();
+      expect(t.driver.instant).toHaveBeenCalledTimes(2);
+      expect(t.of('ask')).toEqual([]);
+    });
+
+    it('is a request like any other when it did not work, with its words', async () => {
+      const t = seeing();
+      t.driver.instant.mockResolvedValue({ ok: false, kind: 'failed', reason: 'x' });
+      const id = t.say('next tab');
+      await flush();
+      expect(t.of('discard-speech')).toEqual([]);
+      expect(t.of('ask')).toEqual([{ kind: 'ask', id, sees: true }]);
+    });
+
+    it('is not thought about ahead, and not done before they finished', async () => {
+      const t = seeing();
+      const id = t.turnId();
+      t.tell({ phase: 'listening', id });
+      for (const msg of [{ phase: 'speech' }, { phase: 'quiet' }, { phase: 'guess', text: 'scroll down' }]) t.tell({ ...msg, id });
+      await flush();
+      expect(t.of('think-ahead')).toEqual([]);
+      expect(t.driver.instant).not.toHaveBeenCalled();
+    });
   });
 
   it.each(['on', 'off'] as const)('asks the owner about what one click cannot do when the setting is %s, without dropping the speech', async setting => {

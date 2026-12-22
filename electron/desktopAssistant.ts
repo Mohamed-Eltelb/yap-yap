@@ -26,6 +26,7 @@ import { findDesktopAssistantHighlight, listDesktopAssistantControls } from './d
 import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
 import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } from './desktopAssistantControlClick';
+import { instantOrder, type InstantBefore, type InstantOrder } from './desktopAssistantInstant';
 import { nativeWindowId } from './windowFocus';
 import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
@@ -86,7 +87,9 @@ export function createDesktopAssistant(deps: {
   let state: AssistantPanelState | null = null;
   let shortcut: DesktopAssistantShortcut = 'off';
   let registeredShortcut: string | undefined;
-  let working: 'opening' | 'answering' | 'inventory' | 'diagnostic' | 'highlight' | 'command' | 'agent' | undefined;
+  /** The last plain order, so that "again" means something. */
+  let instantly: InstantBefore | undefined;
+  let working: 'instant' | 'opening' | 'answering' | 'inventory' | 'diagnostic' | 'highlight' | 'command' | 'agent' | undefined;
   let regionAnswerId: string | undefined;
   let session: string | undefined;
   let appPages: { labels: string[]; index: number } | undefined;
@@ -848,6 +851,51 @@ export function createDesktopAssistant(deps: {
     }
   }
 
+  /** Scrolling, tabs and going back need no AI. When it does not work out, the words are a request like any other. */
+  async function doInstantly(id: string, order: InstantOrder, text: string) {
+    working = 'instant';
+    const done = await agentTask.instant(order);
+    if (working !== 'instant' || !currentThinkingTurn(id)) return;
+    working = undefined;
+    if (!done) { follow(id, text); return; }
+    instantly = { order, at: Date.now() };
+    agentTask.dropAhead();
+    sendToOwner({ kind: 'discard-speech', id });
+    lastResult = written = undefined;
+    nextTurn();
+  }
+
+  /** Raw speech is accepted only from the owner, never copied into an orb state or launch status. */
+  function follow(id: string, text: string) {
+    const request = desktopAssistantRequest(text);
+    // It looks first, and works from what it sees. Only what never needs the screen has a shorter way.
+    if (agentTask.sees() && looksFirst(request.kind)) { askOwner(id, { sees: true }); return; }
+    agentTask.dropAhead();
+    // What one click cannot do may be a task. The owner answers with a task, or with the offer to turn tasks on.
+    const tasks = agentTask.known();
+    const asTask = request.kind === 'click-unavailable' && 'task' in request && tasks;
+    const oneButton = asTask && 'label' in request ? request.label : undefined;
+    if (!asTask && !(request.kind === 'click' && tasks) && request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
+      sendToOwner({ kind: 'discard-speech', id });
+    }
+    switch (request.kind) {
+      case 'settings': void runDiagnostic(id, request.settings); break;
+      case 'camera-permissions': void runDiagnostic(id, 'camera-settings',
+        (request.enable ? 'Turn Camera access on. Then check the switch for the app you want to allow.'
+          : 'Turn Camera access off to block it for the device, or turn off just the app you want to block.')); break;
+      case 'diagnostic': diagnose(id, request.diagnostic); break;
+      case 'app-query': void findInstalledApps(id, request.query); break;
+      case 'open-target': void openCommand(id, request.command); break;
+      case 'open-app': void openInstalledApp(id, request.name); break;
+      case 'mark-screen': startDrawing(); break;
+      case 'highlight': void highlight(id, request.label); break;
+      case 'click': void previewControlClick(id, request.label, tasks); break;
+      case 'click-own-settings': void previewOwnedClick(id); break;
+      case 'click-unavailable': if (oneButton) void previewControlClick(id, oneButton, tasks); else if (asTask) askOwner(id, mayHoldSecondAction(text) ? { several: true } : {}); else nextTurn('I click one named button or link at a time, and never ones that delete, send, pay, install or sign in. Click it yourself, or name another control.'); break;
+      case 'ask': askOwner(id); break;
+    }
+  }
+
   function askOwner(id: string, about: { appNotFound?: true; several?: true; sees?: true } = {}) {
     working = 'answering';
     timeWork();
@@ -1288,6 +1336,7 @@ export function createDesktopAssistant(deps: {
       if (msg.phase === 'speech') agentTask.lookAhead(state.id);
       else if (msg.phase === 'quiet') agentTask.quiet(state.id);
       else if (typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim() && looksFirst(desktopAssistantRequest(msg.text).kind)
+        && !instantOrder(msg.text, instantly, Date.now())
         && !isClearWord(msg.text, !blocks.several()) && !(offered && YES_TO_OFFER.test(msg.text.trim()))) void agentTask.guess(state.id, session, msg.text.trim());
       return;
     }
@@ -1394,34 +1443,9 @@ export function createDesktopAssistant(deps: {
         sendToOwner({ kind: 'ask-region', id, session, question: msg.text.trim(), pngDataUrl: png });
         return;
       }
-      // Raw speech is accepted only from the owner, never copied into an orb state or launch status.
-      const request = desktopAssistantRequest(msg.text);
-      // It looks first, and works from what it sees. Only what never needs the screen has a shorter way.
-      if (agentTask.sees() && looksFirst(request.kind)) { askOwner(id, { sees: true }); return; }
-      agentTask.dropAhead();
-      // What one click cannot do may be a task. The owner answers with a task, or with the offer to turn tasks on.
-      const tasks = agentTask.known();
-      const asTask = request.kind === 'click-unavailable' && 'task' in request && tasks;
-      const oneButton = asTask && 'label' in request ? request.label : undefined;
-      if (!asTask && !(request.kind === 'click' && tasks) && request.kind !== 'ask' && request.kind !== 'open-app' && request.kind !== 'app-query') {
-        sendToOwner({ kind: 'discard-speech', id });
-      }
-      switch (request.kind) {
-        case 'settings': void runDiagnostic(id, request.settings); break;
-        case 'camera-permissions': void runDiagnostic(id, 'camera-settings',
-          (request.enable ? 'Turn Camera access on. Then check the switch for the app you want to allow.'
-            : 'Turn Camera access off to block it for the device, or turn off just the app you want to block.')); break;
-        case 'diagnostic': diagnose(id, request.diagnostic); break;
-        case 'app-query': void findInstalledApps(id, request.query); break;
-        case 'open-target': void openCommand(id, request.command); break;
-        case 'open-app': void openInstalledApp(id, request.name); break;
-        case 'mark-screen': startDrawing(); break;
-        case 'highlight': void highlight(id, request.label); break;
-        case 'click': void previewControlClick(id, request.label, tasks); break;
-        case 'click-own-settings': void previewOwnedClick(id); break;
-        case 'click-unavailable': if (oneButton) void previewControlClick(id, oneButton, tasks); else if (asTask) askOwner(id, mayHoldSecondAction(turnRequest) ? { several: true } : {}); else nextTurn('I click one named button or link at a time, and never ones that delete, send, pay, install or sign in. Click it yourself, or name another control.'); break;
-        case 'ask': askOwner(id); break;
-      }
+      const order = instantOrder(msg.text, instantly, Date.now());
+      if (order && agentTask.known()) { void doInstantly(id, order, msg.text); return; }
+      follow(id, msg.text);
     } else if (msg.phase === 'searching' && state.phase === 'thinking' && working === 'answering') {
       update({ phase: 'thinking', id, activity: 'searching', message: lastResult });
     } else if (msg.phase === 'propose-action' && state.phase === 'thinking' && working === 'answering'

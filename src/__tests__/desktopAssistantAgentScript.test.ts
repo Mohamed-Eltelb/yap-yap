@@ -207,7 +207,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'RENAME', 'SIDEWAYS') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'RENAME', 'SIDEWAYS', 'NOTCHES', 'TABS') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -518,6 +518,18 @@ const cases: Case[] = [
   { name: 'the mouse moved before the wheel turns', ...scroll, then: on('focused', 1, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },
   { name: 'scrolling over a box inside a spinner', ...scroll, before: "$spin = New-Fake 'spin' @{ Kind = 'Spinner' }; [World]::Under = New-Fake 'inner' @{ Parent = $spin }", said: 'VALUE 500,400', sent: [] },
   { name: 'scrolling with the focus in a box inside a list', ...scroll, before: "$combo = New-Fake 'combo' @{ Kind = 'ComboBox' }; [World]::Focus = New-Fake 'inner' @{ Parent = $combo }", said: 'VALUE 500,400', sent: [] },
+
+  // What needs no AI
+  { name: 'scrolls where the mouse is, and does not move it', mode: 'instant', env: { DIRECTION: 'down', NOTCHES: '5' }, said: 'OK', sent: ['wheel:-600'], tail: ['top', 'held', 'front'] },
+  { name: 'does not mind that the mouse has moved', mode: 'instant', env: { DIRECTION: 'up', NOTCHES: '2', CURSOR: '1,1' }, said: 'OK', sent: ['wheel:240'] },
+  { name: 'goes to the middle when the mouse is on the toolbar', mode: 'instant', env: { DIRECTION: 'up', NOTCHES: '5' }, before: '[World]::Cursor = @(300, 40)', said: 'OK 500,400', sent: ['wheel:600'] },
+  { name: 'scrolls about a page', mode: 'instant', env: { DIRECTION: 'down', NOTCHES: 'page' }, said: 'OK', sent: ['wheel:-600'] },
+  { name: 'goes all the way in several turns', mode: 'instant', env: { DIRECTION: 'down', NOTCHES: '600' }, said: 'OK', sent: ['wheel:-24000', 'wheel:-24000', 'wheel:-24000'] },
+  { name: 'changes no value by scrolling', mode: 'instant', env: { DIRECTION: 'down', NOTCHES: '5' }, before: "[World]::Under = New-Fake 'volume' @{ Kind = 'Slider' }", said: 'VALUE', sent: [] },
+  { name: 'does nothing in another window', mode: 'instant', env: { DIRECTION: 'down', NOTCHES: '5' }, then: '[World]::TopAtPoint = [IntPtr]::new(2)', said: 'COVERED 500,400', sent: [] },
+  { name: 'changes the tab of a browser', mode: 'instant', env: { KEYS: '17,9', TABS: '1' }, before: "[World]::Path = 'C:\\chrome.exe'", said: 'OK', sent: ['combo:17,9'], tail: ['held', 'front'] },
+  { name: 'presses these keys in no other app', mode: 'instant', env: { KEYS: '17,9', TABS: '1' }, before: "[World]::Path = 'C:\\winword.exe'", said: 'ELSEWHERE', sent: [] },
+  { name: 'does not reload File Explorer as if it were a page', mode: 'instant', env: { KEYS: '116' }, before: "[World]::Path = 'C:\\explorer.exe'", said: 'ELSEWHERE', sent: [] },
 
   // Opening an app: its button on the taskbar, or else Windows Search.
   { name: 'clicks the button on the taskbar', ...opens('Discord'), said: ['DOWN', 'UP', 'OK 150,790'], sent: CLICK },

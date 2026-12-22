@@ -17,6 +17,7 @@ import {
   type AgentRiskReason,
   isFileName, renamedFile, savesName, seenText, typeTargets, visibleElementName,
 } from './desktopAssistantAgentActions';
+import type { InstantOrder } from './desktopAssistantInstant';
 import { agentQuestion, askedDialog, askedName, askedReply, askedStep, confirmsDeletion, isPlainDelete, losesFile, meantReply, similarFiles, withEdit, type AskedQuestion, type MeantQuestion } from './desktopAssistantAgentAsked';
 
 /** What had already happened when a step did not finish. */
@@ -34,6 +35,8 @@ export type AgentDriver = {
   observe(signal: AbortSignal): Promise<AgentObservation | undefined>;
   /** Gets the whole observation so it can check the target's and the focused element's stamps before sending input. */
   act(action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult>;
+  /** Scrolls the window in front, or presses keys that only move around in it, without reading it first. */
+  instant?(order: InstantOrder, signal: AbortSignal): Promise<AgentActResult>;
   /** Whether the picture shows nothing at all where this step points. */
   nothingAt?(action: AgentAction, observation: AgentObservation): boolean;
   userMovedMouse(): boolean;

@@ -350,7 +350,7 @@ export const runAgentScript: RunScript = (mode, env, signal, onReady) => {
 
 const KEY_CODES: Record<string, number> = {
   shift: 0x10, ctrl: 0x11, alt: 0x12, enter: 0x0d, esc: 0x1b, tab: 0x09, backspace: 0x08, delete: 0x2e, up: 0x26, down: 0x28,
-  left: 0x25, right: 0x27, home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22, space: 0x20,
+  left: 0x25, right: 0x27, plus: 0xbb, minus: 0xbd, home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22, space: 0x20,
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, 0x70 + i])),
   ...Object.fromEntries([...'abcdefghijklmnopqrstuvwxyz0123456789'].map((c) => [c, c.toUpperCase().charCodeAt(0)])),
 };
@@ -383,6 +383,7 @@ const WORDS: Record<string, Failure> = {
   NOFOCUS: no('failed', 'The field could not be focused. Click it first.'),
   VALUE: no('failed', 'Scrolling here would change a value instead.'),
   LOST: no('failed', 'Windows did not accept all of the input.'),
+  ELSEWHERE: no('failed', 'These keys mean something else in this app.'),
   NOSEARCH: no('failed', 'It is not on the taskbar, and Windows Search did not open.'),
   NOTFOUND: no('failed', 'No installed app with that name was found. Try once with the name it has in the Start menu, or tell the user.'),
   REFUSED: no('failed', 'Windows did not bring that window to the front.'),
@@ -444,7 +445,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   /** A window that has just come up, and may not have drawn anything yet. */
   let justOpened = '';
 
-  const runAction = async (mode: string, observation: AgentObservation, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>): Promise<AgentActResult> => {
+  const runAction = async (mode: string, observation: { window: { hwnd: string } }, env: Record<string, string>, signal: AbortSignal, onReady?: () => boolean | Promise<boolean>): Promise<AgentActResult> => {
     if (!leftAt) return WORDS.MOVED;
     const all = { YAPYAP_AGENT_WINDOW: observation.window.hwnd, YAPYAP_AGENT_CURSOR: `${leftAt.x},${leftAt.y}`, ...(pointing ? { YAPYAP_AGENT_SIDEWAYS: '1' } : {}), ...env };
     if (Object.values(all).some((value) => value.length > MAX_ENV_CHARS || value.includes('\0'))) return no('failed', 'That is too long to send.');
@@ -786,6 +787,18 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         if (rests && action.action === 'hover') resting = setTimeout(() => { resting = undefined; deps.letThrough?.(false); }, REST_MS);
         else if (mouse || rested) deps.letThrough?.(false);
       }
+    },
+    async instant(order, signal) {
+      const hwnd = foreground();
+      if (!windowId.test(hwnd) || deps.ownWindow(hwnd)) return WORDS.WINDOW;
+      const env: Record<string, string> = order.do === 'keys'
+        ? { YAPYAP_AGENT_KEYS: order.combo.split('+').map((name) => KEY_CODES[name]).join(','), ...(order.in === 'tabs' ? { YAPYAP_AGENT_TABS: '1' } : {}) }
+        : { YAPYAP_AGENT_DIRECTION: order.direction, YAPYAP_AGENT_NOTCHES: String(order.notches) };
+      leftAt = deps.cursor();
+      try {
+        if (order.do === 'scroll') deps.letThrough?.(true);
+        return await runAction('instant', { window: { hwnd } }, env, signal);
+      } finally { if (order.do === 'scroll') deps.letThrough?.(false); }
     },
     nothingAt(action, observation) {
       const shot = observation.screenshot;
