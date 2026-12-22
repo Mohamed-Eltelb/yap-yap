@@ -130,6 +130,39 @@ describe('a press that would undo an earlier one', () => {
     expect(t.hooks.ask).not.toHaveBeenCalled();
   });
 
+  const finishing = (element: string) => JSON.stringify({ action: 'click', element, english: 'Mute', effect: 'Mute the microphone', risky: false, finish: 'You are muted now.' });
+  it.each(['e1', 'e2'])('is done as soon as the screen shows that %s was switched over, without asking the model again', async (element) => {
+    const t = discord([finishing(element)]);
+    expect(await t.run()).toMatchObject({ outcome: 'done', message: 'You are muted now.', steps: 1 });
+    expect(t.hooks.decide).toHaveBeenCalledOnce();
+    expect(t.presses).toEqual([element]);
+  });
+
+  it('does not say so when nothing changed, or when the user has said something since', async () => {
+    const still = setup([finishing('e1'), done('It did not work.')], { observation: call(false) });
+    expect(await still.run()).toMatchObject({ message: 'It did not work.' });
+    let heard: readonly AgentHeard[] = SILENCE;
+    let muted = false;
+    const t = setup([finishing('e1'), done('And deafened.')], { hooks: { heard: () => heard }, driver: { observe: vi.fn(async () => call(muted)),
+      act: vi.fn(async (): Promise<AgentActResult> => { muted = true; heard = [{ text: 'and deafen me', continued: true }]; return { ok: true }; }) } });
+    expect(await t.run()).toMatchObject({ message: 'And deafened.' });
+  });
+
+  it('never claims that it pressed nothing after a press', async () => {
+    const t = discord([press('e1'), ...Array<Decide>(5).fill(JSON.stringify({ action: 'click', element: 'e2', english: 'Unmute', effect: 'Mute the microphone', risky: false }))], { asked: vi.fn(async () => NOT_ASKED) });
+    expect(await t.run()).toMatchObject({ outcome: 'done', message: 'That’s done.' });
+    expect(t.presses).toEqual(['e1']);
+  });
+
+  it('does not unmute someone who is muted and asks to be muted', async () => {
+    const act = vi.fn(async (): Promise<AgentActResult> => ({ ok: true }));
+    const unmute = JSON.stringify({ action: 'click', element: 'e2', english: 'Unmute', effect: 'Unmute the microphone', risky: false });
+    const t = setup([unmute, done('You are muted already.')], { observation: call(true), driver: { act }, hooks: { asked: vi.fn(async () => NOT_ASKED) } });
+    expect(await t.run()).toMatchObject({ message: 'You are muted already.' });
+    expect(act).not.toHaveBeenCalled();
+    expect(t.hooks.ask).not.toHaveBeenCalled();
+  });
+
   it('tells the model why, so that it can end the task itself', async () => {
     const t = discord([press('e1'), press('e2'), done('You are muted.')]);
     expect(await t.run()).toMatchObject({ outcome: 'done', message: 'You are muted.' });

@@ -72,7 +72,8 @@ type Common = {
 export type AgentAction = (
   | { action: 'open_app'; name: string }
   | { action: 'switch_to'; window: string }
-  | { action: 'click'; element: string }
+  /** `finish`: what to tell the user once the press has visibly switched the control over. Nothing else is left to do then. */
+  | { action: 'click'; element: string; finish?: string }
   | { action: 'click_at'; x: number; y: number }
   /** Each stroke is made with the button held. One of a single point is a click. */
   | { action: 'draw'; strokes: [number, number][][] }
@@ -408,7 +409,8 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
     }
     case 'click': {
       const target = knownElement(field('element'), 'click');
-      return 'error' in target ? target : { action: { action: 'click', element: target.id, ...common } };
+      const finish = lineText(field('finish'));
+      return 'error' in target ? target : { action: { action: 'click', element: target.id, ...(finish ? { finish } : {}), ...common } };
     }
     case 'click_at': {
       const x = field('x');

@@ -28,7 +28,7 @@ const tool = (name: string, description: string, properties: Fields, required: s
 
 export const ASSISTANT_TOOLS: readonly Tool[] = [
   tool('answer', 'Say something to the user and finish: the answer to a question, or that the task is done, or why it cannot be.', { message: text('What to say, in the user\'s language'), notes: NOTES }, ['message']),
-  tool('click', 'Press a control from the list. Exact, so use it whenever the control is in the list.', { element: text('Its id'), ...PRESS, ...GOAL }, ['element', 'english', 'effect', 'risky']),
+  tool('click', 'Press a control from the list. Exact, so use it whenever the control is in the list.', { element: text('Its id'), ...PRESS, then_say: text('Only when this press completes all they asked for: the short sentence to tell them once it has worked, in their language, such as "You are muted now."'), ...GOAL }, ['element', 'english', 'effect', 'risky']),
   tool('click_at', 'Press a point of the picture, for something that you see and that is not in the list.', { x: place('0 is the left edge of the picture, 1000 the right edge'), y: place('0 is the top edge, 1000 the bottom edge'), ...PRESS, ...GOAL }, ['x', 'y', 'english', 'effect', 'risky']),
   tool('type_text', 'Type into a field, and press Enter after it when asked to.', { text: text('The text'), element: text('Id of the field. Leave it out for the field that has the focus.'), press_enter: yes('Press Enter afterwards'), effect: text('With press_enter: what Enter brings about, in English'), risky: yes('With press_enter: as for click'), ...GOAL }, ['text']),
   tool('press_keys', 'Press one key or shortcut, such as enter, esc, ctrl+z or ctrl+shift+t.', { combo: text('Keys joined with +'), english: text('With enter and space: the name of what gets pressed, in English'), effect: text('What it brings about, in English'), risky: yes('As for click'), times: { type: 'number', description: 'With ctrl+z, ctrl+y, backspace, tab and the arrow keys: how often, at most 100' }, ...GOAL }, ['combo', 'effect', 'risky']),
@@ -111,7 +111,10 @@ function toActions({ name, args }: AssistantToolCall, picture: AssistantPicture 
         ? { text: (note as Fields).text, element: note.element_id } : note)) : rest.notes;
       return [{ action: 'done', message: rest.message, ...(notes !== undefined ? { notes } : {}) }];
     }
-    case 'click': return [{ action: 'click', ...rest, ...common }];
+    case 'click': {
+      const { then_say: finish, ...more } = rest;
+      return [{ action: 'click', ...more, ...(typeof finish === 'string' ? { finish } : {}), ...common }];
+    }
     case 'more_to_do': return [{ action: 'wait', seconds: 0, effect: rest.rest, ...common }];
     case 'try_words':
     case 'click_at': {

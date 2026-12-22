@@ -7,6 +7,7 @@ import {
   describeAgentAction,
   parseAgentAction,
   type AgentAction,
+  type AgentElement,
   type AgentObservation,
   type AgentRiskReason,
 } from './desktopAssistantAgentActions';
@@ -168,6 +169,19 @@ function isOpposite(one: string, other: string): boolean {
   return short.length > 2 && short !== long && at >= 0 && !/\d/.test(long.slice(0, at) + long.slice(at + short.length));
 }
 
+/** The same control, which is the other way round now. */
+function isSwitchedOver(past: AgentElement, now: AgentElement): boolean {
+  const [a, b] = [past.bounds, now.bounds];
+  return past.kind === now.kind && a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom
+    && (past.on !== undefined && now.on !== undefined ? past.on !== now.on && past.name === now.name : isOpposite(past.name, now.name));
+}
+
+/** "Unmute", "Unpin": by its name or by what the model says, this press takes something back. */
+function takesBack(action: AgentAction, seen: AgentObservation): boolean {
+  if (action.action !== 'click') return false;
+  return [action.effect, action.english, seen.elements.find((e) => e.id === action.element)?.name].some((text) => /^\s*un(?!do|til|it|der|iq|ion)[a-z]{3}/i.test(text ?? ''));
+}
+
 /**
  * Whether a press would take back what an earlier press of this task did: since then its control, or another one for the
  * same thing, was switched over. `before` holds the window as it was before each press.
@@ -177,9 +191,7 @@ function wouldUndo(action: AgentAction, seen: AgentObservation, before: readonly
     : action.action === 'keys' && /^(?:enter|space)$/i.test(action.combo.trim()) ? seen.elements.find((e) => e.focused) : undefined;
   if (!target || target.editable) return undefined;
   const { left, top, right, bottom } = target.bounds;
-  const changed = before.some((past) => past.window.hwnd === seen.window.hwnd && past.elements.some((e) =>
-    e.kind === target.kind && e.bounds.left === left && e.bounds.top === top && e.bounds.right === right && e.bounds.bottom === bottom
-    && (e.on !== undefined && target.on !== undefined ? e.on !== target.on && e.name === target.name : isOpposite(e.name, target.name))));
+  const changed = before.some((past) => past.window.hwnd === seen.window.hwnd && past.elements.some((e) => isSwitchedOver(e, target)));
   return changed ? `${left},${top},${right},${bottom}` : undefined;
 }
 
@@ -414,6 +426,8 @@ export async function runDesktopAssistantAgent(
     const warned = new Set<string>();
     /** How often the model wanted to press something that would have done the opposite of what it said. */
     let soAlready = 0;
+    /** The last press, when the model said that it completes the task. */
+    let finishing: { pressed: AgentElement; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined } | undefined;
     /** The windows of the games the user wants played. They are not asked again at each turn. */
     const playing = new Set<string>();
 
@@ -426,6 +440,13 @@ export async function runDesktopAssistantAgent(
         observation = looked.observation;
       }
       const current = observation;
+
+      // The screen proves it, so nobody has to ask the model whether the press worked. Without a proof the model looks.
+      if (finishing) {
+        const { pressed: past, message, hwnd, heard } = finishing;
+        finishing = undefined;
+        if (current.window.hwnd === hwnd && heard === hooks.heard?.() && current.elements.some((e) => isSwitchedOver(past, e))) return result('done', message);
+      }
 
       // What was planned ahead was planned for that window, and for what the user had said by then.
       if (plannedFor !== current.window.hwnd || plannedAfter !== hooks.heard?.()) planned = [];
@@ -511,14 +532,27 @@ export async function runDesktopAssistantAgent(
         if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
         continue;
       }
-      if (isSoAlready(action, current)) {
+      const undoes = wouldUndo(action, current, before);
+      if (!undoes && isSoAlready(action, current)) {
         planned = [];
-        if (soAlready++) return result('done', SAY.alreadySo);
+        if (soAlready++) return result('done', pressed.length ? SAY.alreadyDone : SAY.alreadySo);
         steps++;
         remember(label, 'not done: it is that way already, and pressing this would do the opposite. If that is what the user wanted, say so and finish.');
         continue;
       }
-      const undoes = wouldUndo(action, current, before);
+      // "Mute me", and the only button reads "Unmute" because they are muted: models press it.
+      if (!undoes && takesBack(action, current)) {
+        hooks.progress(label);
+        const wanted = await isAsked(action, current);
+        if (end.signal.aborted) return endedResult();
+        if (!wanted) {
+          planned = [];
+          if (soAlready++) return result('done', pressed.length ? SAY.alreadyDone : SAY.alreadySo);
+          steps++;
+          remember(label, 'not done: the user did not ask for this, it is the opposite. A button is named after what it does next, so what they want is probably the case already. If so, say so and finish.');
+          continue;
+        }
+      }
       if (undoes) {
         planned = [];
         if (!warned.has(undoes)) {
@@ -595,6 +629,9 @@ export async function runDesktopAssistantAgent(
           before = [...before, current].slice(-MAX_BEFORE);
           pressed = [...pressed, describeAgentAction(action, current, 'approval')].slice(-MAX_BEFORE);
           pressedAfter = hooks.heard?.();
+          const target = action.action === 'click' ? current.elements.find((e) => e.id === action.element) : undefined;
+          const message = action.action === 'click' ? oneLine(action.finish, MAX_MESSAGE_CHARS) : '';
+          if (target && message && !planned.length) finishing = { pressed: target, message, hwnd: current.window.hwnd, heard: plannedAfter };
         }
         if (outcome.note) planned = [];
         // Waiting for a turn is no sign of being stuck. Only the time limit ends it. One line is enough for all of it, so that the words already used stay in what the model sees.
