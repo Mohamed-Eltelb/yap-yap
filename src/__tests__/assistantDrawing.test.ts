@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canvasUnits, drawingActions, drawingChange, drawingControls, drawingFault, drawingMarks, drawPoints, emptyArea, onSurface, planWith, shapeStrokes, type DrawingMark, type DrawPoint } from '../services/providers/assistantDrawing';
+import { canvasUnits, drawingActions, drawingChange, drawingControls, drawingFault, drawingMarks, drawPoints, emptyArea, onSurface, planProblem, planWith, shapeStrokes, type DrawingMark, type DrawPoint } from '../services/providers/assistantDrawing';
 import { assistantToolReply } from '../services/providers/assistantTools';
 import { agentActionVerdict, parseAgentAction, type AgentObservation } from '../../electron/desktopAssistantAgentActions';
 
@@ -85,7 +85,17 @@ describe('a whole picture', () => {
     expect(marks.length).toBeLessThan(45);
     const [now, anew] = [painted([...made, ...marks]).seen, painted(drawingMarks(after, canvas, controls)!).seen];
     // Of half a million: single pixels next to a line.
-    expect(now.filter((color, i) => color !== anew[i]).length).toBeLessThan(250);
+    expect(now.filter((color, i) => color !== anew[i]).length).toBeLessThan(90);
+  });
+
+  it('tells the planner what is missing in its plan', () => {
+    const shape = { type: 'rectangle', points: [[1, 1], [9, 9]], color: 'e4' };
+    const problem = (plan: object) => planProblem(JSON.stringify(plan), controls);
+    expect(problem({ pencil: 'e1', fill: 'e2', line: 'e3', shapes: [shape] })).toBeUndefined();
+    expect(problem({ pencil: 'e1', fill: null, line: 'e3', shapes: [{ ...shape, color: null }] })).toBeUndefined();
+    expect(problem({ pencil: 'e1', line: 'e3', shapes: [shape] })).toContain('paint bucket');
+    expect(problem({ pencil: 'e1', fill: 'bucket', line: 'e3', shapes: [{ ...shape, color: 'e99' }] })).toContain('bucket, e99');
+    expect(planProblem('sorry', controls)).toContain('JSON');
   });
 
   it('sees whether the picture came out right, also when it lies a little beside its place', () => {

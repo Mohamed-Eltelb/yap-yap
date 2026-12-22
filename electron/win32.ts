@@ -16,6 +16,8 @@ type User32 = {
   SendMessageW: (hwnd: bigint, msg: number, wParam: number | bigint, lParam: number | bigint) => number | bigint;
   SetFocus: (hwnd: bigint) => number | bigint;
   GetAsyncKeyState: (key: number) => number;
+  GetLastInputInfo: (info: Buffer) => number;
+  GetTickCount: () => number;
   GetClipboardSequenceNumber: () => number;
   GetPhysicalCursorPos: (point: Buffer) => number;
   mouse_event: (flags: number, x: number, y: number, data: number, extra: number) => void;
@@ -52,6 +54,8 @@ function load(): User32 | null {
       ),
       SetFocus: lib.func('intptr_t __stdcall SetFocus(intptr_t hWnd)'),
       GetAsyncKeyState: lib.func('int16_t __stdcall GetAsyncKeyState(int vKey)'),
+      GetLastInputInfo: lib.func('int __stdcall GetLastInputInfo(void *info)'),
+      GetTickCount: koffi.load('kernel32.dll').func('uint32_t __stdcall GetTickCount()'),
       GetClipboardSequenceNumber: lib.func('uint32_t __stdcall GetClipboardSequenceNumber()'),
       GetPhysicalCursorPos: lib.func('int __stdcall GetPhysicalCursorPos(void *point)'),
       mouse_event: lib.func('void __stdcall mouse_event(uint32_t flags, uint32_t x, uint32_t y, uint32_t data, uintptr_t extra)'),
@@ -217,6 +221,17 @@ export function appWindowShown(windowId: string): boolean {
 export function releaseMouseButton(button: 'left' | 'right'): void {
   const [key, up] = button === 'left' ? [0x01, 0x0004] : [0x02, 0x0010];
   if (((load()?.GetAsyncKeyState(key) ?? 0) & 0x8000) !== 0) load()?.mouse_event(up, 0, 0, 0, 0);
+}
+
+/** When Windows last had input from the mouse or the keyboard, and the time now, both in milliseconds since it started. */
+export function lastInput(): { last: number; now: number } | undefined {
+  const api = load();
+  const info = Buffer.alloc(8);
+  info.writeUInt32LE(8, 0);
+  if (!api || !api.GetLastInputInfo(info)) return undefined;
+  const last = info.readUInt32LE(4);
+  // The clock starts over after 49 days.
+  return { last, now: last + ((api.GetTickCount() - last) >>> 0) };
 }
 
 /** Changes each time anything is put on the clipboard. */

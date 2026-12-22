@@ -259,6 +259,8 @@ describe('steps and replies', () => {
     expect(t.host.finish).not.toHaveBeenCalled();
     const stalled = t.step();
     await vi.advanceTimersByTimeAsync(24_000);
+    // Another two tries, as long as these.
+    await vi.advanceTimersByTimeAsync(90_000);
     expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('The AI took too long, so I stopped.');
     expect(t.of('agent-end')).toHaveLength(1);
     await t.decide({ action: 'click', element: 'e1' }, stalled);
@@ -268,7 +270,10 @@ describe('steps and replies', () => {
   it('stops when the owner has no answer', async () => {
     const t = setup();
     await t.begin();
-    await t.decide(undefined);
+    for (const _ of [1, 2, 3]) {
+      await t.decide(undefined);
+      await vi.advanceTimersByTimeAsync(2_500);
+    }
     expect(t.host.finish).toHaveBeenCalledExactlyOnceWith("I couldn't get an answer from the AI, so I stopped.");
   });
 });

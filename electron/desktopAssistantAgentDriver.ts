@@ -39,6 +39,8 @@ export type WindowsAgentDriverDeps = {
   letThrough?(on: boolean): void;
   /** Physical pixels. */
   cursor(): Point | undefined;
+  /** When Windows last had input from the mouse or the keyboard, and the time now. */
+  input?(): { last: number; now: number } | undefined;
   runScript?: RunScript;
   foreground?: () => string;
   /** Whether a window can be seen already. */
@@ -416,6 +418,8 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
   const release = deps.release ?? releaseMouseButton;
   /** Where the mouse was left. Undefined means nobody can tell, which counts as moved. */
   let leftAt = deps.cursor();
+  /** The last input that Windows knows of, right after a step of ours. Anything newer comes from the user. */
+  let ours = deps.input?.()?.last;
   /** How often the last step pressed the mouse, also when it was not finished. */
   let presses = 0;
   /** A window that has just come up, and may not have drawn anything yet. */
@@ -431,6 +435,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
     try {
       output = await run(mode, all, signal, onReady);
     } catch { /* handled below, like a script that printed nothing */ }
+    ours = deps.input?.()?.last;
     const lines = output.trim().split(/\r?\n/);
     const match = resultLine.exec(lines.at(-1) ?? '');
     const word = match?.[1] ?? '';
@@ -627,7 +632,7 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
         // What was drawn before it broke off is to be taken back as well.
         const lines = made.ok ? action.strokes.length : presses;
         if (lines) drawn.set(hwnd, (drawn.get(hwnd) ?? 0) + lines);
-        return made;
+        return made.ok || !presses ? made : { ...made, drew: presses };
       }
       case 'type': {
         // With nothing focused there is no telling where the text would go.
@@ -722,8 +727,14 @@ export function createWindowsAgentDriver(deps: WindowsAgentDriverDeps): AgentDri
       const now = deps.cursor();
       return !now || !leftAt || Math.abs(now.x - leftAt.x) > MOUSE_SLACK || Math.abs(now.y - leftAt.y) > MOUSE_SLACK;
     },
+    front: () => foreground(),
     resetMouse() {
       leftAt = deps.cursor();
+      ours = deps.input?.()?.last;
+    },
+    idle() {
+      const input = deps.input?.();
+      return input && { ms: input.now - input.last, since: input.last !== ours };
     },
   };
 }

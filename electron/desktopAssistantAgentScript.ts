@@ -128,9 +128,10 @@ public static class YapYapAgent {
       Pause(points.Length == 2 ? 30 : 12);
       for (int i = 2; i < points.Length; i += 2) {
         int fromX = points[i - 2], fromY = points[i - 1], x = points[i] - fromX, y = points[i + 1] - fromY;
-        int steps = Math.Max(1, Math.Max(Math.Abs(x), Math.Abs(y)) / 40);
+        // Paint leaves single pixels out of a slanted line when the mouse goes 40 pixels at a time, and colors run through them. With 16 it left out none.
+        int steps = Math.Max(1, (Math.Max(Math.Abs(x), Math.Abs(y)) + 15) / 16);
         for (int step = 1; step <= steps; step++)
-          if (!Reach(fromX + x * step / steps, fromY + y * step / steps, step == steps ? 10 : 3)) return false;
+          if (!Reach(fromX + (int)Math.Round((double)x * step / steps), fromY + (int)Math.Round((double)y * step / steps), step == steps ? 10 : 3)) return false;
       }
       return true;
     } finally { mouse_event(up, 0, 0, 0, UIntPtr.Zero); Pause(12); }

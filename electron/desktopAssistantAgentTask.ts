@@ -355,6 +355,8 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
         },
         userMovedMouse: () => used.userMovedMouse(),
         resetMouse: () => used.resetMouse(),
+        idle: () => used.idle?.(),
+        front: () => used.front?.() ?? '',
         act: async (action, observation, signal) => {
           if (signal.aborted || current !== task) return { ok: false, kind: 'failed', reason: 'Stopped.' };
           task.acting = true;

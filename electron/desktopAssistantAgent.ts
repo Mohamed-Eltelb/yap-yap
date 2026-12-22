@@ -16,7 +16,9 @@ import { agentQuestion, askedName, askedReply, askedStep, type AskedQuestion } f
 /** What had already happened when a step did not finish. */
 export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'opened' | 'unknown';
 /** `note`: it worked, but the model should know something about it. */
-export type AgentActResult = { ok: true; note?: string } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string; already?: AgentAlready };
+export type AgentActResult = { ok: true; note?: string } | { ok: false; kind: 'stale' | 'window' | 'moved' | 'failed'; reason: string; already?: AgentAlready;
+  /** How many lines of a drawing were begun before it broke off. The last one may be cut short. */
+  drew?: number };
 
 export type AgentStep = { action: string; outcome: string };
 
@@ -27,6 +29,10 @@ export type AgentDriver = {
   act(action: AgentAction, observation: AgentObservation, signal: AbortSignal): Promise<AgentActResult>;
   userMovedMouse(): boolean;
   resetMouse(): void;
+  /** The window in front right now. */
+  front?(): string;
+  /** How long the mouse and the keyboard have been left alone, and whether the user touched them since the last step. */
+  idle?(): { ms: number; since: boolean } | undefined;
   /** Starts whatever is slow the first time, without looking at a window or sending input. */
   warmUp?(): Promise<void>;
 };
@@ -82,10 +88,20 @@ const MAX_BEFORE = 10;
 const OBSERVE_RETRY_MS = 1_000;
 /** A step that a stop cut short has this long to say what it had already done. The driver needs up to half of it to let go of a button. */
 const LAST_WORD_MS = 1_000;
-const MAX_FAILURES_IN_A_ROW = 3;
+const MAX_FAILURES_IN_A_ROW = 8;
+/** The very same step may fail this often before it is no longer tried. */
+const MAX_SAME_FAILURE = 2;
+/** Several of these in a row are a bad moment or a slow connection. The task goes on after a short pause. */
+const PAUSE_MS = 1_000;
+const MAX_AI_TRIES = 3;
+const MAX_LOOKS = 5;
+/** How often a task that says it is done, or cannot be, is sent back to look again. */
+const MAX_SENT_BACK = 2;
+/** The user has to leave the mouse and the keyboard alone for this long before the task takes its window back. */
+export const AGENT_USER_IDLE_MS = 1_500;
 /** How often in a row a step may find that the window or the control is no longer the one it was decided for. */
-const MAX_CHANGES_IN_A_ROW = 3;
-const MAX_BAD_REPLIES_IN_A_ROW = 2;
+const MAX_CHANGES_IN_A_ROW = 9;
+const MAX_BAD_REPLIES_IN_A_ROW = 4;
 const MAX_MESSAGE_CHARS = 300;
 const MAX_ANSWER_CHARS = 2_000;
 const MAX_OUTCOME_CHARS = 200;
@@ -96,6 +112,8 @@ const SAY = {
   windowChanged: 'The window changed, so I stopped.',
   keptChanging: 'The screen kept changing, so I stopped.',
   leaveMouse: 'Please leave the mouse still so I can work',
+  comingBack: (app: string) => `I’ll go back to ${app} when you stop typing and moving the mouse`,
+  slowConnection: 'The AI isn’t answering, so I’m trying again',
   cancelledNoAnswer: "I didn't get an answer, so I cancelled. Nothing else was done.",
   blocked: "I never type into password or payment fields or into a terminal, so I stopped.",
   tooLong: 'This took too long, so I stopped.',
@@ -255,6 +273,10 @@ function forNow(planned: string | undefined, seen: AgentObservation): string | u
   return found.length === 1 ? JSON.stringify({ ...step, element: found[0].id }) : undefined;
 }
 
+/** Whether these steps are the rest of a drawing. */
+const draws = (planned: readonly string[]) => planned.some((step) => step.includes('"action":"draw"'));
+const controlOf = (id: string, seen: AgentObservation) => { const found = seen.elements.find((e) => e.id === id); return found && { kind: found.kind, name: found.name }; };
+
 type Raced<T> = { kind: 'ok'; value: T } | { kind: 'aborted'; late?: T } | { kind: 'timeout' } | { kind: 'threw' };
 type Looked = { observation: AgentObservation } | { result: AgentResult };
 
@@ -375,14 +397,14 @@ export async function runDesktopAssistantAgent(
   };
 
   const look = async (): Promise<Looked> => {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < MAX_LOOKS; attempt++) {
       const seen = await race((s) => driver.observe(s));
       if (seen.kind === 'aborted') return { result: endedResult() };
       if (seen.kind !== 'ok') return { result: result('failed', SAY.wentWrong) };
       // Yap Yap's own window may only be in front for a moment.
       if (seen.value && !(seen.value.own && attempt === 0)) return { observation: seen.value };
       // Nothing readable is in front: give the window a moment, once.
-      if (attempt === 0 && !(await sleep(OBSERVE_RETRY_MS))) return { result: endedResult() };
+      if (attempt < MAX_LOOKS - 1 && !(await sleep(OBSERVE_RETRY_MS))) return { result: endedResult() };
     }
     return { result: result('failed', SAY.cantReadWindow) };
   };
@@ -396,6 +418,19 @@ export async function runDesktopAssistantAgent(
       driver.resetMouse();
       if (!(await sleep(AGENT_MOUSE_STILL_MS))) return false;
     } while (driver.userMovedMouse());
+    startBudget();
+    return true;
+  };
+
+  /** Waits until the user has stopped working in the window they went to. False when the task ended meanwhile. */
+  const userIdle = async (app: string): Promise<boolean> => {
+    if (budgetUsedUp() || end.signal.aborted) return false;
+    pauseBudget();
+    for (let told = false; (driver.idle?.()?.ms ?? AGENT_USER_IDLE_MS) < AGENT_USER_IDLE_MS; told = true) {
+      if (!told) hooks.progress(SAY.comingBack(app), true);
+      if (!(await sleep(250))) return false;
+    }
+    driver.resetMouse();
     startBudget();
     return true;
   };
@@ -437,6 +472,22 @@ export async function runDesktopAssistantAgent(
     let soAlready = 0;
     /** The last press, when the model said that it completes the task. */
     let finishing: { pressed: AgentElement; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined } | undefined;
+    /** The window that the task works in. */
+    let home: { hwnd: string; process: string; app: string } | undefined;
+    /** A step of the task has just worked, so the window that is in front now is the one it leads to. */
+    let stepped = false;
+    /** Where that step ended, and the windows that were open before it. None of them comes to the front by itself. */
+    let landed: { hwnd?: string; opens: boolean; open: ReadonlySet<string> } | undefined;
+    let comebacks = 0;
+    /** On the way back to that window. Windows does not always let it come to the front at once. */
+    let returning = false;
+    const noticed = new Set<string>();
+    /** What did not work, and how often. */
+    const failedSteps = new Map<string, number>();
+    let sentBack = 0;
+    let redraws = 0;
+    /** What is left of a drawing that something interrupted, for when its window is in front again. */
+    let resume: { hwnd: string; steps: string[] } | undefined;
     /** The windows of the games the user wants played. They are not asked again at each turn. */
     const playing = new Set<string>();
 
@@ -450,6 +501,42 @@ export async function runDesktopAssistantAgent(
       }
       const current = observation;
 
+      const front = current.window;
+      const appOf = (hwnd: string) => current.windows.find((w) => w.hwnd === hwnd)?.app ?? front.process;
+      const since = driver.idle?.()?.since;
+      // A line in a drawing or a typed word opens no window, and one that was open already does not come up by itself.
+      if (stepped && since && home && landed && landed.hwnd !== front.hwnd && (!landed.opens || landed.open.has(front.hwnd)) && !current.own) stepped = false;
+      if (!home || stepped || front.hwnd === home.hwnd || (front.process === home.process && (front.dialog || !since))) {
+        returning = false;
+        if (stepped && !current.own) { home = { hwnd: front.hwnd, process: front.process, app: appOf(front.hwnd) }; comebacks = 0; }
+      } else if (plannedAfter === hooks.heard?.()) {
+        const back = current.windows.find((w) => w.hwnd === home!.hwnd);
+        if (!back) {
+          planned = [];
+          resume = undefined;
+          remember(`the window of ${home.app}`, 'It is gone. Open the app again if you still need it.');
+          home = undefined;
+        } else if ((current.own || since || returning) && comebacks++ < MAX_FAILURES_IN_A_ROW) {
+          // The user went to another window. The task goes on in its own one as soon as they have a free moment.
+          if (!(await userIdle(home.app))) return endedResult();
+          returning = true;
+          const went = await race((s) => driver.act({ action: 'switch_to', window: back.id }, current, s), undefined, LAST_WORD_MS);
+          if (went.kind === 'aborted') return endedResult();
+          if (went.kind === 'ok' && !went.value?.ok && !(await sleep(PAUSE_MS))) return endedResult();
+          observation = undefined;
+          continue;
+        } else if (!noticed.has(front.hwnd)) {
+          noticed.add(front.hwnd);
+          remember(`a window of ${appOf(front.hwnd)}`, `It came to the front by itself. You were working in ${home.app}. If it is in the way, close it, then go on there.`);
+        }
+      }
+      stepped = false;
+      if (resume && resume.hwnd === front.hwnd) {
+        planned = resume.steps;
+        plannedFor = front.hwnd;
+        resume = undefined;
+      }
+
       // The screen proves it, so nobody has to ask the model whether the press worked. Without a proof the model looks.
       if (finishing) {
         const { pressed: past, message, hwnd, heard } = finishing;
@@ -458,11 +545,17 @@ export async function runDesktopAssistantAgent(
       }
 
       // What was planned ahead was planned for that window, and for what the user had said by then.
-      if (plannedFor !== current.window.hwnd || plannedAfter !== hooks.heard?.()) planned = [];
+      // Talk does not interrupt a drawing: it is finished first, and what was said is dealt with then.
+      if (plannedFor !== current.window.hwnd || (plannedAfter !== hooks.heard?.() && !draws(planned))) planned = [];
       let reply = forNow(planned.shift(), current);
       const wasPlanned = reply !== undefined;
       if (reply === undefined) {
-        const decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
+        let decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
+        for (let attempt = 1; attempt < MAX_AI_TRIES && (decided.kind === 'timeout' || (decided.kind === 'ok' && typeof decided.value !== 'string')); attempt++) {
+          hooks.progress(SAY.slowConnection);
+          if (!(await sleep(PAUSE_MS * attempt))) return endedResult();
+          decided = await race((s) => hooks.decide(task, history.slice(-MAX_HISTORY), current, s), AGENT_DECISION_MS);
+        }
         if (decided.kind === 'aborted') return endedResult();
         if (decided.kind === 'timeout') return result('failed', SAY.slowAi);
         if (decided.kind === 'threw') return result('failed', SAY.wentWrong);
@@ -495,6 +588,17 @@ export async function runDesktopAssistantAgent(
       }
 
       if (action.action === 'done') {
+        // Nothing the user asked for is given up at the first obstacle, or called done right after something went wrong.
+        const before = history.at(-1);
+        const wrong = before && /^(?:failed|interrupted|another window|the screen changed)/.test(before.outcome);
+        if (steps && (wrong || (action.reached === false && !before?.action.startsWith('Drawing'))) && sentBack < MAX_SENT_BACK) {
+          sentBack++;
+          steps++;
+          remember('tried to finish', action.reached === false
+            ? 'not finished: what the user wants is not there yet. Try another way: another control or menu, the keyboard, the search of the app, or look it up. Finish only when no way is left.'
+            : `not finished: the last step did not work. Look at the picture. If it shows that the user has what they want, finish again. If not, go on.`);
+          continue;
+        }
         // Without a step before it, this is the answer to a question, and may need more than a line.
         const last = result('done', (steps ? oneLine(action.message, MAX_MESSAGE_CHARS) : severalLines(action.message)) || SAY.doneFallback);
         last.steps = ++steps;
@@ -612,14 +716,30 @@ export async function runDesktopAssistantAgent(
       // The first reason to end the task is kept, so a stop that came before the clock ran out still reads as a stop.
       budgetUsedUp();
       if (end.signal.aborted) return endedResult();
+      /** What is left of a drawing, with the line that broke off taken back. */
+      const later = (drew = 0): typeof resume => {
+        const rest = action.action === 'draw' ? [...(drew ? [JSON.stringify({ action: 'take_back', lines: 1 })] : []), JSON.stringify({ ...action, strokes: action.strokes.slice(Math.max(0, drew - 1)) })]
+          : action.action === 'click' && draws(planned) ? [JSON.stringify({ action: 'click', effect: action.effect, risky: false, control: controlOf(action.element, current) })]
+          : action.action === 'take_back' && draws(planned) ? [reply!] : [];
+        return rest.length ? { hwnd: current.window.hwnd, steps: [...rest, ...planned] } : undefined;
+      };
       if (driver.userMovedMouse()) {
         // Nothing was sent. The user may have changed something, so the next step starts from a new look.
+        resume = later();
         planned = [];
         if (!(await mouseStill())) return endedResult();
         continue;
       }
       // It would draw the same thing over and over. What is there now stays.
-      if (action.action === 'take_back' && history.filter((step) => step.action.startsWith('Taking back the drawing')).length >= MAX_REDRAWS) return result('failed', SAY.repeatedFailure);
+      if (action.action === 'take_back' && !action.lines && ++redraws > MAX_REDRAWS) return result('failed', SAY.repeatedFailure);
+      const same = `${current.window.hwnd} ${describeAgentAction(action, current, 'approval')} ${'element' in action ? action.element : ''}${'x' in action ? `${Math.round(action.x / 10)},${Math.round(action.y / 10)}` : ''}`;
+      if ((failedSteps.get(same) ?? 0) >= MAX_SAME_FAILURE) {
+        planned = [];
+        steps++;
+        remember(label, 'failed: you tried exactly this before, and it failed each time. Do it another way.');
+        if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
+        continue;
+      }
       const acted = await race((s) => driver.act(action, current, s), undefined, LAST_WORD_MS);
       if (acted.kind === 'aborted') {
         const late = acted.late;
@@ -633,6 +753,10 @@ export async function runDesktopAssistantAgent(
       if (!outcome || typeof outcome !== 'object') return result('failed', SAY.wentWrong);
       if (outcome.ok) {
         failures = changes = 0;
+        stepped = true;
+        if (!current.own) home ??= { hwnd: front.hwnd, process: front.process, app: appOf(front.hwnd) };
+        landed = { hwnd: driver.front?.(), opens: !planned.length && !['draw', 'take_back', 'type', 'try_words', 'scroll'].includes(action.action), open: new Set(action.action === 'open_app' || action.action === 'switch_to' ? [] : current.windows.map((w) => w.hwnd).filter((hwnd) => hwnd !== current.window.hwnd)) };
+        if (action.action !== 'wait_for_change' && action.action !== 'take_back') failedSteps.clear();
         already = undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
         if (action.action === 'try_words') playing.add(current.window.hwnd);
@@ -660,6 +784,7 @@ export async function runDesktopAssistantAgent(
         if (last.length === MAX_SAME_STEPS && last.every((step) => step.action === label)) return result('failed', SAY.repeatedFailure);
         continue;
       }
+      if (outcome.kind === 'moved' || outcome.kind === 'window') resume = later(outcome.drew);
       planned = [];
       already = outcome.already ?? already;
       const reason = oneLine(outcome.reason, MAX_OUTCOME_CHARS - 40);
@@ -669,18 +794,21 @@ export async function runDesktopAssistantAgent(
         continue;
       }
       if (outcome.kind === 'window') {
-        // An app that opens late must not end the task, but text that went half into one window must.
-        if (outcome.already || ++changes > MAX_CHANGES_IN_A_ROW) return result('stopped', SAY.windowChanged);
-        remember(label, `another window came to the front, look again: ${reason}`);
+        // An app that opens late, or the user who looks something up, must not end the task.
+        if (++changes > MAX_CHANGES_IN_A_ROW) return result('stopped', SAY.windowChanged);
+        remember(label, outcome.already ? `another window came to the front in the middle of it: ${withAlready(reason, outcome.already)} Read what is there before you go on.` : `another window came to the front, look again: ${reason}`);
+        if (changes >= 3 && !(await sleep(PAUSE_MS))) return endedResult();
         continue;
       }
       if (outcome.kind === 'stale') {
         // Every try can lead to a question, so one restless button must not ask again and again.
         if (++changes > MAX_CHANGES_IN_A_ROW) return result('stopped', SAY.keptChanging);
         remember(label, `the screen changed, look again: ${reason}`);
+        if (changes >= 3 && !(await sleep(PAUSE_MS))) return endedResult();
         continue;
       }
       // Say what went wrong and let the model try another way, up to a limit.
+      failedSteps.set(same, (failedSteps.get(same) ?? 0) + 1);
       remember(label, `failed: ${reason}`);
       if (++failures >= MAX_FAILURES_IN_A_ROW) return result('failed', SAY.repeatedFailure);
     }

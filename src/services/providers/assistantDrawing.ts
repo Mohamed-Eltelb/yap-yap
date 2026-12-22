@@ -82,6 +82,12 @@ export function shapeStrokes(shape: unknown): DrawStroke[] | undefined {
   }
 }
 
+/** A little longer at both ends, so that no color gets through where it meets the edge. */
+function reaching([[x1, y1], [x2, y2]]: DrawPoint[]): DrawPoint[] {
+  const by = 0.7 / (Math.hypot(x2 - x1, y2 - y1) || 1);
+  return [[x1 + (x1 - x2) * by, y1 + (y1 - y2) * by], [x2 + (x2 - x1) * by, y2 + (y2 - y1) * by]];
+}
+
 // --- Planning a whole picture -------------------------------------------------------------------------------------------
 
 /**
@@ -90,10 +96,11 @@ export function shapeStrokes(shape: unknown): DrawStroke[] | undefined {
  */
 export const DRAWING_PROMPT = [
   'You design a picture that Yap Yap then draws in a paint app. The input is JSON: draw (what to draw), asked (the words of the user, who can also have asked for other things than the picture), canvas (its width and height), and controls (what can be pressed in the app).',
-  'Reply with one JSON object and nothing else: {"pencil":"id","fill":"id","line":"id","shapes":[{"type":"polygon","points":[[0,0],[10,0],[10,10]],"color":"id"}]}',
+  'Reply with one JSON object and nothing else: {"pencil":"id","fill":"id","outline":"id","shapes":[{"type":"polygon","points":[[0,0],[10,0],[10,10]],"color":"id"}]}',
   'With before and change in the input, before is your last design of the picture. Do what change says, and all that asked wants in the picture, and keep everything else exactly as it was. Reply with the whole new design.',
+  'With problem in the input, that is what was wrong with your last reply. Put it right.',
   'pencil: the id of the tool that draws a thin line wherever the mouse goes: the pencil, or else a thin brush. Never a tool for one kind of shape, such as a line, a curve or a polygon. fill: the id of the paint bucket, which fills an area with one click, null when there is none. It is not the setting that gives new shapes a filling.',
-  'shapes: from back to front. A later shape covers what is behind it, as with paper cut-outs. So draw every thing whole, and put what is in front after it. color: the id of its color, null when it only has an outline. line, next to pencil: the id of the color of all outlines, usually black, never white. A shape with an outline in another color gets a line of its own.',
+  'shapes: from back to front. A later shape covers what is behind it, as with paper cut-outs. So draw every thing whole, and put what is in front after it. color: the id of its color, null when it only has an outline. outline, next to pencil: the id of the color that all lines are drawn in, usually black, never white, and never a tool. A shape whose lines have another color gets an outline of its own.',
   'Types: "polygon" with its corners in order. "rectangle" and "ellipse" with two opposite corners. "line" through all its points, not closed and without color. "board", a surface of squares in two colors, with its four corners in order around it, "rows", "columns" and "color2"; it comes out in true perspective. In 3D its far edge is higher up and clearly shorter than its near edge, or it stands on one corner; never a rectangle. A board that is a solid thing, as every chess board in 3D, also gets "depth", its thickness, usually 40, and "side", the id of the color of its sides. The sides that can be seen are worked out from that, so never add shapes for them.',
   'Points run from [0,0] at the top left to [width,height] at the bottom right, in equal units both ways, so a circle is as wide as it is high. Use most of the canvas, and leave a margin of a twentieth.',
   'Something in 3D is made of its visible faces. Faces that touch share the same corner points. The far side is narrower and higher up. A flat box seen from the front and above on a canvas of 1000 by 500: top face [[250,100],[750,100],[950,350],[50,350]], front face [[50,350],[950,350],[950,410],[50,410]]. A pattern lies on the top face and gets its corners.',
@@ -173,7 +180,7 @@ function visibleParts(line: DrawStroke, over: readonly DrawPoint[][]): DrawStrok
 }
 
 function layerOf(shape: Record<string, unknown>, place: (point: DrawPoint) => DrawPoint, control: (id: unknown) => string | undefined, black: string): Layer | undefined {
-  const line = control(shape.line) ?? black;
+  const line = control(shape.outline ?? shape.line) ?? black;
   const color = control(shape.color);
   if (shape.type === 'board') {
     const lines = shapeStrokes({ ...shape, type: 'grid' });
@@ -187,7 +194,9 @@ function layerOf(shape: Record<string, unknown>, place: (point: DrawPoint) => Dr
       const cell = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => place(at((column + u) / columns, (row + v) / rows)));
       return { corners: cell, color: (row + column) % 2 ? second : color };
     }).filter((area): area is { corners: DrawPoint[]; color: string } => area.color !== undefined);
-    return { lines: lines.map((stroke) => stroke.map(place)), line, areas, covers: [corners.map(place)] };
+    // The lines inside it run a little over its edge.
+    const inner = (i: number) => (i <= rows ? i > 0 && i < rows : i > rows + 1 && i < rows + 1 + columns);
+    return { lines: lines.map((stroke, i) => (inner(i) ? reaching(stroke.map(place)) : stroke.map(place))), line, areas, covers: [corners.map(place)] };
   }
   const strokes = shape.type === 'line' || shape.type === 'polygon' || shape.type === 'rectangle' || shape.type === 'ellipse' ? shapeStrokes(shape) : undefined;
   if (!strokes) return undefined;
@@ -358,7 +367,7 @@ function fitted(points: readonly DrawPoint[], width: number, height: number): (p
   return ([x, y]) => [dx + scale * (x - left), dy + scale * (y - top)];
 }
 
-const PLAN_CONTROLS = ['pencil', 'fill', 'color', 'color2', 'side', 'line'];
+const PLAN_CONTROLS = ['pencil', 'fill', 'color', 'color2', 'side', 'line', 'outline'];
 /** The same plan with every control under its name in place of its id, or the other way round. An id is only good for one look. */
 export function planWith(plan: string, controls: readonly Control[], as: 'id' | 'name'): string {
   const [from, to] = as === 'id' ? (['name', 'id'] as const) : (['id', 'name'] as const);
@@ -368,9 +377,25 @@ export function planWith(plan: string, controls: readonly Control[], as: 'id' | 
   } catch { return plan; }
 }
 
+/** What the planner should put right, in words for it. Undefined when every tool and color of the plan is there. */
+export function planProblem(plan: string, controls: readonly Control[]): string | undefined {
+  const unknown = new Set<string>();
+  let colored = false;
+  let read: Record<string, unknown>;
+  try {
+    read = JSON.parse(plan.slice(plan.indexOf('{'), plan.lastIndexOf('}') + 1), (key, value: unknown) => {
+      if (PLAN_CONTROLS.includes(key) && typeof value === 'string' && !controls.some((one) => one.id === value || one.name.toLowerCase() === value.toLowerCase())) unknown.add(value);
+      if (['color', 'color2', 'side'].includes(key) && value) colored = true;
+      return value;
+    }) as Record<string, unknown>;
+  } catch { return 'It was no JSON object.'; }
+  if (unknown.size) return `Not among the ids in controls: ${[...unknown].slice(0, 10).join(', ')}.`;
+  return colored && !read?.fill ? 'Its shapes have colors, but "fill" does not name the paint bucket, so nothing would be colored.' : undefined;
+}
+
 /** A board that is a solid thing, with the sides that can be seen from above behind it: those under the edges that face down. */
 function withSides(shape: unknown): unknown[] {
-  const { type, points, depth: thick, side, line } = (shape ?? {}) as Record<string, unknown>;
+  const { type, points, depth: thick, side, line, outline = line } = (shape ?? {}) as Record<string, unknown>;
   const depth = number(thick) ? thick : 0;
   const corners = type === 'board' && depth > 0 ? drawPoints(points) : undefined;
   if (corners?.length !== 4 || side === undefined || side === null) return [shape];
@@ -381,7 +406,7 @@ function withSides(shape: unknown): unknown[] {
     if (Math.abs(x2 - x1) < 1) return [];
     // Seen from the middle of the board, the edge is further down.
     const edge = y1 + ((across - x1) * (y2 - y1)) / (x2 - x1);
-    return edge > middle ? [{ type: 'polygon', points: [[x1, y1], [x2, y2], [x2, y2 + depth], [x1, y1 + depth]], color: side, line }] : [];
+    return edge > middle ? [{ type: 'polygon', points: [[x1, y1], [x2, y2], [x2, y2 + depth], [x1, y1 + depth]], color: side, outline }] : [];
   });
   return [...sides, shape];
 }
@@ -394,8 +419,8 @@ function laidOut(plan: string, canvas: DrawingCanvas, controls: readonly Control
   const control = (id: unknown) => (typeof id === 'string' ? controls.find((one) => one.id === id) ?? controls.find((one) => one.name.toLowerCase() === id.toLowerCase()) : undefined)?.id;
   const pencil = control(read.pencil);
   const fill = control(read.fill);
-  const black = (read.shapes as (Record<string, unknown> | null)[]).map((shape) => control(shape?.line)).find((id) => id !== undefined);
-  const outline = control(read.line) ?? black;
+  const black = (read.shapes as (Record<string, unknown> | null)[]).map((shape) => control(shape?.outline ?? shape?.line)).find((id) => id !== undefined);
+  const outline = control(read.outline ?? read.line) ?? black;
   if (!pencil || !outline) return undefined;
   // Some plans say corners where they mean points.
   const given = (read.shapes as unknown[]).map((shape) => (shape && typeof shape === 'object' && 'corners' in shape && !('points' in shape) ? { ...shape, points: shape.corners } : shape));
@@ -412,7 +437,7 @@ function laidOut(plan: string, canvas: DrawingCanvas, controls: readonly Control
   const byLine = new Map<string, DrawStroke[]>();
   layers.forEach(({ lines, line }, i) => {
     const over = layers.slice(i + 1).flatMap(({ covers }) => covers);
-    const visible = lines.flatMap((stroke) => visibleParts(stroke, over)).map((stroke) => stroke.map(([x, y]): DrawPoint => [Math.round(x), Math.round(y)]));
+    const visible = lines.flatMap((stroke) => visibleParts(stroke, over)).map((stroke) => stroke.map(([x, y]): DrawPoint => [Math.round(x * 10) / 10, Math.round(y * 10) / 10]));
     if (visible.length) byLine.set(line, [...(byLine.get(line) ?? []), ...visible]);
   });
   if (!byLine.size) return undefined;
@@ -488,7 +513,15 @@ export function drawingChange(made: readonly DrawingMark[], before: string, afte
   for (const stroke of [...old.byLine.values()].flat()) {
     let part: DrawPoint[] = [];
     let color = '';
-    const end = () => { if (part.length > 1) marks.push({ tool: 'line', color: nameOf(controls, color), stroke: part.map(([x, y]): DrawPoint => [Math.round(x), Math.round(y)]) }); part = []; };
+    // A little wider than the line, because the same slanted line takes other pixels when it begins elsewhere.
+    const end = () => {
+      if (part.length > 1) {
+        const [[x1, y1], [x2, y2]] = [part[0], part.at(-1)!];
+        const long = Math.hypot(x2 - x1, y2 - y1) || 1;
+        for (const by of [0, 0.7, -0.7]) marks.push({ tool: 'line', color: nameOf(controls, color), stroke: part.map(([x, y]): DrawPoint => [x + (by * (y1 - y2)) / long, y + (by * (x2 - x1)) / long]) });
+      }
+      part = [];
+    };
     for (const { at } of samples(stroke)) {
       if (on(stay, at)) { end(); continue; }
       const now = colorAt(next.layers, at);

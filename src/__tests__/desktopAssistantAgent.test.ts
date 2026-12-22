@@ -69,7 +69,9 @@ function setup(script: Decide[], o: Setup = {}) {
   } as MockOf<AgentDriver>;
   const hooks = {
     decide: vi.fn(async (_task: string, steps: AgentStep[], _o: AgentObservation, signal: AbortSignal) => {
-      const reply = script[next++];
+      // A task that is sent back to look again says the same once more.
+      const last = script.at(-1);
+      const reply = next < script.length || typeof last !== 'string' || !last.includes('"done"') ? script[next++] : last;
       return typeof reply === 'function' ? reply(signal, steps) : reply;
     }),
     asked: vi.fn(async (_question: AskedQuestion, _s: AbortSignal): Promise<string | undefined> => ASKED),
@@ -79,14 +81,21 @@ function setup(script: Decide[], o: Setup = {}) {
     now: () => Date.now(),
     ...o.hooks,
   } as MockOf<Required<AgentHooks>>;
-  const run = () => runDesktopAssistantAgent('do it', driver, hooks, signal);
-  return { control, driver, hooks, run };
+  const begin = () => runDesktopAssistantAgent('do it', driver, hooks, signal);
+  /** Until the end, with the clock going on during its pauses. */
+  const run = async () => {
+    let ended = false;
+    const promise = begin().finally(() => { ended = true; });
+    for (let i = 0; i < 2000 && !ended; i++) await vi.advanceTimersByTimeAsync(i < 50 ? 0 : 250);
+    return promise;
+  };
+  return { control, driver, hooks, run, begin };
 }
 
 /** Starts the run and lets pending microtasks and timers settle, so a test can look at a task still in flight. */
-async function start(t: { run: () => Promise<AgentResult> }) {
+async function start(t: { begin: () => Promise<AgentResult> }) {
   let result: AgentResult | undefined;
-  const promise = t.run().then((r) => (result = r));
+  const promise = t.begin().then((r) => (result = r));
   await vi.advanceTimersByTimeAsync(0);
   return { promise, settled: () => result !== undefined };
 }
@@ -103,6 +112,81 @@ afterEach(() => {
   expect(vi.getTimerCount()).toBe(0);
   expect(liveListeners.size).toBe(0);
   vi.useRealTimers();
+});
+
+describe('keeping at it', () => {
+  const windows = [{ id: 'w1', hwnd: '1', app: 'Paint' }, { id: 'w2', hwnd: '2', app: 'Chrome' }];
+  const at = (hwnd: string, more: Partial<AgentObservation> = {}): AgentObservation => ({ ...page, window: { hwnd, title: '', process: hwnd === '1' ? 'mspaint' : 'chrome' }, windows, ...more });
+  const paint = { elements: ['Pencil', 'Black'].map((name, i) => el({ id: `e${i + 1}`, name })), screenshot: { pngDataUrl: '', width: 800, height: 600, window: { left: 0, top: 0, right: 800, bottom: 600 } } };
+  const acts = (t: { driver: { act: { mock: { calls: [AgentAction, ...unknown[]][] } } } }) => t.driver.act.mock.calls.map(([action]) => action.action === 'switch_to' ? `to ${action.window}` : action.action === 'draw' ? `draw ${action.strokes.length}` : action.action === 'take_back' ? `back ${action.lines}` : action.action);
+
+  it('goes back to its own window when the user went to another one, once they have a free moment', async () => {
+    let front = '1';
+    let idle = 0;
+    const act = vi.fn<AgentDriver['act']>(async (action) => { if (action.action === 'switch_to') front = '1'; return { ok: true }; });
+    const observe = vi.fn(async () => { if (observe.mock.calls.length === 3) front = '2'; return at(front); });
+    const t = setup([SAFE, SAFE, SAFE, done('ok')], { driver: { act, observe, idle: () => ({ ms: (idle += 100), since: true }), front: () => '1' } });
+    await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+    expect(acts(t)).toEqual(['click', 'click', 'to w1', 'click']);
+    expect(t.hooks.progress).toHaveBeenCalledWith(expect.stringContaining('go back to Paint'), true);
+    // The model is never shown the user's other window.
+    expect(t.hooks.decide.mock.calls.every(([, , seen]) => seen.window.hwnd === '1')).toBe(true);
+  });
+
+  it('tries again when Windows does not let it back at once', async () => {
+    let front = '1';
+    let left = 3;
+    let since = true;
+    const act = vi.fn<AgentDriver['act']>(async (action) => { since = false; if (action.action !== 'switch_to') return { ok: true }; if (--left) return { ok: false, kind: 'failed', reason: 'x' }; front = '1'; return { ok: true }; });
+    const observe = vi.fn(async () => { if (observe.mock.calls.length === 2) { front = '2'; since = true; } return at(front); });
+    const t = setup([SAFE, SAFE, done('ok')], { driver: { act, observe, idle: () => ({ ms: 9_000, since }), front: () => '1' } });
+    await t.run();
+    expect(acts(t)).toEqual(['click', 'to w1', 'to w1', 'to w1', 'click']);
+  });
+
+  it('stays with a window that its own step opened, or that came up by itself, and says so', async () => {
+    const own = setup([SAFE, SAFE, done('ok')], { driver: { observe: vi.fn<AgentDriver['observe']>().mockResolvedValueOnce(at('1')).mockResolvedValue(at('2')), front: () => '2', idle: () => ({ ms: 0, since: true }) } });
+    await own.run();
+    expect(acts(own)).toEqual(['click', 'click']);
+    const popup = setup([SAFE, '{"action":"wait","seconds":1}', SAFE, done('ok')], { driver: { observe: vi.fn<AgentDriver['observe']>().mockResolvedValueOnce(at('1')).mockResolvedValueOnce(at('1')).mockResolvedValue(at('2')), idle: () => ({ ms: 0, since: false }) } });
+    await popup.run();
+    expect(acts(popup)).toEqual(['click', 'click']);
+    expect(popup.hooks.decide.mock.calls[2][1].at(-1)).toMatchObject({ action: 'a window of Chrome', outcome: expect.stringContaining('You were working in Paint') });
+  });
+
+  it('goes on with a drawing where it was interrupted', async () => {
+    const line = (x: number) => [[x, 10], [x, 90]];
+    const plan = JSON.stringify({ action: 'click', element: 'e1', next: [{ action: 'draw', strokes: [1, 2, 3, 4].map(line) }, { action: 'click', element: 'e2' }, { action: 'draw', strokes: [line(5)] }] });
+    let front = '1';
+    const act = vi.fn<AgentDriver['act']>(async (action) => {
+      if (action.action === 'switch_to') front = '1';
+      if (action.action !== 'draw' || action.strokes.length !== 4) return { ok: true };
+      front = '2';
+      return { ok: false, kind: 'window', reason: 'x', already: 'clicked', drew: 3 };
+    });
+    let heard: AgentHeard[] = [];
+    const t = setup([plan, done('ok')], { driver: { act, observe: vi.fn(async () => at(front, paint)), idle: () => ({ ms: 9_000, since: true }) }, hooks: { heard: vi.fn(() => heard) } });
+    void Promise.resolve().then(() => { heard = []; });
+    await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+    // The third line may be cut short, so it is taken back and drawn again.
+    expect(acts(t)).toEqual(['click', 'draw 4', 'to w1', 'back 1', 'draw 2', 'click', 'draw 1']);
+  });
+
+  it('does not call it done, or give up, right after something went wrong', async () => {
+    const act = vi.fn<AgentDriver['act']>().mockResolvedValueOnce({ ok: false, kind: 'failed', reason: 'covered' }).mockResolvedValue({ ok: true });
+    const t = setup([SAFE, done('ok'), SAFE, done('ok')], { driver: { act } });
+    await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+    expect(act).toHaveBeenCalledTimes(2);
+    expect(t.hooks.decide.mock.calls[2][1].at(-1)!.outcome).toContain('the last step did not work');
+    const lost = setup([SAFE, '{"action":"done","message":"I cannot find it","reached":false}', SAFE, done('ok')]);
+    await expect(lost.run()).resolves.toMatchObject({ outcome: 'done', message: 'ok' });
+    // Not for ever, and an answer without a step stands.
+    const never = setup([SAFE, ...Array<Decide>(5).fill('{"action":"done","message":"It is not there.","reached":false}')]);
+    await expect(never.run()).resolves.toMatchObject({ message: 'It is not there.' });
+    expect(never.hooks.decide).toHaveBeenCalledTimes(4);
+    const answer = setup(['{"action":"done","message":"No idea.","reached":false}']);
+    await expect(answer.run()).resolves.toMatchObject({ message: 'No idea.', steps: 1 });
+  });
 });
 
 describe('a press that would undo an earlier one', () => {
@@ -322,8 +406,8 @@ describe('runDesktopAssistantAgent', () => {
       expect(t.hooks.ask).not.toHaveBeenCalled();
       expect(t.driver.act).not.toHaveBeenCalled();
       expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: 'Pressing Enter in Explorer', outcome: expect.stringMatching(/^failed: .*click it in File Explorer/) }]);
-      const stubborn = setup(Array(5).fill('{"action":"keys","combo":"enter"}'), { observation: explorer });
-      expect(await stubborn.run()).toMatchObject({ outcome: 'failed', steps: 3 });
+      const stubborn = setup(Array(15).fill('{"action":"keys","combo":"enter"}'), { observation: explorer });
+      expect(await stubborn.run()).toMatchObject({ outcome: 'failed', steps: 8 });
     });
 
     it('never acts on a blocked step', async () => {
@@ -463,11 +547,11 @@ describe('runDesktopAssistantAgent', () => {
   });
 
   describe('bad replies', () => {
-    it('retries a bad reply once, then stops', async () => {
-      const t = setup(['not json', 'still not json']);
+    it('retries a bad reply a few times, then stops', async () => {
+      const t = setup(Array(9).fill('not json'));
       const result = await t.run();
       expect(result.outcome).toBe('failed');
-      expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+      expect(t.hooks.decide).toHaveBeenCalledTimes(4);
       const secondSteps = t.hooks.decide.mock.calls[1][1];
       expect(secondSteps).toHaveLength(1);
       expect(secondSteps[0].outcome).toContain('The reply is not a JSON action');
@@ -530,36 +614,34 @@ describe('runDesktopAssistantAgent', () => {
     it('goes on after a step that the mouse cut short, and tells the model how far it got', async () => {
       const act = vi.fn<AgentDriver['act']>().mockResolvedValueOnce({ ok: false, kind: 'moved', reason: 'The mouse moved.', already: 'typed' }).mockResolvedValue({ ok: true });
       const t = setup([SAFE, done('ok')], { driver: { act } });
-      const run = await start(t);
-      await vi.advanceTimersByTimeAsync(700);
-      await expect(run.promise).resolves.toMatchObject({ outcome: 'done' });
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
       expect(t.hooks.decide.mock.calls[1][1][0].outcome).toBe('interrupted, the user moved the mouse: The mouse moved. Part of the text was already typed.');
     });
 
     const result = (kind: 'window' | 'stale', already?: 'typed') => ({ ok: false, kind, reason: 'Something is different', ...(already ? { already } : {}) }) as const;
 
-    it('looks again when the window changed before anything was sent, three times in a row at most', async () => {
+    it('looks again when the window changed before anything was sent, but not for ever', async () => {
       const late = setup([SAFE, done('ok')], { driver: { act: vi.fn<AgentDriver['act']>().mockResolvedValueOnce(result('window')).mockResolvedValue({ ok: true }) } });
-      await expect(late.run()).resolves.toMatchObject({ outcome: 'done', steps: 2 });
+      await expect(late.run()).resolves.toMatchObject({ outcome: 'done' });
       expect(late.hooks.decide.mock.calls[1][1][0].outcome).toBe('another window came to the front, look again: Something is different');
-      const t = setup(Array(9).fill(SAFE), { driver: { act: vi.fn(async () => result('window')) } });
-      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The window changed, so I stopped.', steps: 4 });
-      expect(t.driver.observe).toHaveBeenCalledTimes(4);
+      const t = setup(Array(20).fill(SAFE), { driver: { act: vi.fn(async () => result('window')) } });
+      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The window changed, so I stopped.', steps: 10 });
     });
 
     it('gives a control that keeps changing the same limit, so it cannot go on for ever', async () => {
       const t = setup(Array(15).fill(RISKY), { driver: { act: vi.fn(async () => result('stale')) } });
-      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The screen kept changing, so I stopped.', steps: 4 });
-      expect(t.hooks.asked).toHaveBeenCalledTimes(4);
+      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The screen kept changing, so I stopped.', steps: 10 });
       // Taking turns does not get around it, and a step that worked starts the count again.
-      const kinds: AgentActResult[] = [result('stale'), result('window'), result('stale'), { ok: true }, result('window'), result('stale'), result('window'), result('stale')];
-      const mixed = setup(Array(15).fill(SAFE), { driver: { act: vi.fn(async () => kinds.shift()!) } });
-      await expect(mixed.run()).resolves.toMatchObject({ outcome: 'stopped', steps: 8 });
+      const turns = Array.from({ length: 10 }, (_, i) => result(i % 2 ? 'stale' : 'window'));
+      const kinds: AgentActResult[] = [...turns.slice(1), { ok: true }, ...turns];
+      const mixed = setup(Array(25).fill(SAFE), { driver: { act: vi.fn(async () => kinds.shift()!) } });
+      await expect(mixed.run()).resolves.toMatchObject({ outcome: 'stopped', steps: 20 });
     });
 
-    it('ends when the window changed after part of a text went in', async () => {
-      const t = setup([SAFE, done('ok')], { driver: { act: vi.fn(async () => result('window', 'typed')) } });
-      await expect(t.run()).resolves.toEqual({ outcome: 'stopped', message: 'The window changed, so I stopped. Part of the text was already typed.', steps: 1, already: 'typed' });
+    it('has the model read what is there when the window changed after part of a text went in', async () => {
+      const t = setup([SAFE, SAFE, done('ok')], { driver: { act: vi.fn<AgentDriver['act']>().mockResolvedValueOnce(result('window', 'typed')).mockResolvedValue({ ok: true }) } });
+      await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
+      expect(t.hooks.decide.mock.calls[1][1][0].outcome).toMatch(/Part of the text was already typed\. Read what is there/);
     });
 
     it('tells the model when an opened app has not come to the front', async () => {
@@ -693,13 +775,13 @@ describe('runDesktopAssistantAgent', () => {
       expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('The button changed');
     });
 
-    it('records a failure with its reason and ends after three in a row', async () => {
+    it('records a failure with its reason, does not try the same a third time, and ends after a few', async () => {
       const act = vi.fn<AgentDriver['act']>(async () => ({ ok: false, kind: 'failed', reason: 'No such field' }));
-      const t = setup([SAFE, SAFE, SAFE, SAFE], { driver: { act } });
+      const t = setup(Array(12).fill(SAFE), { driver: { act } });
       const result = await t.run();
-      expect(result).toMatchObject({ outcome: 'failed', steps: 3 });
-      expect(act).toHaveBeenCalledTimes(3);
-      expect(t.hooks.decide).toHaveBeenCalledTimes(3);
+      expect(result).toMatchObject({ outcome: 'failed', steps: 8 });
+      expect(act).toHaveBeenCalledTimes(2);
+      expect(t.hooks.decide.mock.calls[3][1][2].outcome).toContain('another way');
       expect(t.hooks.decide.mock.calls[1][1][0].outcome).toContain('No such field');
       expect(t.hooks.decide.mock.calls[2][1]).toHaveLength(2);
     });
@@ -712,10 +794,11 @@ describe('runDesktopAssistantAgent', () => {
         .mockResolvedValueOnce(failed('b'))
         .mockResolvedValueOnce({ ok: true })
         .mockResolvedValue(failed('c'));
-      const t = setup(Array<Decide>(8).fill(SAFE), { driver: { act } });
+      const other = '{"action":"scroll","direction":"down"}';
+      const t = setup([SAFE, SAFE, other, ...Array<Decide>(12).fill(SAFE)], { driver: { act } });
       const result = await t.run();
-      expect(result.outcome).toBe('failed');
-      expect(act).toHaveBeenCalledTimes(6); // two, a success, then three in a row
+      expect(result).toMatchObject({ outcome: 'failed' });
+      expect(act).toHaveBeenCalledTimes(5); // two, a success, then two more before it is no longer tried
     });
 
     it('does not let a stale result reset the failure streak', async () => {
@@ -726,9 +809,8 @@ describe('runDesktopAssistantAgent', () => {
         .mockResolvedValueOnce(failed)
         .mockResolvedValueOnce({ ok: false, kind: 'stale', reason: 's' })
         .mockResolvedValue(failed);
-      const t = setup(Array<Decide>(8).fill(SAFE), { driver: { act } });
-      expect((await t.run()).outcome).toBe('failed');
-      expect(act).toHaveBeenCalledTimes(4);
+      const t = setup(Array<Decide>(12).fill(SAFE), { driver: { act } });
+      expect(await t.run()).toMatchObject({ outcome: 'failed' });
     });
 
     it('draws the same picture again only so often, and leaves the last one there', async () => {
@@ -743,7 +825,7 @@ describe('runDesktopAssistantAgent', () => {
       const reason = 'Part of the text was already typed: "Hel"';
       const already = 'typed' as const;
       const act = vi.fn<AgentDriver['act']>(async () => ({ ok: false, kind: 'failed', reason, already }));
-      const t = setup([SAFE, SAFE, SAFE], { driver: { act } });
+      const t = setup(Array(12).fill(SAFE), { driver: { act } });
       const result = await t.run();
       expect(result.outcome).toBe('failed');
       expect(result.message).toBe("That didn't work after a few tries, so I stopped. Part of the text was already typed.");
@@ -787,12 +869,10 @@ describe('runDesktopAssistantAgent', () => {
     it('fails with a message about the window when it stays unreadable', async () => {
       const observe = vi.fn<AgentDriver['observe']>(async () => undefined);
       const t = setup([done('ok')], { driver: { observe } });
-      const run = await start(t);
-      await vi.advanceTimersByTimeAsync(2_000);
-      const result = await run.promise;
+      const result = await t.run();
       expect(result.outcome).toBe('failed');
       expect(result.message).toMatch(/window/i);
-      expect(observe).toHaveBeenCalledTimes(2);
+      expect(observe).toHaveBeenCalledTimes(5);
       expect(t.hooks.decide).not.toHaveBeenCalled();
     });
 
@@ -980,10 +1060,13 @@ describe('runDesktopAssistantAgent', () => {
       await vi.advanceTimersByTimeAsync(AGENT_DECISION_MS - 1);
       expect(run.settled()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      await expect(run.promise).resolves.toEqual({ outcome: 'failed', message: 'The AI took too long, so I stopped.', steps: 0 });
       expect(decideSignal?.aborted).toBe(true);
       late?.(SAFE);
       await vi.advanceTimersByTimeAsync(0);
+      // It asks again, and gives up when there is still nothing.
+      await vi.advanceTimersByTimeAsync(2 * AGENT_DECISION_MS + 10_000);
+      await expect(run.promise).resolves.toMatchObject({ outcome: 'failed', steps: 0 });
+      expect(t.hooks.decide).toHaveBeenCalledTimes(3);
       expect(t.driver.act).not.toHaveBeenCalled();
     });
   });
@@ -1108,7 +1191,7 @@ describe('runDesktopAssistantAgent', () => {
       for (const script of [[SAFE, done('ok')], [RISKY], ['nope', 'nope'], ['{"action":"wait","seconds":1}', done('ok')]]) {
         const t = setup(script);
         const run = await start(t);
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(20_000);
         await run.promise;
         expect(vi.getTimerCount()).toBe(0);
         expect(liveListeners.size).toBe(0);

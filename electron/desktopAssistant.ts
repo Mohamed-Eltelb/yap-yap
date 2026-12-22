@@ -27,7 +27,7 @@ import { highlightGeometry } from './desktopAssistantHighlightGeometry';
 import { createDesktopAssistantOwnedClick, type DesktopAssistantOwnedButton } from './desktopAssistantOwnedClick';
 import { createDesktopAssistantControlClick, type DesktopAssistantClickTarget } from './desktopAssistantControlClick';
 import { nativeWindowId } from './windowFocus';
-import { cursorPosition, foregroundWindow, windowFrame } from './win32';
+import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask, isClearWord, type AgentView } from './desktopAssistantAgentTask';
@@ -189,6 +189,7 @@ export function createDesktopAssistant(deps: {
       pauseEscape: paused => deps.pauseEscape?.(paused),
       letThrough: on => { mouseAtWork = on; blocks.letThrough(on); syncMouse(); },
       cursor: cursorPosition,
+      input: lastInput,
     }),
     handBack: () => {
       if (!state || !session || !turnRequest || !overlay?.isVisible()) return;

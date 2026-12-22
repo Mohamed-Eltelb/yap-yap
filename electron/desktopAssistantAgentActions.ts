@@ -90,7 +90,8 @@ export type AgentAction = (
   | { action: 'keys'; combo: string; times?: number }
   | { action: 'scroll'; element?: string; direction: 'up' | 'down' }
   | { action: 'wait'; seconds: number }
-  | { action: 'done'; message: string; notes?: AgentNote[] }
+  /** `reached`: false when what the user asked for is not there. */
+  | { action: 'done'; message: string; reached?: boolean; notes?: AgentNote[] }
   /** The request is not about the screen, so the rest of Yap Yap answers it. */
   | { action: 'hand_over' }
   /** `title`: why it asks. `about`: elements to mark, which the user can choose from when there are several. */
@@ -512,7 +513,7 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       return { action: { action: 'hand_over', ...common } };
     case 'done': {
       const message = text('message', 'done', ANSWER_CHARS);
-      return 'error' in message ? message : { action: { action: 'done', message: message.value, ...notes(), ...common } };
+      return 'error' in message ? message : { action: { action: 'done', message: message.value, ...(typeof field('reached') === 'boolean' ? { reached: field('reached') as boolean } : {}), ...notes(), ...common } };
     }
     default: {
       const question = text('question', 'ask_user', 500);
