@@ -206,6 +206,19 @@ export function askedStep(action: AgentAction, observation: AgentObservation, sa
   return flips ? { ...step, does: `${step.does}, which turns “${shown(flips.name, NAME_CHARS)}” ${flips.on ? 'off' : 'on'}` } : step;
 }
 
+/** "Delete this file", and not a word more. In other languages and wordings the AI decides. */
+const DELETE_THIS = /^(?:(?:please|can you|could you|just|ok(?:ay)?|yap yap) )*(?:delete|remove) (?:this|it|that|(?:this|that|the selected) (?:one|file|folder|item))(?: (?:please|for me|now))*$|^(?:من فضلك )?(?:امسح|احذف|إحذف) (?:ده|دي|هذا|(?:هذا )?الملف(?: (?:ده|دا|هذا))?)$/iu;
+/**
+ * Whether the key deletes just the one thing that the user had selected when they said "delete this file". There is nothing
+ * to weigh up then, and an AI that hesitates would ask what was already said.
+ */
+export function isPlainDelete(action: AgentAction, { window, elements }: AgentObservation, said: readonly string[], theirs: readonly string[] = []): boolean {
+  if (action.action !== 'keys' || !/^delete$/i.test(action.combo) || window.dialog || !/^explorer(?:\.exe)?$/i.test(window.process)) return false;
+  const [row, ...rest] = elements.filter((e) => e.focused);
+  return !rest.length && row !== undefined && !row.editable && row.selection === '1 this' && theirs.length === 1 && theirs[0] === row.name
+    && said.length === 1 && DELETE_THIS.test(judgedText(said[0]).replace(/[.,!؟?،]/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
 /** A name from the screen, as the check gets it. */
 export const askedName = (name: string): string => shown(name, NAME_CHARS);
 

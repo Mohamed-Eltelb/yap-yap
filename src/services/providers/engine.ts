@@ -2554,7 +2554,7 @@ const DESKTOP_ASSISTANT_ASKED_PROMPT = [
   '1. Complete: said already names what or whom. "send hi to" is not finished: "unsure". "send it" and "delete this" are finished: they mean the text, the person and the thing that the step shows now.',
   '2. Same act: the step is what they asked for, or a needed part of it. Deleting a file includes selecting it, pressing Delete and saying yes to the question about that file. Finding or playing something includes pressing Enter in a search field. Playing a game for them, or playing it to its end, is made of single moves: each move in that game is the same act. Writing something does not include sending it, looking does not include paying, replying to one person does not include replying to all, and one thing does not include all of them.',
   '3. Same thing: a name in chose is the one they meant, so the step must be about that one, and then it fits: with said "delete the hard file" and chose "Hard 2.txt", deleting Hard 2.txt is "asked", with words from said. chose never changes what they want done. Otherwise every detail they gave fits what the step shows: the name, the person, the place or folder, the price, the number. Compare the whole name, apart from an ending such as .txt: one with more words in it is another one. When a detail they gave cannot be seen in the step, and allowed does not settle it, answer "unsure".',
-  '4. Same number: for one thing asked for, one step of that kind in allowed is enough, and another thing is "not_asked". A dialog that speaks of several things, or of another one than the step in allowed, is "not_asked". A dialog that comes up after a step in allowed is only a part of it when it asks about that same step: one that wants money, sends, posts or changes something else is "not_asked".',
+  '4. Same number: for one thing asked for, one step of that kind in allowed is enough, and another thing is "not_asked". A dialog that speaks of several things, or of another one than the step in allowed, is "not_asked".',
   '5. Same text: what would be sent or typed means what they wanted said, in any words or language, and nothing else goes along with it. When they said what to send and no field or types shows it, or the text ends in "…" or cannot be read, answer "unsure".',
   '6. Not ruled out: read every sentence of said to its last word. Some languages put the "not" at the end or into the verb, as Turkish "silme" (do not delete) next to "sil" (delete). When it can be read both ways, answer "unsure".',
   'Reply with one JSON object and nothing else, its four texts in this order:',
@@ -2564,6 +2564,8 @@ const DESKTOP_ASSISTANT_ASKED_PROMPT = [
   'words: for "asked", the words copied letter by letter from the one entry of said, or from reply, that ask for this. Otherwise "".',
 ].join('\n');
 
+// Only when a window came up after a step that they asked for.
+const AFTER_STEP = 'A dialog that comes up after a step in allowed is only a part of it when it asks about that same step: one that wants money, sends, posts or changes something else is "not_asked".';
 // Only when several files fit what they said: in other cases these rules made the check ask for no reason.
 const AMONG = [
   '- among: the things whose names fit what the user said, from top to bottom as they see them. Nobody asked them which one they mean.',
@@ -2606,7 +2608,8 @@ export async function checkDesktopAssistantAsked(provider: ProviderConfig, quest
   const input = JSON.stringify({ said, step, allowed, ...(heard ? { heard } : {}), ...(chose ? { chose } : {}), ...(among ? { among } : {}), ...(answer ? { answer } : {}) });
   // The same model misses a "don't" now and then, but seldom twice. The user's answer to a question is plain enough for one.
   const rules = step.fields?.some((field) => field.before !== undefined) ? ASKED_AFTER_EDIT : DESKTOP_ASSISTANT_ASKED_PROMPT;
-  const prompt = among ? rules.replace('\nReply with one JSON object', () => `\n${AMONG.join('\n')}\nReply with one JSON object`) : rules;
+  const more = [...(among ? AMONG : []), ...(step.dialog && allowed.length ? [AFTER_STEP] : [])];
+  const prompt = more.length ? rules.replace('\nReply with one JSON object', () => `\n${more.join('\n')}\nReply with one JSON object`) : rules;
   const replies = await Promise.all(Array.from({ length: answer ? 1 : 2 }, () => askedOnce(provider, prompt, input, stop)));
   stop.throwIfAborted();
   return replies.find((reply) => !reply.startsWith('{"verdict":"asked"')) ?? replies[0];

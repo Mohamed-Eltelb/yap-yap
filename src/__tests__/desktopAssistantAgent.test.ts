@@ -566,6 +566,19 @@ describe('deleting one of several', () => {
     if (other) expect(asked.mock.calls.at(-1)![0].chose).toEqual(['Hard.txt']);
   });
 
+  it.each([['Delete this file.', 1, 0], ['Please delete it', 1, 0], ['امسح الملف ده', 1, 0], ['Delete this file but not yet', 0, 1], ['Do not delete this file', 0, 1], ['Delete Hard', 0, 1]])('needs no opinion of the AI for a plain "%s"', async (task, acts, asks) => {
+    const t = setup([del, done('ok')], { task, driver: { observe: looks(picked('List.txt')) }, hooks: { asked: vi.fn(async () => NOT_ASKED) } });
+    await t.run();
+    expect([t.driver.act.mock.calls.length, t.hooks.ask.mock.calls.length]).toEqual([acts, asks]);
+  });
+
+  it('still checks a plain “delete this” when another file is selected by then', async () => {
+    const t = setup([click('e2'), del, done('ok')], { task: 'Delete this file', driver: { observe: looks(picked('List.txt'), picked('Hard.txt')) }, hooks: { asked: vi.fn(async () => NOT_ASKED) } });
+    t.hooks.decide.mockReset().mockResolvedValueOnce(JSON.stringify({ action: 'wait', seconds: 0 })).mockResolvedValueOnce(del).mockResolvedValue(done('ok'));
+    await t.run();
+    expect(t.hooks.ask).toHaveBeenCalledTimes(1);
+  });
+
   it('never loses a file for good because the AI calls the press harmless', async () => {
     const run = async (name: string, english: string) => {
       const up: AgentObservation = { ...page, window: { hwnd: '7', title: 'Usuń plik', process: 'explorer', dialog: true }, elements: [el({ id: 'e1', kind: 'Text', name: 'Czy na pewno chcesz trwale usunąć ten plik? Hello' }), el({ id: 'e2', kind: 'Button', name })] };

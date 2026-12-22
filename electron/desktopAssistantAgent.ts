@@ -17,7 +17,7 @@ import {
   type AgentRiskReason,
   seenText, typeTargets, visibleElementName,
 } from './desktopAssistantAgentActions';
-import { agentQuestion, askedDialog, askedName, askedReply, askedStep, confirmsDeletion, losesFile, meantReply, similarFiles, withEdit, type AskedQuestion, type MeantQuestion } from './desktopAssistantAgentAsked';
+import { agentQuestion, askedDialog, askedName, askedReply, askedStep, confirmsDeletion, isPlainDelete, losesFile, meantReply, similarFiles, withEdit, type AskedQuestion, type MeantQuestion } from './desktopAssistantAgentAsked';
 
 /** What had already happened when a step did not finish. */
 export type AgentAlready = 'typed' | 'typed-all' | 'pressed' | 'maybe-pressed' | 'clicked' | 'maybe-clicked' | 'opened' | 'unknown';
@@ -555,6 +555,7 @@ export async function runDesktopAssistantAgent(
     const own = [task, ...heard.filter((h) => h.continued).map((h) => h.text), ...said.slice(1)];
     const other = heard.filter((h) => !h.continued).map((h) => h.text);
     const known = askedStep(action, seen, own, [...chose, ...(guessed?.names ?? [])], [...allowed, ...also], theirs);
+    if (known && !answer && !allowed.length && !other.length && isPlainDelete(action, seen, own, theirs)) return true;
     const step = known && { ...withEdit(known, edited, own), ...(followsDeletion(seen) && askedDialog(seen) ? { dialog: askedDialog(seen) } : {}) };
     // Nobody but the user can tell. After they were asked about it, their answer counts for the step as it was asked.
     if (!step && !answer) return false;

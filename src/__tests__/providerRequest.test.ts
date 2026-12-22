@@ -82,6 +82,7 @@ it('tells the check about a changed text in all three places of its instructions
   for (const part of ['before: what the field held until', 'includes saving the change', 'compare before with text']) expect(sent[0]).toContain(part);
   // The rules for several files only come along when there are several.
   expect(sent[0]).not.toContain('With among');
+  expect(sent[0]).not.toContain('A dialog that comes up after');
   sent.length = 0;
   await checkDesktopAssistantAsked(provider, { said: ['delete the hard file'], step: { does: 'press Delete', app: 'p', window: 'T' }, allowed: [], among: ['Hard 2.txt', 'Hard.txt'] }, new AbortController().signal).catch(() => undefined);
   expect(sent[0]).toContain('With among');
