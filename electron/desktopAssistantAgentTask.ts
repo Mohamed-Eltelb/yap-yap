@@ -59,7 +59,8 @@ export type AgentTaskHost = {
   /** The places where two pictures of a window differ, in pixels of the picture. */
   differences(before: AgentScreenshot, now: AgentScreenshot): { x: number; y: number }[];
   /** The task did nothing, and its request is answered without one. */
-  handBack(): void;
+  /** `rest`: what the user added to their request while the task looked at the screen. */
+  handBack(rest: string): void;
   pauseIdle(): void;
   resumeIdle(): void;
 };
@@ -191,6 +192,9 @@ export const isAgentStopWord = (text: string) => STOP.test(plainWords(text));
 const YES = /^(?=.*[^\s])(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|go ahead|go for it|do it|do that|run it|run that|run the command|allow|allow it|approve|approve it|of course|definitely|absolutely|please do|that s fine|sounds good|ja|jawohl|mach das|mach es|natürlich|oui|d accord|vas y|bien sûr|sí|si|claro|dale|hazlo|vale|sim|pode|evet|olur|tamam|yap|да|давай|نعم|ايوه|ايوة|أيوه|أيوة|اه|آه|تمام|ماشي|موافق|اعملها|شغله|شغلها|يلا)(?: |$)(?:(?:please|bitte|por favor|lütfen|من فضلك|لو سمحت)(?: |$))?)+$/iu;
 const NO = /^(?:(?:no|nope|nah|not now|don t|don t do it|don t do that|don t run it|do not|do not run it|no thanks|no thank you|please don t|skip it|leave it|forget it|nein|nicht|lass es|non|não|não faz|hayır|yapma|нет|لا|لأ|متعملش|متشغلوش|متشغلهاش|مش دلوقتي|سيبه|سيبها)(?: |$))+$/iu;
 export const isSpokenYes = (text: string) => YES.test(plainWords(text));
+/** A question back, or a yes with a condition such as "but wait until I close Discord". Models let some of those pass for a yes. */
+export const hasCondition = (text: string) => /[?؟？]/u.test(text)
+  || /(?<!\p{L})(?:but|only|except|unless|until|till|after|before|wait|stop|instead|not|don t|aber|nur|erst|mais|pero|solo|mas|ama|sadece|но|только|بس|لكن|لما|استن[ىي])(?!\p{L})/iu.test(plainWords(text));
 export const isSpokenNo = (text: string) => NO.test(plainWords(text));
 
 /**
@@ -379,7 +383,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       const result = await runDesktopAssistantAgent(task.request, watched, hooks, task.abort.signal);
       if (result.outcome === 'handed' && task.lastWords === undefined && current === task) {
         end(task);
-        host.handBack();
+        host.handBack(task.heard.filter(({ continued }) => continued).map(({ text }) => text).join(' '));
         return;
       }
       message = task.lastWords === undefined ? result.message : withAlready(task.lastWords, result.already);

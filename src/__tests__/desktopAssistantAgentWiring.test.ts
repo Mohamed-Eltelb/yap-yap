@@ -248,6 +248,15 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       expect(t.state()).toMatchObject({ phase: 'starting', message: 'Sunny.' });
       expect(t.driver.act).not.toHaveBeenCalled();
     });
+
+    it('gives the words along that came after a short pause', async () => {
+      const { t, id, start } = await seeing('Run a command that counts the files');
+      await start();
+      t.tell({ phase: 'task-heard', id: '', task: 'task-1', text: 'in my downloads folder' });
+      await flush();
+      await t.decide({ action: 'hand_over' });
+      expect(t.of('ask').at(-1)).toEqual({ kind: 'ask', id, handed: 'Run a command that counts the files in my downloads folder' });
+    });
   });
 
   const spoken = async (setting: 'on' | 'off' | 'unknown', text: string) => {

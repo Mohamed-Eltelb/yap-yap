@@ -3,12 +3,12 @@ import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/d
 import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantBareOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, isDesktopAssistantSettings, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig, RetentionPolicy } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
-import { askDesktopAssistantImage, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
+import { askDesktopAssistantImage, checkDesktopAssistantAsked, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
 import { startAudioRecording, type RecorderSession, type RecorderTaps } from './audioRecorder';
 import { startLiveTranscription, type LiveTranscription } from '../services/live';
 import { transcribeRecording } from '../services/live/transcribe';
 import { MicrophoneBusyError } from './microphoneLease';
-import { loadAssistantMemory, rememberForAssistant } from './desktopAssistantMemory';
+import { loadAssistantMemory, rememberForAssistant, whenSaid } from './desktopAssistantMemory';
 import { createDesktopAssistantEars } from './desktopAssistantEars';
 import { createDesktopAssistantAgentOwner, type AgentOwnerOptions } from './desktopAssistantAgentOwner';
 import { boundDesktopAssistantAnswer, desktopAssistantAppCoversRequest, desktopAssistantTroubleshooting, withoutDesktopAssistantEcho } from './desktopAssistantAnswer';
@@ -118,8 +118,11 @@ export function useDesktopAssistant(options: AssistantOptions) {
     /** `fromScreen` marks a task's last words, which can repeat what a page or a message says. */
     let history = loadAssistantMemory(latest.current.memoryRetention);
     /** What the models see of it. A task's older words are left out: they can hold text from the screen, see below. */
-    const previous = () => history.map(({ question, answer, fromScreen }, i) =>
-      ({ question, answer: fromScreen && i < history.length - RECENT ? 'I worked on this on the screen.' : answer }));
+    const previous = () => {
+      const said = whenSaid(history);
+      return history.map(({ question, answer, fromScreen }, i) =>
+        ({ ...(said[i] ? { said: said[i] } : {}), question, answer: fromScreen && i < history.length - RECENT ? 'I worked on this on the screen.' : answer }));
+    };
     /** What the screen says could steer a command, like a web page could, so one always waits for the user then. */
     const commandApproval = () => (history.slice(-RECENT).some(entry => entry.fromScreen) ? 'ask' : latest.current.commandApproval ?? 'ask');
     /** The user said "Not now" to the offer, so for the rest of this session the assistant answers in words. */
@@ -504,6 +507,16 @@ export function useDesktopAssistant(options: AssistantOptions) {
         if (event.declined) declined = true;
       } else if (event.kind === 'ask-region') {
         void answerRegion(event);
+      } else if (event.kind === 'check-answer') {
+        const provider = latest.current.answerProvider;
+        const { question, reply } = event;
+        const tell = (text?: string) => bridge.ownerUpdate({ id: event.id, phase: 'answer-checked', ...(text !== undefined ? { text } : {}) });
+        if (!provider) tell();
+        else {
+          const check = () => checkDesktopAssistantAsked(provider, { said: [event.request], step: { does: question, app: '', window: '' }, allowed: [], answer: { question, reply } }, new AbortController().signal);
+          // "Yes, but only in Documents" passes for a yes now and then, so two have to agree.
+          void Promise.all([check(), check()]).then(([one, other]) => tell(/"verdict":"asked"/.test(one) ? other : one), () => tell());
+        }
       } else if (event.kind === 'explain-command' && event.session === session) {
         const provider = latest.current.answerProvider;
         const reply = (text: string) => bridge.ownerUpdate({ id: event.id, phase: 'answered', text });

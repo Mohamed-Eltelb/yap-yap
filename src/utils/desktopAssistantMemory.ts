@@ -50,6 +50,29 @@ function told(entries: readonly AssistantMemory[]): AssistantMemory[] {
   return kept;
 }
 
+/** A longer silence than this ends a conversation. */
+const CONVERSATION_GAP_MS = 10 * 60_000;
+
+function ago(ms: number): string {
+  const [n, unit] = ms < 3_600_000 ? [ms / 60_000, 'minute'] : ms < 86_400_000 ? [ms / 3_600_000, 'hour'] : [ms / 86_400_000, 'day'];
+  const count = Math.max(1, Math.round(n));
+  return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+}
+
+/**
+ * When each exchange from before this conversation was. Without it, "mute my microphone" from this morning reads like
+ * something that still has to be done.
+ */
+export function whenSaid(entries: readonly AssistantMemory[], now = Date.now()): (string | undefined)[] {
+  let next = now;
+  let over = false;
+  return entries.map((_, i) => entries[entries.length - 1 - i]).map(({ at }) => {
+    over ||= at === undefined || next - at > CONVERSATION_GAP_MS;
+    next = at ?? next;
+    return over ? (at === undefined ? 'some time ago' : ago(now - at)) : undefined;
+  }).reverse();
+}
+
 /** Follows the user's choice of how long History is kept, and drops what is older. */
 export function loadAssistantMemory(retention: RetentionPolicy = 'forever'): AssistantMemory[] {
   const entries = read(retention);

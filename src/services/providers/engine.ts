@@ -2462,7 +2462,8 @@ async function nextStepWithTools(planner: ProviderConfig, target: DesktopAssista
 export async function nextDesktopAssistantAgentStep(
   provider: ProviderConfig, task: string, steps: readonly { action: string; outcome: string }[],
   observation: ModelObservation, signal: AbortSignal,
-  previous: readonly { question: string; answer: string }[] = [],
+  /** `said`: how long ago, for what is from before this conversation. */
+  previous: readonly { said?: string; question: string; answer: string }[] = [],
   image?: { target: DesktopAssistantImageTarget; pngDataUrl: string; closerPngDataUrl?: string },
   heard: readonly string[] = [],
   /** The model that sees. It works with tools, also for a step without a picture. */
@@ -2477,7 +2478,10 @@ export async function nextDesktopAssistantAgentStep(
   if (sees) {
     const { screenshot, ...seen } = observation;
     const stop = AbortSignal.any([signal, AbortSignal.timeout(AGENT_STEP_TIMEOUT_MS)]);
-    const reply = await nextStepWithTools(provider, sees, { request: task, ...(heard.length ? { heard } : {}), ...(previous.length ? { previous } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop, ahead, found, image?.closerPngDataUrl);
+    // Apart, because next to the request an old one reads like something that still has to be done.
+    const earlier = previous.filter(({ said }) => said);
+    const recent = previous.filter(({ said }) => !said);
+    const reply = await nextStepWithTools(provider, sees, { ...(earlier.length ? { earlier } : {}), ...(recent.length ? { previous: recent } : {}), request: task, ...(heard.length ? { heard } : {}), steps, observation: seen }, image?.pngDataUrl, screenshot, stop, ahead, found, image?.closerPngDataUrl);
     stop.throwIfAborted();
     if (reply !== undefined) return reply;
   }

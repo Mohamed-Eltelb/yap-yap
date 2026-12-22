@@ -30,7 +30,8 @@ import { nativeWindowId } from './windowFocus';
 import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
 import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
-import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentView } from './desktopAssistantAgentTask';
+import { askedReply } from './desktopAssistantAgentAsked';
+import { createDesktopAssistantAgentTask, hasCondition, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentView } from './desktopAssistantAgentTask';
 import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
 import { captureCloser, captureWindow, changeWatch, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
 
@@ -123,7 +124,8 @@ export function createDesktopAssistant(deps: {
   /** A dictation is about to start, so the task that ends now takes the session with it. */
   let givingWay = false;
   /** A command that waits for a spoken yes. What to run is what the block on the screen says. */
-  let confirm: { action: ConfirmedAction; question: string } | undefined;
+  /** `reply`: what the user said to it, while a model works out whether that is a yes. */
+  let confirm: { action: ConfirmedAction; question: string; reply?: { id: string; msg: Extract<AssistantOwnerUpdate, { phase: 'transcribed' }> } } | undefined;
   let confirmTimer: NodeJS.Timeout | undefined;
   /** The task's question that waits for an answer. */
   let asked: { goal?: string; onScreen?: true } = {};
@@ -197,9 +199,14 @@ export function createDesktopAssistant(deps: {
       cursor: cursorPosition,
       input: lastInput,
     }),
-    handBack: () => {
+    handBack: rest => {
       if (!state || !session || !turnRequest || !overlay?.isVisible()) return;
       const { id } = state;
+      if (rest) {
+        turnRequest = `${turnRequest} ${rest}`.slice(0, 1000);
+        const turn = currentCommandTurn(id);
+        if (turn) turn.request = turnRequest;
+      }
       working = 'answering';
       update({ id, phase: 'thinking', activity: 'answering', message: lastResult });
       timeWork();
@@ -967,7 +974,7 @@ export function createDesktopAssistant(deps: {
     const near = listeningArea();
     // "system.uptime" is Yap Yap's own name for a check, and tells nobody anything.
     const code = /^(?:system|audio)\./.test(what.command) ? undefined : what.command;
-    const mine = { action, question: code ? `${question}\n${code}` : question };
+    const mine: NonNullable<typeof confirm> = { action, question: code ? `${question}\n${code}` : question };
     const shown = near !== undefined && await blocks.show({
       blocks: [{ title: question, ...(code ? { code } : {}), text: `${warning}Say yes or no.`, near, onDismiss: () => {
         if (confirm !== mine || !state) return;
@@ -1011,11 +1018,20 @@ export function createDesktopAssistant(deps: {
     });
   }
 
-  /** What the user said to the command on the screen. False when it was neither yes nor no, so it is a new request. */
-  function answeredAloud(id: string, text: string): boolean {
+  /**
+   * What the user said to the command on the screen. False when it was neither yes nor no, so it is a new request.
+   * `checked`: a model read it, because it is more than a plain yes or no. True when that is a yes.
+   */
+  function answeredAloud(id: string, msg: Extract<AssistantOwnerUpdate, { phase: 'transcribed' }>, checked?: boolean): boolean {
     const { action, question } = confirm!;
-    const yes = isSpokenYes(text);
+    const { text } = msg;
+    const yes = checked ?? isSpokenYes(text);
     const no = !yes && (isSpokenNo(text) || isAgentStopWord(text) || isClearWord(text));
+    if (!yes && !no && checked === undefined && !hasCondition(text)) {
+      confirm!.reply = { id, msg };
+      sendToOwner({ kind: 'check-answer', id, request: turnRequest ?? '', question, reply: text });
+      return true;
+    }
     confirm = undefined;
     blocks.clear();
     sessionClock.verifyActivity();
@@ -1293,9 +1309,16 @@ export function createDesktopAssistant(deps: {
         return;
       }
     }
+    if (msg.phase === 'answer-checked') {
+      const reply = confirm?.reply;
+      if (reply?.id !== id || working || state.phase !== 'thinking') return;
+      if (!answeredAloud(id, reply.msg, askedReply(msg.text, [reply.msg.text]))) handleUpdate(reply.msg);
+      return;
+    }
     if (confirm && !working && state.phase === 'thinking') {
+      if (confirm.reply?.id === id) return;
       if (msg.phase === 'transcribed' && typeof msg.text === 'string' && msg.text.length <= 1000 && msg.text.trim()) {
-        if (answeredAloud(id, msg.text)) return;
+        if (answeredAloud(id, msg)) return;
       } else if (msg.phase === 'empty-turn' || msg.phase === 'too-long') {
         listenForYes(msg.phase === 'empty-turn');
         return;
