@@ -11,10 +11,8 @@ type ImageModel = { target: DesktopAssistantImageTarget } | { reason: string };
 type Previous = readonly { question: string; answer: string }[];
 
 export type AgentOwnerOptions = {
-  /** The saved setting. Undefined means this build does not offer tasks, and nothing here says a word. */
-  agent?: boolean;
-  /** Saves the setting as on. The task waits until `agent` reads true. `stillWanted` turns false when the offer is over. */
-  onEnableAgent?(stillWanted: () => boolean): void;
+  /** Tasks are possible here. Undefined off Windows, and then nothing here says a word. */
+  agent?: true;
   answerProvider?: ProviderConfig;
   imageModel?: ImageModel;
 };
@@ -22,7 +20,7 @@ export type AgentOwnerOptions = {
 /** Tasks exist on Windows only. */
 export const desktopAssistantAgentAvailable = () => window.yapyap?.platform === 'win32' && Boolean(window.yapyap.desktopAssistant);
 
-/** The models the assistant answers with. The app and the setting's disclosure both use this, so they cannot disagree. */
+/** The models the assistant answers with. The app and the text in Settings both use this, so they cannot disagree. */
 export function desktopAssistantModels(providers: Record<ProviderId, ProviderConfig>, settings: Pick<SettingsState, 'activeLlmProvider' | 'imageProvider'>) {
   return {
     answerProvider: settings.activeLlmProvider === 'none' ? undefined : providers[settings.activeLlmProvider],
@@ -49,9 +47,7 @@ export function desktopAssistantAgentDestinations(provider: ProviderConfig | und
   };
 }
 
-const OFF = 'off';
-
-/** The tasks main has not ended yet, from the offer on. */
+/** The tasks main has not ended yet. */
 const unfinished = new Set<string>();
 const MICROPHONE_WAIT_MS = 1_000;
 /**
@@ -97,15 +93,13 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
   const tasks = new Map<string, Frozen>();
   let guess: Guess | undefined;
   const dropGuess = () => { guess?.abort.abort(); guess = undefined; };
-  /** What main was told last: OFF, or the destinations. */
+  /** The destinations main was told last. */
   let said: string | undefined;
-  let confirming: { task: string; nonce: string } | undefined;
 
   function forget(task: string) {
     tasks.get(task)?.request?.abort();
     tasks.delete(task);
     unfinished.delete(task);
-    if (confirming?.task === task) confirming = undefined;
   }
   const forgetAll = () => { for (const task of [...tasks.keys()]) forget(task); };
 
@@ -163,23 +157,10 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
   }
 
   return {
-    /** Tells main about the saved setting when it or a destination changed. Call it after every render. */
+    /** Tells main where tasks go, when that changed. Call it after every render. */
     settingChanged() {
       const { agent, answerProvider, imageModel } = options();
-      if (agent === undefined && said === undefined) return;
-      if (agent !== true) {
-        // Stops this page's own request at once, without waiting for main.
-        if (said !== undefined && said !== OFF) { dropGuess(); forgetAll(); }
-        if (said !== OFF) send({ phase: 'agent-setting', on: false });
-        said = OFF;
-        return;
-      }
-      const frozen = confirming && tasks.get(confirming.task);
-      if (confirming && frozen) {
-        send({ phase: 'agent-setting', on: true, destinations: frozen.destinations, confirms: confirming.nonce });
-        said = JSON.stringify(frozen.destinations);
-      }
-      confirming = undefined;
+      if (!agent) return;
       const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
       const now = JSON.stringify(destinations ?? null);
       if (now === said) return;
@@ -188,19 +169,18 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
     },
     /** The task that runs now, if any. */
     running: () => [...tasks.keys()].at(-1),
-    /** Passes the model's marker on as a task. False when the setting does not allow that marker. */
-    propose(id: string, marker: 'task' | 'offer', previous: Previous): boolean {
+    /** Starts a task. False when there are none here, or no model for them. */
+    propose(id: string, previous: Previous): boolean {
       const { agent, answerProvider, imageModel } = options();
-      if (agent !== (marker === 'task')) return false;
       const destinations = desktopAssistantAgentDestinations(answerProvider, imageModel);
-      if (!answerProvider || !destinations) return false;
+      if (!agent || !answerProvider || !destinations) return false;
       const task = crypto.randomUUID();
       unfinished.add(task);
       tasks.set(task, structuredClone({
         provider: answerProvider, destinations, previous: [...previous],
         ...(imageModel && 'target' in imageModel ? { image: imageModel.target } : {}),
       }));
-      send({ phase: marker === 'task' ? 'propose-task' : 'task-offer', id, task, destinations });
+      send({ phase: 'propose-task', id, task, destinations });
       return true;
     },
     onEvent(event: AssistantOwnerEvent) {
@@ -211,17 +191,12 @@ export function createDesktopAssistantAgentOwner(send: (update: AssistantOwnerUp
       else if (event.kind === 'agent-check') void answerCheck(event);
       else if (event.kind === 'agent-end') forget(event.task);
       else if (event.kind === 'cancel') { dropGuess(); forgetAll(); }
-      else if (event.kind === 'enable-agent' && tasks.has(event.task) && options().agent !== undefined) {
-        confirming = { task: event.task, nonce: event.nonce };
-        if (options().agent) this.settingChanged();
-        else options().onEnableAgent?.(() => confirming?.nonce === event.nonce);
-      }
     },
     /** This page no longer owns the assistant. */
     stop() {
       dropGuess();
       forgetAll();
-      if (said !== undefined && said !== OFF) send({ phase: 'agent-setting', on: false });
+      if (said !== undefined) send({ phase: 'agent-setting', on: false });
     },
   };
 }

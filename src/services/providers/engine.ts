@@ -10,7 +10,7 @@ import type { OtherAppData } from '../../../electron/otherApps';
 import { webUrl } from '../../../electron/webUrl';
 import { canvasUnits, drawingChange, drawingControls, drawingFault, drawingMarks, DRAWING_PROMPT, drawingSteps, planProblem, planWith, type DrawingCanvas, type DrawingMark, type PixelColor } from './assistantDrawing';
 import { assistantDrawing, closerPicture, picturePixels, assistantPicture, assistantSent, assistantToolBody, assistantToolCalls, assistantToolReply, assistantToolsFor, type AssistantPicture, type AssistantToolCall } from './assistantTools';
-import { desktopAssistantActionInstructions, DESKTOP_ASSISTANT_TASK_MARKER, DESKTOP_ASSISTANT_TASK_OFFER_MARKER } from '../../../electron/desktopAssistantActions';
+import { desktopAssistantActionInstructions, DESKTOP_ASSISTANT_TASK_MARKER } from '../../../electron/desktopAssistantActions';
 import type { ModelObservation } from '../../../electron/desktopAssistantAgentActions';
 import type { AskedQuestion } from '../../../electron/desktopAssistantAgentAsked';
 import { CleanupLevel, DictationMode, ProviderConfig, ProviderId, ProviderModel, ProviderModels, StyleCorrections, WritingSample } from '../../types/app';
@@ -886,10 +886,8 @@ const DESKTOP_ASSISTANT_MARKERS =
  * won over a rule for tasks, and it comes last, after the actions it chooses from. The task marker is the whole reply
  * and carries no text: the task is the user's own words, never something read from a page.
  */
-function desktopAssistantChoiceWithTasks({ agent, commands, needsTask }: { agent?: 'on' | 'offer'; commands?: boolean; needsTask?: true }): string {
-  const task = agent === 'on'
-    ? `return only ${DESKTOP_ASSISTANT_TASK_MARKER}. Yap Yap then looks at the screen and does it with the mouse and keyboard, step by step`
-    : `return only ${DESKTOP_ASSISTANT_TASK_OFFER_MARKER}. Yap Yap then asks the user whether it may do it with the mouse and keyboard`;
+function desktopAssistantChoiceWithTasks({ commands, needsTask }: { commands?: boolean; needsTask?: true }): string {
+  const task = `return only ${DESKTOP_ASSISTANT_TASK_MARKER}. Yap Yap then looks at the screen and does it with the mouse and keyboard, step by step`;
   return 'Now choose the reply. The user is speaking while they work in an app. You cannot see it, but a button, a call, a chat or a tab means the one in that app. When a request could mean the app or Windows, it means the app. ' +
     'Decide what they want to happen, by meaning and in any language, and reply in the one way that fits, with one marker at most:\n' +
     `- Something done in an app or on the screen (pressing, typing, sending, joining, leaving, switching something there). “Mute me”, “mute my microphone” and “turn my camera off” are this too, with or without the name of an app: they mean the button in the call, not a page of Windows Settings: ${task}. When opening an app is only the first part of the request, the whole request is one task, opening included. You do not need to see the screen, know the app or ask for details first.\n` +
@@ -900,7 +898,7 @@ function desktopAssistantChoiceWithTasks({ agent, commands, needsTask }: { agent
     '- Help with something that does not work, or a setting changed that belongs to Windows: begin with [[YAP_OFFER:page-id]] for the Settings page that helps, then your advice.\n' +
     '- To draw on the screen themselves: return only [[YAP_SCREEN:draw]].\n' +
     '- To know anything else, or how to do something: answer in words, and do not do it for them.\n' +
-    (needsTask ? `This request seems to hold more than one thing to do. If it does, only opening something or pointing at a control would leave the rest undone, so return only ${agent === 'on' ? DESKTOP_ASSISTANT_TASK_MARKER : DESKTOP_ASSISTANT_TASK_OFFER_MARKER}. If all of it is the name of one app to open, return only [[YAP_OPEN_APP:exact app display name]].\n` : '');
+    (needsTask ? `This request seems to hold more than one thing to do. If it does, only opening something or pointing at a control would leave the rest undone, so return only ${DESKTOP_ASSISTANT_TASK_MARKER}. If all of it is the name of one app to open, return only [[YAP_OPEN_APP:exact app display name]].\n` : '');
 }
 
 /**
@@ -946,8 +944,8 @@ export async function processTranscriptWithLlm(
     /** The desktop voice panel supplies a small window of in-session questions and answers. */
     desktopAssistant?: {
       previous: readonly { question: string; answer: string }[]; appNotFound?: true; commands?: boolean;
-      /** 'on': the model may start a multi-step task on the screen. 'offer': it may only suggest one. Unset: tasks are not mentioned. */
-      agent?: 'on' | 'offer';
+      /** The model may start a multi-step task on the screen. Unset: tasks are not mentioned. */
+      agent?: true;
       /** With `agent`: the model answered only a part of a request that needs a task, and is asked once more. */
       needsTask?: true;
     };

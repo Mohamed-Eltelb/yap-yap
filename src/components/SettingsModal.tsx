@@ -42,7 +42,7 @@ import { OtherAppIcons, type ImportSource } from './OtherAppIcons';
 import { Toggle } from './Toggle';
 import { DesktopAssistantSetting } from './DesktopAssistantSetting';
 import { isDesktopAssistantShortcut } from '../../electron/desktopAssistantProtocol';
-import { AgentDisclosure } from './AgentDisclosure';
+import { AgentDisclosure, AgentSummary } from './AgentDisclosure';
 import { clearAssistantMemory } from '../utils/desktopAssistantMemory';
 import { desktopAssistantAgentAvailable, desktopAssistantAgentDestinations, desktopAssistantModels } from '../utils/desktopAssistantAgentOwner';
 import { StartingStylesDialog } from './StartingStylesDialog';
@@ -81,10 +81,10 @@ interface Props {
 
 /** AI cleanup levels, as Wispr Flow names them. None is cleanup off. */
 const COMMAND_CHOICES = [
-  { id: 'off', label: 'Off', description: 'Never run commands. Opening apps still asks first.' },
-  { id: 'ask', label: 'Ask for approval', description: 'Shows each command or app first; it runs only when you approve it.' },
-  { id: 'safe', label: 'Approve for me', description: 'Opens apps and runs commands that only read information on its own, except reading a file’s contents or contacting another computer. Anything else asks first.' },
-  { id: 'full', label: 'Full access', description: 'Opens apps and runs every command without asking, including ones that change or delete things. A command suggested after a web search still asks first.' },
+  { id: 'off', label: 'Off', description: 'Never run commands.' },
+  { id: 'ask', label: 'Ask for approval', description: 'Asks before each command; it runs only when you say yes.' },
+  { id: 'safe', label: 'Approve for me', description: 'Runs commands that only read information on its own, except reading a file’s contents or contacting another computer. Anything else asks first.' },
+  { id: 'full', label: 'Full access', description: 'Runs every command without asking, including ones that change or delete things. A command suggested after a web search still asks first.' },
 ] as const;
 
 const CLEANUP_CHOICES = [
@@ -807,23 +807,17 @@ export function SettingsModal({
 
                     {desktopAssistantAgentAvailable() && (
                       <div className="py-2.5">
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                            Let the assistant use my mouse and keyboard
-                          </div>
-                          <Toggle
-                            label="Let the assistant use my mouse and keyboard"
-                            checked={settings.desktopAssistantAgent === true}
-                            // Turning it on agrees to a destination, so there has to be one. Turning it off always works.
-                            disabled={settings.desktopAssistantAgent !== true && !agentDestinations}
-                            describedBy="yy-agent-disclosure"
-                            onChange={(val) => onUpdateSettings({ desktopAssistantAgent: val })}
-                          />
-                        </div>
-                        <div id="yy-agent-disclosure" className="space-y-1.5 text-[12px] text-[var(--text-secondary)] mt-0.5 [overflow-wrap:anywhere]">
-                          {agentDestinations
-                            ? <AgentDisclosure destinations={agentDestinations} />
-                            : <p>Set up an AI model in Providers to use this.</p>}
+                        <div className="text-[13.5px] font-medium text-[var(--text-primary)]">What the assistant sees</div>
+                        <div className="text-[12px] text-[var(--text-secondary)] mt-0.5 [overflow-wrap:anywhere]">
+                          {agentDestinations ? (
+                            <>
+                              <AgentSummary destinations={agentDestinations} />
+                              <details className="mt-1.5">
+                                <summary className="w-fit cursor-pointer">Everything it sends</summary>
+                                <div className="mt-1.5 space-y-1.5"><AgentDisclosure destinations={agentDestinations} /></div>
+                              </details>
+                            </>
+                          ) : <p>Set up an AI model in Providers to use the assistant.</p>}
                         </div>
                       </div>
                     )}

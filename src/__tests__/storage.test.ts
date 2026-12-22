@@ -102,11 +102,9 @@ describe('Whether a save reached the desktop store', () => {
 });
 
 describe('Using the mouse and keyboard, as loaded', () => {
-  const loaded = (value?: unknown) => sanitizeLoadedState({ settings: { ...getInitialState().settings, ...(value === undefined ? {} : { desktopAssistantAgent: value }) } as never }).settings.desktopAssistantAgent;
-
-  it('is off for a new install, an older file, and anything but exactly true', () => {
-    expect(getInitialState().settings.desktopAssistantAgent).toBeUndefined();
-    for (const value of [undefined, null, false, 'true', 'on', 1, {}, [true]]) expect(loaded(value)).toBeUndefined();
-    expect(loaded(true)).toBe(true);
+  it.each([undefined, true, false, null, 'on'])('drops what an older version saved about it (%s)', (value) => {
+    const { settings } = sanitizeLoadedState({ settings: { ...getInitialState().settings, interactionSounds: false, desktopAssistantAgent: value } } as never);
+    expect(settings).not.toHaveProperty('desktopAssistantAgent');
+    expect(settings.interactionSounds).toBe(false);
   });
 });

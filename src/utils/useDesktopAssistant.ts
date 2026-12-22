@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AssistantOwnerEvent, AssistantOwnerUpdate } from '../../electron/desktopAssistantProtocol';
-import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantBareOffer, desktopAssistantTaskMarker, isDesktopAssistantActionOutput, isDesktopAssistantSettings, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
+import { desktopAssistantActionProposal, desktopAssistantAppProposal, desktopAssistantDrawMarker, desktopAssistantHighlightProposal, desktopAssistantRunProposal, desktopAssistantOffer, desktopAssistantBareOffer, isDesktopAssistantTaskMarker, isDesktopAssistantActionOutput, isDesktopAssistantSettings, type DesktopAssistantSettings } from '../../electron/desktopAssistantActions';
 import type { ProviderConfig, RetentionPolicy } from '../types/app';
 import { isProviderConfigured, PROVIDER_CATALOG } from '../services/providers/catalog';
 import { askDesktopAssistantImage, checkDesktopAssistantYes, explainDesktopAssistantCommand, ImageModelError, pickDesktopAssistantControl, processTranscriptWithLlm, type DesktopAssistantImageTarget } from '../services/providers/engine';
@@ -50,7 +50,7 @@ function doesOnlyAPart({ answer, finalText, searchedWeb }: ModelReply, request: 
 function settlesRequest({ answer, finalText, searchedWeb }: ModelReply, request: string): boolean {
   const output = (answer || finalText).trim();
   if (output && !/\[\[YAP_/i.test(output)) return true;
-  return !searchedWeb && (Boolean(desktopAssistantTaskMarker(output)) || opensAllOf(request, output));
+  return !searchedWeb && (isDesktopAssistantTaskMarker(output) || opensAllOf(request, output));
 }
 
 interface Turn {
@@ -125,8 +125,6 @@ export function useDesktopAssistant(options: AssistantOptions) {
     };
     /** What the screen says could steer a command, like a web page could, so one always waits for the user then. */
     const commandApproval = () => (history.slice(-RECENT).some(entry => entry.fromScreen) ? 'ask' : latest.current.commandApproval ?? 'ask');
-    /** The user said "Not now" to the offer, so for the rest of this session the assistant answers in words. */
-    let declined = false;
     const agent = agentOwner.current = createDesktopAssistantAgentOwner(update => bridge.ownerUpdate(update), () => latest.current, previous);
     /** Hears what is said between the end of a request and the end of its task. */
     const ears = createDesktopAssistantEars(() => latest.current, text => {
@@ -251,7 +249,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         if (current.voicedFrames < ASSISTANT_MIN_VOICED_FRAMES && now - lastVoice > 250) current.voicedFrames = 0;
         lastVoice = now;
         if (++current.voicedFrames === ASSISTANT_MIN_VOICED_FRAMES) {
-          if (latest.current.agent !== undefined) bridge?.ownerUpdate({ id, phase: 'speech' });
+          if (latest.current.agent) bridge?.ownerUpdate({ id, phase: 'speech' });
           if (latest.current.agent) current.pauses = setInterval(watchPauses, 50);
           current.idle = setTimeout(finishAfterPause, pauseMs());
           current.max = setTimeout(() => void finish(current, picked), ASSISTANT_MAX_RECORDING_MS);
@@ -343,7 +341,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         bridge?.ownerUpdate({ id: current.id, phase: 'transcribed-more', text: more });
       };
       if (current.more) { addWords(current.more); current.more = undefined; }
-      if (sees && agent.propose(current.id, 'task', previous())) return;
+      if (sees && agent.propose(current.id, previous())) return;
       // A model's answer to half a request is dropped when the user goes on speaking.
       let round = new AbortController();
       const again = Symbol('again');
@@ -359,8 +357,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         let lastPreview = '';
         // Both tries share one deadline: main stops waiting soon after it.
         const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(35_000)]);
-        const mode = handed || latest.current.agent === undefined || (!latest.current.agent && declined) ? undefined : latest.current.agent ? 'on' : 'offer';
-        const tasks = mode ? { agent: mode } as const : {};
+        const tasks: { agent?: true } = latest.current.agent && !handed ? { agent: true } : {};
         const askModel = (needsTask?: true) => processTranscriptWithLlm(transcript!, 'ask', provider, {
           targetLanguages: [], dictionaryWords: latest.current.dictionaryWords ?? [], smartCleanup: false, canOpenWebsites: false,
           desktopAssistant: { previous: previous(), appNotFound, commands: latest.current.commands, ...tasks, ...(needsTask ? { needsTask } : {}) },
@@ -405,8 +402,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
           return;
         }
         if (!result.searchedWeb) {
-          const marker = desktopAssistantTaskMarker(output);
-          if (marker && !(marker === 'offer' && declined) && agent.propose(current.id, marker, previous())) { working = marker === 'task'; return; }
+          if (isDesktopAssistantTaskMarker(output) && agent.propose(current.id, previous())) { working = true; return; }
           if (output.trim() === desktopAssistantDrawMarker) {
             bridge?.ownerUpdate({ id: current.id, phase: 'mark-screen' });
             return;
@@ -432,8 +428,8 @@ export function useDesktopAssistant(options: AssistantOptions) {
             return;
           }
         }
-        // A task marker that came after a web search, or that the setting no longer allows.
-        if (latest.current.agent !== undefined && output.trimStart().startsWith('[[YAP_TASK')) {
+        // A task marker that came after a web search, or without a model for it.
+        if (latest.current.agent && output.trimStart().startsWith('[[YAP_TASK')) {
           show(COULD_NOT_START_TASK);
           return;
         }
@@ -482,7 +478,7 @@ export function useDesktopAssistant(options: AssistantOptions) {
         regionProvider = undefined;
         const leftOver = session === event.session && !event.image ? turn?.more?.slice(0, 1000) : undefined;
         const rest = session === event.session && !event.image ? ears.rest() : undefined;
-        if (session !== event.session) { history = loadAssistantMemory(latest.current.memoryRetention); declined = false; }
+        if (session !== event.session) history = loadAssistantMemory(latest.current.memoryRetention);
         session = event.session;
         if (event.image) {
           // A marked area rides on this turn. Freeze the image model named on the panel now,
@@ -497,14 +493,11 @@ export function useDesktopAssistant(options: AssistantOptions) {
         void start(event.id, latest.current, leftOver, rest);
       } else if (event.kind === 'cancel' && event.session === session) {
         session = undefined;
-        declined = false;
         regionProvider = undefined;
         cancel();
       } else if (event.kind === 'remember' && event.session === session) {
         const fromScreen = event.fromScreen || history.some(entry => entry.fromScreen && repeats(entry.answer, event.answer));
         history = rememberForAssistant(history, { question: event.question, answer: event.answer, ...(fromScreen ? { fromScreen: true } : {}) }, latest.current.memoryRetention);
-      } else if (event.kind === 'agent-end') {
-        if (event.declined) declined = true;
       } else if (event.kind === 'ask-region') {
         void answerRegion(event);
       } else if (event.kind === 'check-answer') {

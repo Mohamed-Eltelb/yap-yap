@@ -15,9 +15,6 @@ export type AgentDestinations = { text: string; image?: string;
   /** The model that decides reads pictures itself, so it gets one with every step. Otherwise only when a window tells little. */
   sees?: true };
 
-/** The offer to turn tasks on. The panel writes out what is sent. Steps never show a card. */
-export type AgentCard = { kind: 'offer'; destinations: AgentDestinations };
-
 export const DESKTOP_ASSISTANT_SHORTCUTS = ['off', 'Control+Shift+F10', 'Control+Shift+F11'] as const;
 export type DesktopAssistantShortcut = (typeof DESKTOP_ASSISTANT_SHORTCUTS)[number];
 
@@ -46,7 +43,7 @@ export type AssistantPanelState =
   | { phase: 'marking'; id: string }
   | { phase: 'preview'; id: string; token: string; title: string; command: string; run?: true;
       /** The command is not on the read-only allowlist, so it may change the PC. */
-      changes?: true; agent?: AgentCard };
+      changes?: true };
 
 export type AssistantOwnerEvent =
   | { kind: 'start'; id: string; session: string; image?: true }
@@ -70,8 +67,6 @@ export type AssistantOwnerEvent =
   | { kind: 'remember'; session: string; question: string; answer: string;
       /** A task's last words, which can hold text from the screen. A command proposed with it in view has to ask first. */
       fromScreen?: true }
-  /** The user pressed "Turn on". The owner answers with an agent-setting that carries the nonce, once the setting is saved. */
-  | { kind: 'enable-agent'; id: string; session: string; task: string; nonce: string }
   /** Ask the task's frozen provider for the next action. `step` comes back with the reply. */
   | { kind: 'agent-step'; id: string; session: string; task: string; step: string; request: string; steps: AgentStep[]; observation: ModelObservation; pngDataUrl?: string;
       /** A sharper picture of the part that the model wanted to see closer. */
@@ -85,9 +80,7 @@ export type AssistantOwnerEvent =
   /** Ask the same provider whether the user's words asked for a step. The answer is an agent-reply too. */
   | { kind: 'agent-check'; id: string; session: string; task: string; step: string; question: AskedQuestion }
   /** The task is over, however it ended: stop its request and forget its frozen provider. */
-  | { kind: 'agent-end'; task: string;
-      /** The user said "Not now" to the offer, so it is not made again in this session. */
-      declined?: true };
+  | { kind: 'agent-end'; task: string };
 export type AssistantMicLevel = { id: string; level: number };
 export type AssistantOwnerUpdate =
   | { phase: 'listening' | 'thinking' | 'searching'; id: string }
@@ -111,10 +104,10 @@ export type AssistantOwnerUpdate =
   | { phase: 'empty-turn' | 'too-long'; id: string }
   | { phase: 'error'; id: string; code: 'busy' | 'permission' | 'provider' | 'failed' }
   /** `approval` is the user's setting for what runs without a card: see propose-command. */
-  /** Whether the saved setting allows tasks, and where they would go. Main starts nothing without it. */
-  | { phase: 'agent-setting'; on: boolean; destinations?: AgentDestinations; confirms?: string }
+  /** Whether this page can run tasks, and where they would go. Main starts nothing without it. */
+  | { phase: 'agent-setting'; on: boolean; destinations?: AgentDestinations }
   /** The model says the request is an on-screen task. `task` is a fresh id; the task itself is always the user's own words. */
-  | { phase: 'propose-task' | 'task-offer'; id: string; task: string; destinations: AgentDestinations }
+  | { phase: 'propose-task'; id: string; task: string; destinations: AgentDestinations }
   /** The microphone is on, or off again, while the assistant works. */
   | { phase: 'hearing'; on: boolean }
   /** The rest of a request that went on after a short pause. */

@@ -182,7 +182,7 @@ async function openApp(folder: string) {
           twin = same ? undefined : { body: messages.at(-1)!.content, words };
           // A yes is a number that only the prompt holds.
           reply = JSON.stringify({ wanted: '', shown: '', verdict: words ? /\b\d{6}\b/.exec(system)![0] : 'not_asked', words: words ?? '' });
-        } else reply = system.includes('[[YAP_TASK_OFFER]]') ? '[[YAP_TASK_OFFER]]' : system.includes('[[YAP_TASK]]') ? '[[YAP_TASK]]' : 'No task is possible.';
+        } else reply = system.includes('[[YAP_TASK]]') ? '[[YAP_TASK]]' : 'No task is possible.';
         if (stream) {
           response.setHeader('Content-Type', 'text/event-stream');
           response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\ndata: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
@@ -303,13 +303,6 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     await clickOn('the test window', { x: 660, y: 300 }, form.pid);
     await until('the test window in front', async () => (await tell('state')).front, 3_000);
   };
-  const press = async (name: string) => {
-    const spot = JSON.parse(await panel<string>(`(() => {
-      const r = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(name)}).getBoundingClientRect();
-      return JSON.stringify({ x: (screenX + r.left + r.width / 2) * devicePixelRatio, y: (screenY + r.top + r.height / 2) * devicePixelRatio });
-    })()`)) as { x: number; y: number };
-    await clickOn(`the panel’s “${name}”`, { x: Math.round(spot.x), y: Math.round(spot.y) }, t.app.pid);
-  };
   type Box = { left: number; top: number; right: number; bottom: number };
   /** Opens the page with the blocks once there is one. It stays loaded afterwards. */
   const blocksShow = async (words: string) => {
@@ -356,7 +349,7 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     if (folder) rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
   }, 30_000);
 
-  it('turns on from the card, works without cards, and asks in words before Enter sends something nobody asked for', async () => {
+  it('starts at once, works without cards, and asks in words before Enter sends something nobody asked for', async () => {
     const enter: Step = () => ({ action: 'keys', combo: 'enter', risky: true, english: 'Enter', effect: 'Send the message' });
     t.script.push((o) => ({ action: 'click', element: idOf(o, 'Next'), ...plain }), (o) => ({ action: 'type', element: idOf(o, 'Message Ana'), text: 'hello مرحبا' }),
       // Esc does different things in other windows, so only here.
@@ -366,10 +359,6 @@ describe.skipIf(process.platform !== 'win32' || process.env.YAPYAP_DESKTOP_TESTS
     await safe();
     await startAssistant();
     await say('write hello to Ana in the test window');
-    await shows('Turn on');
-    expect(await text()).toContain('fake-model');
-    expect(t.asked).toEqual([]);
-    await press('Turn on');
     await blocksShow('Shall I press Enter');
     expect(await blocksText()).toContain('hello مرحبا');
     expect(await text()).not.toContain('Do it');

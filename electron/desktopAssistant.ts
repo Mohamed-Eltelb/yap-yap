@@ -31,7 +31,6 @@ import { cursorPosition, foregroundWindow, lastInput, windowFrame } from './win3
 import type { AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask, hasCondition, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentView } from './desktopAssistantAgentTask';
-import { offerPanelBounds, usualPanelBounds } from './desktopAssistantPanelBounds';
 import { captureCloser, captureWindow, changeWatch, coverAreas, patchDifference } from './desktopAssistantWindowCapture';
 
 const errors = {
@@ -46,9 +45,6 @@ const isOwnFrame = (event: IpcMainEvent | IpcMainInvokeEvent, win: BrowserWindow
 
 type ResolvedApp = { label: string; launch(): DesktopAssistantAppResult | Promise<DesktopAssistantAppResult> };
 type ConfirmedAction = { diagnostic: DesktopAssistantDiagnostic } | { shell: string };
-type ReviewedAction = ConfirmedAction
-  /** The offer to turn tasks on. The task waits for this call. */
-  | { agentStep(accepted: boolean): void };
 
 /** Longest answer text the panel accepts: the owner's answer limit (3,200 characters) with room to spare. */
 const DESKTOP_ASSISTANT_ANSWER_MAX = 3_500;
@@ -91,7 +87,7 @@ export function createDesktopAssistant(deps: {
   let regionAnswerId: string | undefined;
   let session: string | undefined;
   let appPages: { labels: string[]; index: number } | undefined;
-  const approval = desktopAssistantApproval<ReviewedAction>();
+  const approval = desktopAssistantApproval<ConfirmedAction>();
   let started = false;
   let timer: NodeJS.Timeout | undefined;
   let commandAbort: AbortController | undefined;
@@ -111,8 +107,6 @@ export function createDesktopAssistant(deps: {
   /** The assistant's own mouse is at work. Moving the real one ends that step, so the bar can be clicked then. */
   let mouseAtWork = false;
   let glassBounds: HudHitRect | undefined;
-  /** The panel's own bounds, kept while it is taller for the offer. */
-  let usualBounds: Rectangle | undefined;
   let glassUnavailable = false;
   const sessionClock = createDesktopAssistantSessionClock(endSession);
   let resumeAfterMarkup = false;
@@ -156,12 +150,6 @@ export function createDesktopAssistant(deps: {
     showStep: (label, destinations, about) => {
       if (state) update({ id: state.id, phase: 'thinking', activity: 'acting', targetLabel: label, destinations, ...about });
     },
-    showCard: (title, where, card, agentStep) => {
-      if (!state) return;
-      const token = approval.issue(state.id, { agentStep }, DESKTOP_ASSISTANT_COMMAND_APPROVAL_MS);
-      update({ id: state.id, phase: 'preview', token, title, command: where, agent: card });
-    },
-    closeCard: () => approval.clear(),
     listen: (question, view, goal) => askOnScreen(question, view, goal),
     finish: (message, fromScreen, view) => {
       if (givingWay && state) {
@@ -251,7 +239,6 @@ export function createDesktopAssistant(deps: {
     const phaseChanged = state?.id !== next.id || state.phase !== next.phase;
     if (phaseChanged && (next.phase === 'starting' || next.phase === 'listening')) noteExternalWindow();
     state = next;
-    fitPanel(next.phase === 'preview' && next.agent?.kind === 'offer');
     if (overlay && !overlay.isDestroyed()) {
       overlay.webContents.send('desktop-assistant:panel-state', state);
     }
@@ -318,7 +305,6 @@ export function createDesktopAssistant(deps: {
     mouseTimer = undefined;
     hitRegions = [];
     glassBounds = undefined;
-    usualBounds = undefined;
     glassUnavailable = false;
     clearDesktopAssistantGlass();
     releaseAgentHelpers();
@@ -328,20 +314,6 @@ export function createDesktopAssistant(deps: {
   function syncGlass() {
     if (!glassBounds || glassUnavailable || !overlay || overlay.isDestroyed() || !overlay.isVisible()) return;
     glassUnavailable = !setDesktopAssistantGlass(overlay.getNativeWindowHandle(), glassBounds);
-  }
-
-  /** Makes the panel taller while the offer shows, and gives it its usual size back afterwards. */
-  function fitPanel(offer: boolean) {
-    if (!overlay || overlay.isDestroyed() || offer === Boolean(usualBounds)) return;
-    const from = overlay.getBounds();
-    const to = usualBounds ? usualPanelBounds(usualBounds, from) : offerPanelBounds(from, screen.getDisplayMatching(from).workArea);
-    usualBounds = offer ? from : undefined;
-    overlay.setBounds(to);
-    if (!glassBounds) return;
-    // The glass is placed from the window's top edge, which just moved. The orb did not.
-    const moved = to.height - from.height;
-    glassBounds = { ...glassBounds, top: glassBounds.top + moved, bottom: glassBounds.bottom + moved };
-    syncGlass();
   }
 
   function syncMouse() {
@@ -1065,7 +1037,6 @@ export function createDesktopAssistant(deps: {
     const action = approval.consume(id, token);
     if (!action) return;
     sessionClock.verifyActivity();
-    if ('agentStep' in action) { action.agentStep(accepted); return; }
     if (!accepted) { nextTurn('Not run.'); return; }
     if ('diagnostic' in action) void runDiagnostic(id, action.diagnostic);
     else void runApprovedCommand(id, action.shell);
@@ -1431,7 +1402,7 @@ export function createDesktopAssistant(deps: {
       const turn = currentCommandTurn(id);
       if (turn) turn.request = turnRequest;
       timeWork();
-    } else if ((msg.phase === 'propose-task' || msg.phase === 'task-offer') && currentThinkingTurn(id) && working === 'answering' && turnRequest) {
+    } else if (msg.phase === 'propose-task' && currentThinkingTurn(id) && working === 'answering' && turnRequest) {
       // The task is what the user said, never text from this message.
       agentTask.propose(msg, turnRequest);
       if (agentTask.active()) working = 'agent';

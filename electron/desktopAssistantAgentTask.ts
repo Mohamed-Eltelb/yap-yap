@@ -1,15 +1,12 @@
-// The life of one agent task: the offer, the confirmation that the setting is on, the cards and questions, and the one
-// place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
+// The life of one agent task: its questions, and the one place where every task ends. Nothing here imports Electron: the assistant passes in its panel, glow and driver.
 import { randomUUID } from 'node:crypto';
 import { runDesktopAssistantAgent, withAlready, type AgentAlready, type AgentChoice, type AgentDriver, type AgentHeard, type AgentHooks } from './desktopAssistantAgent';
 import { modelObservation, visibleElementName, type AgentAction, type AgentElement, type AgentObservation, type AgentRect, type AgentScreenshot } from './desktopAssistantAgentActions';
-import type { AgentCard, AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
+import type { AgentDestinations, AssistantOwnerEvent, AssistantOwnerUpdate } from './desktopAssistantProtocol';
 
-export const AGENT_CARD_MS = 45_000;
 export const AGENT_QUESTION_MS = 60_000;
 /** For an answer that began within the minute: the rest of the speech and its transcript. */
 export const AGENT_ANSWER_GRACE_MS = 20_000;
-export const AGENT_CONFIRM_MS = 5_000;
 /** Words that follow the request this closely are the rest of it: the user only took a breath. */
 export const AGENT_CONTINUED_MS = 6_000;
 const MAX_HEARD = 20;
@@ -18,11 +15,6 @@ const SPOT = 14;
 
 const SAY = {
   stopped: 'Stopped. Nothing else was done.',
-  settingOff: 'Stopped, because using your mouse and keyboard was turned off.',
-  /** The setting may have been saved all the same, so this doesn't say that it is off. */
-  notConfirmed: 'I couldn’t confirm that it’s on, so I didn’t start. Nothing was sent. Check it in Settings.',
-  offerDeclined: 'Okay, I left it off. Nothing was sent.',
-  offerExpired: 'That timed out, so it’s still off. Nothing was sent.',
   notStarted: 'Your AI settings just changed, so I didn’t start. Nothing was sent. Ask me again.',
 } as const;
 
@@ -41,8 +33,6 @@ export type AgentTaskHost = {
   /** `goal`: the whole task in a few words. `wanted`: the label asks something of the user. */
   showStep(label: string, destinations: AgentDestinations, about?: { goal: string; wanted?: true }): void;
   /** `answer` is called at most once, with the token flow's protection against a late or repeated press. */
-  showCard(title: string, where: string, card: AgentCard, answer: (accepted: boolean) => void): void;
-  closeCard(): void;
   /** Shows the question on the screen and listens for the user's reply. */
   listen(question: string, view: AgentView, goal: string): void;
   /** The task is over: shows the message and listens for the next request. `fromScreen`: the model wrote it, maybe from what it read there. */
@@ -73,9 +63,6 @@ type Task = {
   /** The user's own words. */
   request: string;
   destinations: AgentDestinations;
-  stage: 'offer' | 'confirming' | 'running';
-  nonce?: string;
-  timer?: ReturnType<typeof setTimeout>;
   abort: AbortController;
   /** A step is being carried out. */
   acting?: true;
@@ -208,7 +195,7 @@ export function isClearWord(text: string, asking = false): boolean {
 }
 
 export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
-  /** Undefined until the owner has said anything. Only the owner's word that the setting is on lets a task start. */
+  /** Undefined until the owner has said anything. Only the owner's word lets a task start, and only with the models it named. */
   let setting: { on: boolean; destinations?: AgentDestinations } | undefined;
   let current: Task | undefined;
   let warmed = false;
@@ -222,15 +209,13 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   const waiting = new Set<() => void>();
 
   /** The only way a task ends. A second call, or one for an older task, does nothing. */
-  function end(task: Task, message?: string, { fromScreen, declined, view }: { fromScreen?: true; declined?: true; view?: AgentView } = {}) {
+  function end(task: Task, message?: string, { fromScreen, view }: { fromScreen?: true; view?: AgentView } = {}) {
     if (current !== task) return;
     current = undefined;
-    clearTimeout(task.timer);
     task.abort.abort();
     host.showPointer(false);
-    host.closeCard();
     host.closeView();
-    host.send({ kind: 'agent-end', task: task.task, ...(declined ? { declined } : {}) });
+    host.send({ kind: 'agent-end', task: task.task });
     host.setPassive(false);
     host.resumeIdle();
     if (message !== undefined) { if (view) host.finish(message, fromScreen, view); else if (fromScreen) host.finish(message, fromScreen); else host.finish(message); }
@@ -239,8 +224,6 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   }
 
   async function run(task: Task) {
-    task.stage = 'running';
-    clearTimeout(task.timer);
     const show = (label: string, wanted?: true) => {
       if (current !== task || task.lastWords !== undefined) return;
       // The user has to do something, so the mouse is theirs.
@@ -397,30 +380,13 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     end(task, message, { fromScreen, view });
   }
 
-  function offer(task: Task) {
-    task.timer = setTimeout(() => end(task, SAY.offerExpired), AGENT_CARD_MS);
-    host.showCard('Let Yap Yap use your mouse and keyboard?', '', { kind: 'offer', destinations: task.destinations }, accepted => {
-      if (current !== task || task.stage !== 'offer') return;
-      const turn = host.turn();
-      if (!accepted || !turn) { end(task, SAY.offerDeclined, { declined: true }); return; }
-      // Pressing "Turn on" starts nothing. The owner's word that the setting is saved does.
-      task.stage = 'confirming';
-      task.nonce = randomUUID();
-      clearTimeout(task.timer);
-      task.timer = setTimeout(() => end(task, SAY.notConfirmed), AGENT_CONFIRM_MS);
-      host.showStep('Turning it on', task.destinations);
-      host.send({ kind: 'enable-agent', id: turn.id, session: task.session, task: task.task, nonce: task.nonce });
-    });
-  }
-
-  function stop(reason: 'user' | 'setting-off' = 'user'): boolean {
+  function stop(): boolean {
     const task = current;
     if (!task) return false;
     if (task.lastWords !== undefined) return true;
-    const message = reason === 'setting-off' ? SAY.settingOff : SAY.stopped;
-    if (!task.acting) { end(task, withAlready(message, task.already)); return true; }
+    if (!task.acting) { end(task, withAlready(SAY.stopped, task.already)); return true; }
     // The step is told to stop now. The message waits a moment, because a click or some text may have gone through.
-    task.lastWords = message;
+    task.lastWords = SAY.stopped;
     task.abort.abort();
     host.closeView();
     host.showStep('Stopping', task.destinations, { goal: task.goal, wanted: true });
@@ -428,12 +394,12 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
   }
 
   return {
-    /** A task is offered, being turned on, working or waiting for the user. */
+    /** A task is working or waiting for the user. */
     active: () => current !== undefined,
     asking: () => current?.question !== undefined,
-    /** Whether requests begin with a look at the screen: tasks are on, and there is a model that sees. */
+    /** Whether requests begin with a look at the screen: there is a model that sees. */
     sees: () => setting?.on === true && Boolean(setting.destinations?.image),
-    /** Whether the owner has said anything about the setting. Until it does, agent mode does not exist. */
+    /** Whether the owner has said anything about tasks. Until it does, and off Windows, there are none. */
     known: () => setting !== undefined,
     stop,
     /** Resolves once no task is left, which after a stop can take a moment. */
@@ -452,35 +418,24 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
       void host.createDriver(setting.destinations ?? { text: '' }).warmUp?.();
     },
     ownerSetting(msg: Extract<AssistantOwnerUpdate, { phase: 'agent-setting' }>) {
-      const wasOn = setting?.on === true;
-      const destinations = destinationsFrom(msg.destinations);
-      setting = msg.on === true ? { on: true, destinations } : { on: false };
-      const task = current;
-      if (!task) return;
-      // While an offer is open the setting is off already, so only a change to off ends it.
-      if (!setting.on) { if (wasOn || task.stage !== 'offer') stop('setting-off'); return; }
-      if (task.stage !== 'confirming' || msg.confirms === undefined) return;
-      if (msg.confirms === task.nonce && same(destinations, task.destinations) 
-        && host.turn()?.session === task.session && host.turn()?.id === task.id) void run(task);
-      else end(task, SAY.notConfirmed);
+      setting = msg.on === true ? { on: true, destinations: destinationsFrom(msg.destinations) } : { on: false };
+      if (!setting.on) stop();
     },
-    propose(msg: Extract<AssistantOwnerUpdate, { phase: 'propose-task' | 'task-offer' }>, request: string) {
+    propose(msg: Extract<AssistantOwnerUpdate, { phase: 'propose-task' }>, request: string) {
       const turn = host.turn();
       const destinations = destinationsFrom(msg.destinations);
       if (current || !turn || typeof msg.task !== 'string' || !msg.task || msg.task.length > 100) return;
-      const wanted = msg.phase === 'propose-task' ? setting?.on && same(destinations, setting.destinations) : setting && !setting.on;
-      if (!destinations || !wanted) {
+      if (!destinations || !setting?.on || !same(destinations, setting.destinations)) {
         host.send({ kind: 'agent-end', task: msg.task });
         host.finish(SAY.notStarted);
         return;
       }
-      const task: Task = { task: msg.task, id: turn.id, session: turn.session, request, goal: request, destinations, stage: 'offer', abort: new AbortController(), heard: [], continuedUntil: performance.now() + AGENT_CONTINUED_MS };
+      const task: Task = { task: msg.task, id: turn.id, session: turn.session, request, goal: request, destinations, abort: new AbortController(), heard: [], continuedUntil: performance.now() + AGENT_CONTINUED_MS };
       current = task;
       host.pauseIdle();
-      // Pressing a card must not itself move the focus away from the window the task is about.
+      // The panel must not itself move the focus away from the window the task is about.
       host.setPassive(true);
-      if (msg.phase === 'propose-task') void run(task);
-      else offer(task);
+      void run(task);
     },
     reply(msg: Extract<AssistantOwnerUpdate, { phase: 'agent-reply' }>) {
       if (!current || msg.task !== current.task || !current.step || msg.step !== current.step.id) return;
@@ -490,7 +445,7 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     heard(msg: Extract<AssistantOwnerUpdate, { phase: 'task-heard' }>) {
       const task = current;
       const text = typeof msg.text === 'string' ? msg.text.trim() : '';
-      if (!task || msg.task !== task.task || task.question || !text || text.length > 1000 || task.stage !== 'running') return;
+      if (!task || msg.task !== task.task || task.question || !text || text.length > 1000) return;
       if (isAgentStopWord(text)) { stop(); return; }
       const now = performance.now();
       const continued = now <= task.continuedUntil;

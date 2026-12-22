@@ -258,43 +258,6 @@ html.desktop-assistant-mode #splash { display: none; }
   overflow-wrap: anywhere;
   user-select: text;
 }
-/* A step's details stay short: the text to type scrolls in its own box, and the buttons stay in view. */
-.yy-assistant-agent-card { display: grid; gap: 8px; }
-.yy-assistant-agent-card p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
-.yy-assistant-agent-card code { max-height: 84px; }
-/* The offer: its text scrolls; its title, summary and buttons stay in view. If even those don't fit, the card itself
-   scrolls from the top, so "Turn on" comes after the summary. */
-.yy-assistant-approval[data-offer] {
-  display: flex;
-  flex-direction: column;
-}
-.yy-assistant-approval[data-offer] > :not(.yy-assistant-disclosure) { flex: none; }
-.yy-assistant-summary {
-  margin: 0 0 10px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.yy-assistant-disclosure .yy-assistant-agent-card { color: var(--yy-assistant-muted); }
-.yy-assistant-disclosure {
-  /* At least a line, so the rest can always be read. */
-  min-height: 16px;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-/* On a low panel (large text, or a small screen) the orb makes room for the text. Esc and "Not now" still end it. */
-@media (max-height: 440px) {
-  .yy-assistant:has(.yy-assistant-disclosure) { padding-block: 4px; }
-  .yy-assistant:has(.yy-assistant-disclosure) .yy-assistant-dock { display: none; }
-}
-@media (max-height: 330px) {
-  .yy-assistant:has(.yy-assistant-disclosure) { padding: 2px; }
-  .yy-assistant-approval[data-offer] { padding: 6px 10px; }
-  .yy-assistant-approval[data-offer] .yy-assistant-command-title { margin-bottom: 0; font-size: 12px; line-height: 16px; }
-  .yy-assistant-summary { margin-bottom: 4px; font-size: 12px; line-height: 16px; }
-  .yy-assistant-disclosure .yy-assistant-agent-card p { font-size: 12px; line-height: 16px; }
-  .yy-assistant-approval[data-offer] .yy-assistant-approval-actions { margin-top: 4px; }
-  .yy-assistant-approval[data-offer] .yy-assistant-command-button { min-height: 24px; padding-block: 0; }
-}
 .yy-assistant-command-warning {
   display: flex;
   gap: 6px;

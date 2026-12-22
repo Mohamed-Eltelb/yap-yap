@@ -267,7 +267,8 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     return { t, id };
   };
 
-  describe.each(['on', 'off'] as const)('with the setting %s', setting => {
+  describe('where tasks are possible', () => {
+    const setting = 'on';
     it.each(['click Search and type hello', 'click Search and scroll down', 'click Play and search for jazz', 'click Search, type hello', 'click 5 and type 3',
       'open Discord and leave the call', 'open Notepad, type hello', 'open Discord. Leave the call.', 'open Discord & leave the call', 'click Nope'])('gives “%s” to the owner, and clicks and opens nothing', async text => {
       const { t, id } = await spoken(setting, text);
@@ -293,7 +294,7 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       await flush();
       expect(mocks.launched).toEqual(['Discord']);
       // The same turn cannot start a task as well.
-      t.tell({ phase: setting === 'on' ? 'propose-task' : 'task-offer', id, task: 'task-1', destinations: TO });
+      t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO });
       await flush();
       expect(t.state()).toMatchObject({ phase: 'starting' });
       expect(t.driver.observe).not.toHaveBeenCalled();
@@ -310,9 +311,9 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       expect(t.state()).toMatchObject({ phase: 'starting', message: 'I couldn’t find an installed app called “discord and leave the call”. Say “list my apps” to see what I can open.' });
     });
 
-    it('opens no app once the same request became a task or an offer', async () => {
+    it('opens no app once the same request became a task', async () => {
       const { t, id } = await spoken(setting, 'open Discord and leave the call');
-      t.tell({ phase: setting === 'on' ? 'propose-task' : 'task-offer', id, task: 'task-1', destinations: TO });
+      t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO });
       await flush();
       const before = t.state();
       t.tell({ phase: 'propose-app', id, name: 'Discord' });
@@ -321,12 +322,11 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       expect(mocks.launched).toEqual([]);
     });
 
-    it('can start the task or the offer from such a request', async () => {
+    it('can start the task from such a request', async () => {
       const { t, id } = await spoken(setting, 'open Discord and leave the call');
-      t.tell({ phase: setting === 'on' ? 'propose-task' : 'task-offer', id, task: 'task-1', destinations: TO });
+      t.tell({ phase: 'propose-task', id, task: 'task-1', destinations: TO });
       await flush();
-      if (setting === 'on') expect(t.of('agent-step')[0].request).toBe('open Discord and leave the call');
-      else expect(t.state()).toMatchObject({ phase: 'preview', agent: { kind: 'offer' } });
+      expect(t.of('agent-step')[0].request).toBe('open Discord and leave the call');
       expect(mocks.launched).toEqual([]);
     });
   });
@@ -440,73 +440,6 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     mocks.calls.get('desktop-assistant:panel-ready')!(frame(windows[0]));
     await t.begin();
     expect(t.driver.observe).not.toHaveBeenCalled();
-  });
-
-  it('turns on from the card and then runs the same request', async () => {
-    const t = setup('off');
-    const id = t.say('mute me in the call and leave it');
-    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
-    const card = t.state() as Extract<AssistantPanelState, { phase: 'preview' }>;
-    expect(card).toMatchObject({ phase: 'preview', agent: { kind: 'offer' } });
-    expect(t.panel.focusable).toBe(false);
-    t.press('approve', card.token);
-    const [{ nonce }] = t.of('enable-agent');
-    await flush();
-    expect(t.driver.observe).not.toHaveBeenCalled();
-    t.tell({ phase: 'agent-setting', on: true, destinations: TO, confirms: nonce });
-    await flush();
-    expect(t.driver.observe).toHaveBeenCalledOnce();
-    expect(t.of('agent-step')[0].request).toBe('mute me in the call and leave it');
-  });
-
-  it('takes one answer from two quick presses of Turn on', async () => {
-    const t = setup('off');
-    const id = t.say('mute me in the call and leave it');
-    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
-    const { token } = t.state() as Extract<AssistantPanelState, { phase: 'preview' }>;
-    t.press('approve', token);
-    t.press('approve', token);
-    const asked = t.of('enable-agent');
-    expect(asked).toHaveLength(1);
-    t.tell({ phase: 'agent-setting', on: true, destinations: TO, confirms: asked[0].nonce });
-    t.tell({ phase: 'agent-setting', on: true, destinations: TO, confirms: asked[0].nonce });
-    await flush();
-    expect(t.driver.observe).toHaveBeenCalledOnce();
-  });
-
-  it('is taller while the offer shows, and only then, with the orb in place', async () => {
-    const t = setup('off');
-    const before = t.panel.getBounds();
-    const orb = { left: 206, top: 280, right: 266, bottom: 340 };
-    const report = (rect: object) => mocks.events.get('desktop-assistant:hit-regions')!(frame(t.panel), [rect]);
-    report(orb);
-    const id = t.say('mute me in the call and leave it');
-    expect(t.panel.setBounds).not.toHaveBeenCalled();
-    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
-    const taller = t.panel.getBounds();
-    const grew = taller.height - before.height;
-    expect(grew).toBeGreaterThan(0);
-    expect(taller).toEqual({ ...before, y: before.y - grew, height: before.height + grew });
-    // The glass behind the orb is placed from the window's top, which has just moved.
-    expect(mocks.glass).toHaveBeenLastCalledWith(expect.anything(), { ...orb, top: orb.top + grew, bottom: orb.bottom + grew });
-    t.press('reject', (t.state() as Extract<AssistantPanelState, { phase: 'preview' }>).token);
-    expect(t.panel.getBounds()).toEqual(before);
-    expect(mocks.glass).toHaveBeenLastCalledWith(expect.anything(), orb);
-    t.say('what time is it');
-    expect(t.panel.setBounds).toHaveBeenCalledTimes(2);
-  });
-
-  it.each<[string, (t: ReturnType<typeof setup>) => unknown]>([
-    ['Turn on', t => t.press('approve', (t.state() as Extract<AssistantPanelState, { phase: 'preview' }>).token)],
-    ['45 seconds without an answer', () => vi.advanceTimersByTimeAsync(45_000)],
-  ])('gets its usual size back after %s', async (_name, end) => {
-    const t = setup('off');
-    const before = t.panel.getBounds();
-    const id = t.say('mute me in the call and leave it');
-    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
-    expect(t.panel.getBounds().height).toBeGreaterThan(before.height);
-    await end(t);
-    expect(t.panel.getBounds()).toEqual(before);
   });
 
   it('moves the glass out of sight while a low panel has no orb, and brings it back', () => {
@@ -859,25 +792,6 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
     expect(t.state()).toMatchObject({ phase: 'preview' });
     await vi.advanceTimersByTimeAsync(100);
     expect(t.state()).toMatchObject({ phase: 'starting', message: 'Command review expired. Ask again to run it.' });
-  });
-
-  it.each<[string, (t: ReturnType<typeof setup>) => void]>([
-    ['Esc', t => t.controller.stopTask()],
-    ['Stop', t => t.press('stop-task')],
-    ['the setting going off', t => t.tell({ phase: 'agent-setting', on: false })],
-    ['the owner page reloading', t => { t.owner.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }); }],
-  ])('%s while “Turn on” is being saved starts nothing, even if the confirmation still comes', async (_name, act) => {
-    const t = setup('off');
-    const id = t.say('mute me in the call and leave it');
-    t.tell({ phase: 'task-offer', id, task: 'task-1', destinations: TO });
-    t.press('approve', (t.state() as { token: string }).token);
-    const [{ nonce }] = t.of('enable-agent');
-    act(t);
-    expect(t.of('agent-end').length + Number(!t.controller.isActive())).toBeGreaterThan(0);
-    t.tell({ phase: 'agent-setting', on: true, destinations: TO, confirms: nonce });
-    await vi.advanceTimersByTimeAsync(6_000);
-    expect(t.driver.observe).not.toHaveBeenCalled();
-    expect(t.of('agent-step')).toEqual([]);
   });
 
   it.each(['the replaced owner page', 'a new owner page that is not ready yet'])('does not let %s allow tasks', async who => {

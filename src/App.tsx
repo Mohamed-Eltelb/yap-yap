@@ -197,25 +197,11 @@ export function App() {
     typeof window !== 'undefined' && window.location.hash === '#/hud';
   const assistantDictionary = useMemo(() => dictionaryWordsFor(appState.dictionary, appState.settings.personalizationEnabled),
     [appState.dictionary, appState.settings.personalizationEnabled]);
-  const appStateRef = useRef(appState);
-  appStateRef.current = appState;
-  /** "Turn on" in the assistant's panel. The setting reads on, which starts the task, only once it is on disk. */
-  const enableAgent = async (stillWanted: () => boolean) => {
-    const { settings } = appStateRef.current;
-    const saved = await savePersistedState({ ...appStateRef.current, settings: { ...settings, desktopAssistantAgent: true } }).catch(() => false);
-    if (saved === true && stillWanted()) updateSettings({ desktopAssistantAgent: true });
-    else {
-      // The task did not start, so no saved copy may say that it is on.
-      const takeBack = () => savePersistedState(appStateRef.current).catch(() => false);
-      if (await takeBack() !== true) await takeBack();
-    }
-  };
   useDesktopAssistant({
     active: hydrated && !isHudRoute,
     provider: appState.providers[appState.settings.activeSttProvider],
     ...desktopAssistantModels(appState.providers, appState.settings),
-    agent: desktopAssistantAgentAvailable() ? appState.settings.desktopAssistantAgent === true : undefined,
-    onEnableAgent: (stillWanted) => void enableAgent(stillWanted),
+    agent: desktopAssistantAgentAvailable() || undefined,
     commands: appState.settings.desktopAssistantCommands !== false,
     commandApproval: appState.settings.desktopAssistantCommands === false ? 'ask' : appState.settings.desktopAssistantCommandApproval ?? 'ask',
     dictionaryWords: assistantDictionary,

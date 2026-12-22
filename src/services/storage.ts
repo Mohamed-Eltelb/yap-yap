@@ -245,12 +245,13 @@ export function sanitizeLoadedState(
         })
     : [];
 
+  // The assistant always uses the mouse and keyboard, so what an older version saved about it is dropped.
+  const { desktopAssistantAgent: _dropped, ...savedSettings } = (raw.settings ?? {}) as Partial<SettingsState> & { desktopAssistantAgent?: unknown };
+
   return {
     settings: {
       ...DEFAULT_SETTINGS,
-      ...(raw.settings ?? {}),
-      // Consent: a damaged or foreign value must never read as on.
-      desktopAssistantAgent: raw.settings?.desktopAssistantAgent === true ? true : undefined,
+      ...savedSettings,
       transforms: readTransforms(raw.settings?.transforms),
       transformPickerShortcut: readTransformShortcut(raw.settings?.transformPickerShortcut, DEFAULT_SETTINGS.transformPickerShortcut),
       writingPreferences: parseWritingPreferences(raw.settings?.writingPreferences).join('\n'),

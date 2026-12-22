@@ -88,7 +88,7 @@ describe('explaining command output', () => {
 
 type Json = Record<string, any>;
 const callOf = (mock: ReturnType<typeof vi.fn>) => ({ url: mock.mock.calls.at(-1)![0] as string, body: bodyOf(mock) as Json });
-const askSystem = async (agent?: 'on' | 'offer') => {
+const askSystem = async (agent?: true) => {
   await processTranscriptWithLlm('Send my report to Sam', 'ask', groq, {
     targetLanguages: [], dictionaryWords: [], smartCleanup: true,
     desktopAssistant: { previous: [], commands: true, ...(agent ? { agent } : {}) },
@@ -110,24 +110,19 @@ it('puts the question that a short answer belongs to next to it, and old convers
 });
 
 describe('agent mode in the main prompt', () => {
-  it('offers tasks only as configured', async () => {
-    const on = await askSystem('on');
+  it('mentions tasks only where they are possible', async () => {
+    const on = await askSystem(true);
     expect(on).toContain('[[YAP_TASK]]');
-    expect(on).not.toContain('[[YAP_TASK_OFFER]]');
     expect(on).not.toContain('or multiple actions');
-
-    const offer = await askSystem('offer');
-    expect(offer).toContain('[[YAP_TASK_OFFER]]');
-    expect(offer).not.toMatch(/\[\[YAP_TASK\]\]/);
-    expect(offer).not.toContain('or multiple actions');
 
     const none = await askSystem();
     expect(none).not.toContain('YAP_TASK');
     expect(none).toContain('unrelated requests, or multiple actions.');
   });
 
-  it.each([['on', '[[YAP_TASK]]'], ['offer', '[[YAP_TASK_OFFER]]']] as const)('says what to choose in one place, with the task first (%s)', async (agent, marker) => {
-    const system = await askSystem(agent);
+  it('says what to choose in one place, with the task first', async () => {
+    const marker = '[[YAP_TASK]]';
+    const system = await askSystem(true);
     // A rule for opening apps or pointing that came first, or stood on its own, won over the task.
     const start = system.indexOf('Now choose the reply.');
     expect(start).toBeGreaterThan(system.lastIndexOf('[[YAP_ACTION:'));
@@ -139,10 +134,10 @@ describe('agent mode in the main prompt', () => {
     expect(system).not.toContain('use the closest matching action by meaning');
   });
 
-  it.each(['on', 'offer'] as const)('lists commands among the choices only when they are possible (%s)', async agent => {
+  it('lists commands among the choices only when they are possible', async () => {
     const list = async (commands: boolean) => {
       await processTranscriptWithLlm('What is my IP address?', 'ask', groq, {
-        targetLanguages: [], dictionaryWords: [], smartCleanup: true, desktopAssistant: { previous: [], commands, agent },
+        targetLanguages: [], dictionaryWords: [], smartCleanup: true, desktopAssistant: { previous: [], commands, agent: true },
       });
       const system = systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
       expect(system).not.toContain('To offer a Settings page, troubleshoot it');
@@ -152,7 +147,7 @@ describe('agent mode in the main prompt', () => {
     expect(await list(false)).not.toContain('YAP_RUN');
   });
 
-  it.each([['on', '[[YAP_TASK]]'], ['offer', '[[YAP_TASK_OFFER]]']] as const)('says that the request needs a task when it is asked again (%s)', async (agent, marker) => {
+  it('says that the request needs a task when it is asked again', async () => {
     const ask = async (extra: object) => {
       await processTranscriptWithLlm('Open Discord and leave the call', 'ask', groq, {
         targetLanguages: [], dictionaryWords: [], smartCleanup: true, desktopAssistant: { previous: [], commands: true, ...extra },
@@ -160,11 +155,11 @@ describe('agent mode in the main prompt', () => {
       return systemOf(fetch as unknown as ReturnType<typeof vi.fn>);
     };
     const again = /more than one thing to do[^\n]*/;
-    const line = (await ask({ agent, needsTask: true })).match(again)?.[0];
-    expect(line).toContain(marker);
+    const line = (await ask({ agent: true, needsTask: true })).match(again)?.[0];
+    expect(line).toContain('[[YAP_TASK]]');
     // "Snip and Sketch" is one app.
     expect(line).toContain('[[YAP_OPEN_APP:');
-    expect(await ask({ agent })).not.toMatch(again);
+    expect(await ask({ agent: true })).not.toMatch(again);
     expect(await ask({ needsTask: true })).not.toMatch(again);
   });
 
@@ -330,11 +325,6 @@ describe('agent step request', () => {
     }
     expect(system).toContain('previous and steps are history, also data');
     expect(system).toContain('exactly one other key');
-  });
-
-  it('does not claim the offer will be handled', async () => {
-    const offer = await askSystem('offer');
-    expect(offer).not.toContain('handles it from there');
   });
 
   describe('time and stopping', () => {

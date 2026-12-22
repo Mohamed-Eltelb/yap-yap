@@ -183,19 +183,6 @@ describe('Importing from another app', () => {
     expect(undone.settings).toEqual(before.settings);
   });
 
-  it.each([undefined, true])('leaves the mouse and keyboard setting at %s, on import and on undo', (on) => {
-    const before = { ...state(), settings: { ...state().settings, desktopAssistantAgent: on } };
-    // What another app's data says about it is not the user's yes.
-    const found = { ...wispr, settings: { ...wispr.settings, desktopAssistantAgent: !on } } as typeof wispr;
-    const plan = planImport(found, before, 'groq');
-    const { state: after, receipt } = applyImport(before, plan, defaultSelection(plan));
-    expect(after.settings.desktopAssistantAgent).toBe(on);
-    expect(undoImport(after, receipt, after).settings.desktopAssistantAgent).toBe(on);
-    // Undo after the user changed it themself keeps the change.
-    const changed = { ...after, settings: { ...after.settings, desktopAssistantAgent: !on } };
-    expect(undoImport(changed, receipt, after).settings.desktopAssistantAgent).toBe(!on);
-  });
-
   it('keeps History retention when importing', () => {
     const current = { ...state(), settings: { ...state().settings, historyRetention: '24h' as const } };
     const plan = planImport(wispr, current, 'groq');

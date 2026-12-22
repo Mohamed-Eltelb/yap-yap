@@ -1,12 +1,12 @@
 import type { AgentDestinations } from '../../electron/desktopAssistantProtocol';
 
-// What a task sends, and where. The setting and the first-use card take their words from here, so they always say the same.
-// They have to stay true to `modelObservation`, `nextDesktopAssistantAgentStep` and the driver's rule for screenshots.
+// What a task sends, and where, as Settings says it.
+// It has to stay true to `modelObservation`, `nextDesktopAssistantAgentStep` and the driver's rule for screenshots.
 
-/** The short version, which the card keeps in view above the rest. */
-export function AgentSummary({ id, destinations: { text, image, sees } }: { id: string; destinations: AgentDestinations }) {
+/** The short version. */
+export function AgentSummary({ destinations: { text, image, sees } }: { destinations: AgentDestinations }) {
   return (
-    <p id={id} className="yy-assistant-summary">
+    <p>
       Sees your screen when you ask it something and while it works: sends what’s in the window in front{image && ', with a picture of it,'} to{' '}
       <strong>{image ?? text}</strong>{image && !sees && <>, and what you say to <strong>{text}</strong></>}. It clicks and types without asking for each step.
     </p>

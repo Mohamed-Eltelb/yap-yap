@@ -61,16 +61,14 @@ const highlightMarker = '[[YAP_HIGHLIGHT:';
 export const desktopAssistantDrawMarker = '[[YAP_SCREEN:draw]]';
 const runMarker = '[[YAP_RUN:';
 export const DESKTOP_ASSISTANT_TASK_MARKER = '[[YAP_TASK]]';
-export const DESKTOP_ASSISTANT_TASK_OFFER_MARKER = '[[YAP_TASK_OFFER]]';
 const taskPrefix = '[[YAP_TASK';
 
 /**
  * A multi-step task on the screen. The marker is the whole reply and carries no text: the task is always what the
  * user said, so nothing read from a page or an earlier answer can write one.
  */
-export function desktopAssistantTaskMarker(text: string): 'task' | 'offer' | undefined {
-  const reply = text.trim();
-  return reply === DESKTOP_ASSISTANT_TASK_MARKER ? 'task' : reply === DESKTOP_ASSISTANT_TASK_OFFER_MARKER ? 'offer' : undefined;
+export function isDesktopAssistantTaskMarker(text: string): boolean {
+  return text.trim() === DESKTOP_ASSISTANT_TASK_MARKER;
 }
 
 /**

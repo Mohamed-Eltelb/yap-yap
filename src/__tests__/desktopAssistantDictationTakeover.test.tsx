@@ -56,7 +56,7 @@ afterEach(() => { owner.stop(); cleanup(); delete window.yapyap; });
 
 it('stops the task, waits until it is over and the microphone is free, and then records', async () => {
   await open();
-  expect(owner.propose('turn', 'task', [])).toBe(true);
+  expect(owner.propose('turn', [])).toBe(true);
   // The task is asking something, so the assistant holds the microphone.
   const release = takeMicrophoneLease();
   await act(async () => mocks.trigger!('dictate'));
@@ -74,7 +74,7 @@ it('stops the task, waits until it is over and the microphone is free, and then 
 it('calls the dictation off with a second press meanwhile, and on again with a third', async () => {
   await open();
   const press = async () => { await new Promise((resolve) => setTimeout(resolve, 360)); await act(async () => mocks.trigger!('dictate')); };
-  owner.propose('turn', 'task', []);
+  owner.propose('turn', []);
   await press();
   await press();
   await act(async () => stopped(true));
@@ -82,7 +82,7 @@ it('calls the dictation off with a second press meanwhile, and on again with a t
   expect(startAudioRecording).not.toHaveBeenCalled();
   expect(hud()?.status ?? 'idle').toBe('idle');
   // The next one starts as usual.
-  owner.propose('turn', 'task', []);
+  owner.propose('turn', []);
   await press();
   await press();
   await press();
@@ -93,7 +93,7 @@ it('calls the dictation off with a second press meanwhile, and on again with a t
 
 it('goes on when main cannot be asked, as long as the microphone is free', async () => {
   await open();
-  owner.propose('turn', 'task', []);
+  owner.propose('turn', []);
   stopTaskForDictation.mockImplementationOnce(() => Promise.reject(new Error('gone')));
   await act(async () => mocks.trigger!('dictate'));
   await waitFor(() => expect(startAudioRecording).toHaveBeenCalledOnce());
@@ -108,7 +108,7 @@ it('asks for nothing when no task runs, and still refuses a microphone that is t
   await waitFor(() => expect(hud()).toMatchObject({ status: 'error', errorText: expect.stringContaining('Finish Desktop Assistant') }));
   release();
   // Retry on the HUD is another way to start one.
-  expect(owner.propose('turn', 'task', [])).toBe(true);
+  expect(owner.propose('turn', [])).toBe(true);
   await act(async () => mocks.action!({ type: 'retry' }));
   expect(stopTaskForDictation).toHaveBeenCalledOnce();
   await act(async () => stopped(true));

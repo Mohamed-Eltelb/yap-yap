@@ -2,7 +2,6 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Copy, Mic, PenLine, X } from 'lucide-react';
 import type { AssistantPanelAction, AssistantPanelState, DesktopAssistantBridge } from '../../electron/desktopAssistantProtocol';
 import type { HudHitRect } from '../../electron/hudBounds';
-import { AgentDisclosure, AgentSummary } from './AgentDisclosure';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { Orb, type OrbLook } from './ui/thinking-orbs';
 import './DesktopAssistantPanel.css';
@@ -81,8 +80,6 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       ? `Running ${state.targetLabel}`
       : state.phase === 'thinking' && state.activity === 'acting' && state.targetLabel
         ? state.targetLabel + '…'
-      : state.phase === 'preview' && state.agent?.kind === 'offer'
-        ? state.title
       : activityLabels[visualState];
   const hearing = state.phase === 'thinking' && state.hearing;
   const microphone = state.phase === 'listening' || hearing ? 'Microphone on.' : 'Microphone off.';
@@ -96,7 +93,6 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
   const acting = state.phase === 'thinking' && state.activity === 'acting';
   /** A task is working or waiting for an answer, so Stop ends the task and not the session. */
   const task = acting || ('task' in state && Boolean(state.task));
-  const agent = state.phase === 'preview' ? state.agent : undefined;
   const markable = enableMarkup && !task;
   const streaming = state.phase === 'thinking' && state.activity === 'answering' && !!answer;
   const stopped = state.phase === 'error' || state.phase === 'ended';
@@ -181,21 +177,11 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
       aria-label="Yap Yap Desktop Assistant"
     >
       {hasCard && (
-        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={agent ? 'Use your mouse and keyboard' : state.phase === 'preview' ? 'Command review' : 'Response'}>
+        <section className="yy-assistant-card" ref={card} data-stale={stale || undefined} aria-label={state.phase === 'preview' ? 'Command review' : 'Response'}>
           {state.phase === 'preview' && (
-            <div className="yy-assistant-approval" data-offer={agent ? 'true' : undefined} role="group" aria-label={agent ? 'Use your mouse and keyboard' : 'Command approval'}>
-            <p className="yy-assistant-command-title" dir={agent ? 'auto' : undefined}>{state.title}</p>
-            {agent ? (
-              <>
-                {/* Never scrolls away: nobody should agree without seeing who gets what. */}
-                <AgentSummary id={commandId + '-summary'} destinations={agent.destinations} />
-                <div className="yy-assistant-disclosure" role="region" aria-label="What is sent" tabIndex={0}>
-                  <div id={commandId} className="yy-assistant-agent-card">
-                    <AgentDisclosure destinations={agent.destinations} />
-                  </div>
-                </div>
-              </>
-            ) : <code id={commandId}>{state.command}</code>}
+            <div className="yy-assistant-approval" role="group" aria-label="Command approval">
+            <p className="yy-assistant-command-title">{state.title}</p>
+            <code id={commandId}>{state.command}</code>
             {state.changes && (
               <p id={commandId + '-changes'} className="yy-assistant-command-warning">
                 <CircleAlert size={14} aria-hidden="true" />
@@ -209,15 +195,15 @@ export function DesktopAssistantPanelView({ state, control, subscribeLevel, copy
                 aria-describedby={commandId}
                 onClick={() => control('reject', state.token)}
               >
-                {agent ? 'Not now' : 'Cancel'}
+                Cancel
               </button>
               <button
                 type="button"
                 className="yy-assistant-command-button yy-assistant-approve"
-                aria-describedby={state.changes ? `${commandId} ${commandId}-changes` : agent ? `${commandId}-summary ${commandId}` : commandId}
+                aria-describedby={state.changes ? `${commandId} ${commandId}-changes` : commandId}
                 onClick={() => control('approve', state.token)}
               >
-                {agent ? 'Turn on' : state.run ? 'Run' : 'Run command'}
+                {state.run ? 'Run' : 'Run command'}
               </button>
             </div>
             </div>

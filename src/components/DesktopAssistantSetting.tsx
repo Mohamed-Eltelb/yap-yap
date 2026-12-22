@@ -46,7 +46,7 @@ export function DesktopAssistantSetting({ shortcut, onChange }: { shortcut: Desk
           Desktop Assistant
         </div>
         <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-          Press to ask, open apps, or run commands.
+          Press to ask or have something done. It sees the window in front and uses your mouse and keyboard.
         </p>
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)] mt-0.5">{message}</p>}
       </div>

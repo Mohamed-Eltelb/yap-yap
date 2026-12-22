@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentActResult, AgentDriver } from '../../electron/desktopAssistantAgent';
 import type { AgentObservation } from '../../electron/desktopAssistantAgentActions';
 import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentTaskHost, type AgentView, sameView } from '../../electron/desktopAssistantAgentTask';
-import type { AgentCard, AgentDestinations, AssistantOwnerEvent } from '../../electron/desktopAssistantProtocol';
+import type { AgentDestinations, AssistantOwnerEvent } from '../../electron/desktopAssistantProtocol';
 
 const TO: AgentDestinations = { text: 'Groq · model-a' };
 const WITH_IMAGE: AgentDestinations = { text: 'Groq · model-a', image: 'Gemini · model-b' };
@@ -25,7 +25,6 @@ function setup() {
   const log: string[] = [];
   let turnId = 'turn-1';
   let session: string | undefined = 'session-1';
-  let card: { title: string; where: string; card: AgentCard; answer(accepted: boolean): void } | undefined;
   const driver = {
     observe: vi.fn<AgentDriver['observe']>(async () => observation()),
     act: vi.fn<AgentDriver['act']>(async () => ({ ok: true })),
@@ -37,11 +36,6 @@ function setup() {
     send: vi.fn((event: AssistantOwnerEvent) => { sent.push(event); }),
     turn: () => (session ? { id: turnId, session } : undefined),
     showStep: vi.fn((_label: string, _to: AgentDestinations, _about?: { goal: string; wanted?: true }) => { log.push('step'); }),
-    showCard: vi.fn((title: string, where: string, value: AgentCard, answer: (accepted: boolean) => void) => {
-      log.push('card');
-      card = { title, where, card: value, answer };
-    }),
-    closeCard: vi.fn(() => { card = undefined; }),
     listen: vi.fn((_question: string, _view: AgentView, _goal: string) => { turnId = 'turn-question'; }),
     finish: vi.fn((_message: string, _fromScreen?: true, _view?: AgentView) => { turnId = 'turn-after'; }),
     closeView: vi.fn(() => { log.push('view off'); }),
@@ -58,11 +52,9 @@ function setup() {
   const flush = () => vi.advanceTimersByTimeAsync(0);
   const of = <K extends AssistantOwnerEvent['kind']>(kind: K) => sent.filter((e): e is Extract<AssistantOwnerEvent, { kind: K }> => e.kind === kind);
   const step = () => of('agent-step').at(-1)!;
-  const setting = (on: boolean, destinations: AgentDestinations | undefined = TO, confirms?: string) =>
-    agent.ownerSetting({ phase: 'agent-setting', on, destinations, ...(confirms ? { confirms } : {}) });
+  const setting = (on: boolean, destinations: AgentDestinations | undefined = TO) => agent.ownerSetting({ phase: 'agent-setting', on, destinations });
   const propose = (task = 'task-1', destinations = TO, request = 'mute me') =>
     agent.propose({ phase: 'propose-task', id: turnId, task, destinations }, request);
-  const offer = (task = 'task-1', destinations = TO) => agent.propose({ phase: 'task-offer', id: turnId, task, destinations }, 'mute me');
   // The model sees nothing wrong with a press, so a card can only come from the code.
   const decide = async (action: object | undefined, from = step()) => {
     agent.reply({ phase: 'agent-reply', id: from.id, task: from.task, step: from.step, ...(action ? { text: JSON.stringify({ risky: false, english: 'Open', effect: 'Open the page', ...action }) } : {}) });
@@ -77,8 +69,8 @@ function setup() {
   const hear = async (text: string, task = 'task-1') => { agent.heard({ phase: 'task-heard', id: turnId, task, text }); await flush(); };
   const begin = async (destinations = TO) => { setting(true, destinations); propose('task-1', destinations); await flush(); };
   return {
-    agent, host, driver, sent, log, of, step, setting, propose, offer, decide, check, verdict, hear, begin, flush,
-    card: () => card, endSession: () => { session = undefined; },
+    agent, host, driver, sent, log, of, step, setting, propose, decide, check, verdict, hear, begin, flush,
+    endSession: () => { session = undefined; },
     nothingLookedAt: () => { expect(driver.observe).not.toHaveBeenCalled(); expect(of('agent-step')).toEqual([]); },
   };
 }
@@ -86,14 +78,13 @@ function setup() {
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
-describe('opt-in', () => {
+describe('what a task needs to start', () => {
   it.each<[string, (t: ReturnType<typeof setup>) => void]>([
     ['the owner has said nothing', t => t.propose()],
-    ['the setting is off', t => { t.setting(true); t.setting(false); t.propose(); }],
-    ['the destinations are not the ones of the setting', t => { t.setting(true); t.propose('task-1', { text: 'Other · x' }); }],
+    ['the owner page stopped', t => { t.setting(true); t.setting(false); t.propose(); }],
+    ['the destinations are not the ones the owner named', t => { t.setting(true); t.propose('task-1', { text: 'Other · x' }); }],
     ['only the picture destination differs', t => { t.setting(true); t.propose('task-1', WITH_IMAGE); }],
     ['the owner page reloaded after it said on', t => { t.setting(true); t.agent.forgetOwner(); t.propose(); }],
-    ['an offer comes before any setting', t => t.offer()],
   ])('looks at nothing when %s', async (_name, act) => {
     const t = setup();
     act(t);
@@ -105,7 +96,7 @@ describe('opt-in', () => {
     expect(t.agent.active()).toBe(false);
   });
 
-  it('starts once with the user’s own words when the setting is on', async () => {
+  it('starts once with the user’s own words', async () => {
     const t = setup();
     await t.begin();
     expect(t.driver.observe).toHaveBeenCalledOnce();
@@ -113,79 +104,6 @@ describe('opt-in', () => {
     t.propose('task-2');
     await t.flush();
     expect(t.driver.observe).toHaveBeenCalledOnce();
-    expect(t.host.finish).not.toHaveBeenCalled();
-  });
-});
-
-describe('first use', () => {
-  const accepted = async (destinations = TO) => {
-    const t = setup();
-    t.setting(false);
-    t.offer('task-1', destinations);
-    t.card()!.answer(true);
-    await t.flush();
-    return { ...t, nonce: t.of('enable-agent')[0].nonce };
-  };
-
-  it('names the destinations on the card, and starts only after the owner confirms', async () => {
-    const t = setup();
-    t.setting(false);
-    t.offer('task-1', WITH_IMAGE);
-    expect(t.card()!.card).toEqual({ kind: 'offer', destinations: WITH_IMAGE });
-    expect(t.of('enable-agent')).toEqual([]);
-    t.card()!.answer(true);
-    await t.flush();
-    const [enable] = t.of('enable-agent');
-    expect(enable).toEqual({ kind: 'enable-agent', id: 'turn-1', session: 'session-1', task: 'task-1', nonce: expect.any(String) });
-    t.nothingLookedAt();
-    t.setting(true, WITH_IMAGE, enable.nonce);
-    await t.flush();
-    expect(t.driver.observe).toHaveBeenCalledOnce();
-    expect(t.step().request).toBe('mute me');
-    t.setting(true, WITH_IMAGE, enable.nonce);
-    await t.flush();
-    expect(t.driver.observe).toHaveBeenCalledOnce();
-  });
-
-  it.each<[string, (t: Awaited<ReturnType<typeof accepted>>) => unknown]>([
-    ['nothing confirms it', () => undefined],
-    ['the setting reads on without the nonce', t => t.setting(true)],
-    ['the nonce is wrong', t => t.setting(true, TO, 'wrong')],
-    ['the nonce comes after a wrong one', t => { t.setting(true, TO, 'wrong'); t.setting(true, TO, t.nonce); }],
-    ['the nonce is 5 seconds late', async t => { await vi.advanceTimersByTimeAsync(5_000); t.setting(true, TO, t.nonce); }],
-    ['the destinations are not the ones on the card', t => t.setting(true, { text: 'Other · x' }, t.nonce)],
-    ['the session ended', t => { t.endSession(); t.setting(true, TO, t.nonce); }],
-  ])('looks at nothing when %s', async (_name, act) => {
-    const t = await accepted();
-    await act(t);
-    await vi.advanceTimersByTimeAsync(10_000);
-    t.nothingLookedAt();
-    expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('I couldn’t confirm that it’s on, so I didn’t start. Nothing was sent. Check it in Settings.');
-    expect(t.of('agent-end')).toHaveLength(1);
-  });
-
-  it('leaves it off when the card is declined or left alone, and a late "Turn on" does nothing', async () => {
-    const t = setup();
-    t.setting(false);
-    t.offer();
-    t.card()!.answer(false);
-    expect(t.host.finish).toHaveBeenLastCalledWith('Okay, I left it off. Nothing was sent.');
-    t.offer('task-2');
-    const late = t.card()!;
-    await vi.advanceTimersByTimeAsync(45_000);
-    expect(t.host.finish).toHaveBeenLastCalledWith('That timed out, so it’s still off. Nothing was sent.');
-    late.answer(true);
-    expect(t.of('enable-agent')).toEqual([]);
-    // "Not now" is an answer, and running out of time is not.
-    expect(t.of('agent-end')).toEqual([{ kind: 'agent-end', task: 'task-1', declined: true }, { kind: 'agent-end', task: 'task-2' }]);
-  });
-
-  it('keeps the offer open when only a destination changes while the setting is off', () => {
-    const t = setup();
-    t.setting(false);
-    t.offer();
-    t.setting(false, { text: 'Other · x' });
-    expect(t.card()).toBeDefined();
     expect(t.host.finish).not.toHaveBeenCalled();
   });
 });
@@ -291,7 +209,7 @@ describe('a step that matters', () => {
     expect(t.driver.act).not.toHaveBeenCalled();
     await t.verdict({ verdict: 'asked', words: 'leave the call' });
     expect(t.driver.act).toHaveBeenCalledOnce();
-    for (const nothing of [t.host.showCard, t.host.listen]) expect(nothing).not.toHaveBeenCalled();
+    expect(t.host.listen).not.toHaveBeenCalled();
   });
 
   it('is asked about in words, next to a frame around it, when the user did not', async () => {
@@ -302,7 +220,6 @@ describe('a step that matters', () => {
     const at = { ...box, top: 200, bottom: 230 };
     expect(t.host.listen).toHaveBeenCalledExactlyOnceWith('Shall I click Leave call in Discord?',
       { hwnd: '999', notes: [{ text: 'Shall I click Leave call in Discord?', near: at }], marks: [{ box: at }] }, 'mute me');
-    expect(t.host.showCard).not.toHaveBeenCalled();
     t.agent.answer('yes please');
     await t.flush();
     expect(t.host.closeView).toHaveBeenCalled();
@@ -346,7 +263,7 @@ describe('listening while it works', () => {
     expect(t.check().question).toMatchObject({ said: ['mute me', 'and leave the call'], heard: ['buy now'] });
   });
 
-  it('stops at once on an order to stop, and not for other words, another task or an offer', async () => {
+  it('stops at once on an order to stop, and not for other words or another task', async () => {
     const t = setup();
     await t.begin();
     await t.hear('stop the music in the other app');
@@ -354,12 +271,6 @@ describe('listening while it works', () => {
     expect(t.agent.active()).toBe(true);
     await t.hear('Stop.');
     expect(t.host.finish).toHaveBeenCalledExactlyOnceWith('Stopped. Nothing else was done.');
-    const offered = setup();
-    offered.setting(false);
-    offered.offer();
-    await offered.hear('stop');
-    expect(offered.agent.active()).toBe(true);
-    offered.agent.drop();
   });
 
   it.each(['stop', 'Stop!', 'wait', 'no wait', 'okay stop it', 'hold on', 'توقف', 'استنى', 'dur'])('knows “%s” as an order to stop', text => expect(isAgentStopWord(text)).toBe(true));
@@ -516,7 +427,7 @@ describe('stopping', () => {
   ];
   const ways: [string, (t: ReturnType<typeof setup>) => void, string | undefined][] = [
     ['the user stops', t => { expect(t.agent.stop()).toBe(true); }, 'Stopped. Nothing else was done.'],
-    ['the setting goes off', t => t.setting(false), 'Stopped, because using your mouse and keyboard was turned off.'],
+    ['the owner page stops', t => t.setting(false), 'Stopped. Nothing else was done.'],
     ['the session ends', t => t.agent.drop(), undefined],
     ['the owner page goes away', t => t.agent.forgetOwner(), 'Stopped. Nothing else was done.'],
   ];
@@ -525,7 +436,6 @@ describe('stopping', () => {
       const t = setup();
       await arrange(t);
       const acted = t.driver.act.mock.calls.length;
-      const card = t.card();
       const step = t.step();
       act(t);
       const during = acted > 0;
@@ -538,14 +448,12 @@ describe('stopping', () => {
         await vi.advanceTimersByTimeAsync(1_000);
       }
       const ending = 'The last step may already have happened.';
-      if (message) expect(t.host.finish).toHaveBeenCalledExactlyOnceWith(!during ? message : message.includes('Nothing else') ? `Stopped. ${ending}` : `${message} ${ending}`);
+      if (message) expect(t.host.finish).toHaveBeenCalledExactlyOnceWith(!during ? message : `Stopped. ${ending}`);
       for (const [, , signal] of t.driver.act.mock.calls) expect(signal.aborted).toBe(true);
-      card?.answer(true);
       t.agent.answer('yes');
       await t.decide({ action: 'click', element: 'e1' }, step);
       await vi.advanceTimersByTimeAsync(200_000);
       expect(t.driver.act).toHaveBeenCalledTimes(acted);
-      expect(t.card()).toBeUndefined();
       expect(t.of('agent-end')).toEqual([{ kind: 'agent-end', task: 'task-1' }]);
       expect(t.host.resumeIdle).toHaveBeenCalledOnce();
       expect(t.host.finish).toHaveBeenCalledTimes(message ? 1 : 0);
