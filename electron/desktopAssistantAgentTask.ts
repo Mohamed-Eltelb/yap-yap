@@ -196,7 +196,10 @@ export function elementNamed(message: string, { elements, window }: AgentObserva
 /** The last words of a task, next to what they are about. `asked`: they answer a question, so what they name is circled. */
 export function answerView(message: string, action: AgentAction, observation: AgentObservation, asked: boolean): AgentView {
   const { hwnd, notes, marks } = agentView(action, observation);
-  const named = marks.length ? undefined : elementNamed(message, observation);
+  const about = action.action === 'done' ? observation.elements.find(e => e.id === action.about) : undefined;
+  const said = marks.length ? undefined : about ?? elementNamed(message, observation);
+  // Nothing can be put next to what is not on the screen.
+  const named = said?.offscreen ? undefined : said;
   const near = marks[0]?.box ?? named?.bounds;
   return { hwnd, notes: [{ text: message, ...(near ? { near } : {}) }, ...notes.filter(({ text }) => text !== message)],
     marks: [...marks, ...(named && asked ? [{ box: named.bounds }] : [])].map(({ box }) => ({ box, loop: true as const })) };

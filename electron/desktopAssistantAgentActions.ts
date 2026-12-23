@@ -113,7 +113,8 @@ export type AgentAction = (
   /** Reads all text of the page or document in front. */
   | { action: 'read_window' }
   /** `reached`: false when what the user asked for is not there. */
-  | { action: 'done'; message: string; reached?: boolean; notes?: AgentNote[] }
+  /** `about`: the one thing the message is about. It is scrolled into view. */
+  | { action: 'done'; message: string; reached?: boolean; about?: string; notes?: AgentNote[] }
   /** The request is not about the screen, so the rest of Yap Yap answers it. */
   | { action: 'hand_over' }
   /** `title`: why it asks. `about`: elements to mark, which the user can choose from when there are several. */
@@ -593,7 +594,8 @@ function parseUnchecked(reply: string, observation: AgentObservation): { action:
       return { action: { action: 'hand_over', ...common } };
     case 'done': {
       const message = text('message', 'done', ANSWER_CHARS);
-      return 'error' in message ? message : { action: { action: 'done', message: message.value, ...(typeof field('reached') === 'boolean' ? { reached: field('reached') as boolean } : {}), ...notes(), ...common } };
+      const about = shownElement(field('about'));
+      return 'error' in message ? message : { action: { action: 'done', message: message.value.replace(/\*\*([^*\n]+)\*\*/g, '$1'), ...(about ? { about } : {}), ...(typeof field('reached') === 'boolean' ? { reached: field('reached') as boolean } : {}), ...notes(), ...common } };
     }
     default: {
       const question = text('question', 'ask_user', 500);
@@ -1156,6 +1158,7 @@ function buildModelObservation(observation: AgentObservation) {
         ...(!secret && e.value !== undefined ? { value: seenText(e)!.text, ...(seenText(e)!.whole ? {} : { more: 'not all of its text is shown' }) } : {}),
         // A button "Mute" that is on unmutes. Models read its name and press it the wrong way round.
         ...(e.on !== undefined ? { on: e.on, press: `turns “${clean(e.name, NAME_CHARS)}” ${e.on ? 'off' : 'on'}` } : {}),
+        ...(e.offscreen ? { out_of_view: true as const } : {}),
         ...(e.disabled ? { disabled: true as const } : {}),
         ...(e.focused ? { focused: true as const } : {}),
         ...(e.editable ? { editable: true as const } : {}),
@@ -1167,7 +1170,7 @@ function buildModelObservation(observation: AgentObservation) {
         ...(hasSubmenu(e, observation.elements) ? { submenu: 'more choices open beside it with hover' } : {}),
       };
     }) as {
-      id: string; kind: string; name: string; on?: boolean; disabled?: true; value?: string; more?: string; focused?: true; editable?: true; multiline?: true;
+      id: string; kind: string; name: string; on?: boolean; out_of_view?: true; disabled?: true; value?: string; more?: string; focused?: true; editable?: true; multiline?: true;
       secret?: true; automationId?: string; context?: string; beside?: string; submenu?: string;
     }[],
     ...(observation.unlisted ? { unlisted: `${observation.unlisted} more files of this folder are not in this list. To find one, use the search box, or scroll` } : {}),

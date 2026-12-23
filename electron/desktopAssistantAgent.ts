@@ -888,6 +888,17 @@ export async function runDesktopAssistantAgent(
             : `not finished: the last step did not work. Look at the picture. If it shows that the user has what they want, finish again. If not, go on.`);
           continue;
         }
+        // An answer about something further down helps only when the user can see it. The AI answers again from the new picture.
+        const told = [action.about, ...(action.notes ?? []).map(({ element }) => element)].flatMap((id) => current.elements.find((e) => id !== undefined && e.id === id) ?? []);
+        if (driver.reveal && told[0]?.offscreen && told.every((e) => e.offscreen) && !revealed.has(controlKey(told[0]))) {
+          revealed.add(controlKey(told[0]));
+          const shown = await race((s) => driver.reveal!(told[0], current, s), undefined, LAST_WORD_MS);
+          if (shown.kind === 'aborted') return endedResult();
+          if (shown.kind === 'ok' && shown.value?.ok) {
+            remember(`Scrolling to ${askedName(told[0].name) || 'it'}`, 'ok, the user can see it now. Answer from the new picture, with about.');
+            continue;
+          }
+        }
         // Without a step before it, this is the answer to a question, and may need more than a line.
         const last = result('done', (steps ? oneLine(action.message, MAX_MESSAGE_CHARS) : severalLines(action.message)) || SAY.doneFallback);
         last.steps = ++steps;

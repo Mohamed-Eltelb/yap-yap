@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentActResult, AgentDriver } from '../../electron/desktopAssistantAgent';
 import type { AgentObservation } from '../../electron/desktopAssistantAgentActions';
-import { createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentTaskHost, type AgentView, sameView } from '../../electron/desktopAssistantAgentTask';
+import { answerView, createDesktopAssistantAgentTask, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentTaskHost, type AgentView, sameView } from '../../electron/desktopAssistantAgentTask';
 import type { AgentDestinations, AssistantOwnerEvent } from '../../electron/desktopAssistantProtocol';
 
 const TO: AgentDestinations = { text: 'Groq · model-a' };
@@ -752,4 +752,14 @@ describe('a spoken yes or no', () => {
   it.each(['', '…', 'please', 'yes but only the first one', "okay wait", "yes no", "don't do it", 'what does it do?', 'no'])('hears no yes in “%s”', text => expect(isSpokenYes(text)).toBe(false));
   it.each(['No.', 'no thanks', "Don't", "no, don't run it", 'لا', 'nein'])('hears a no in “%s”', text => expect(isSpokenNo(text)).toBe(true));
   it.each(['yes', 'no, run the other one', 'not sure'])('hears no plain no in “%s”', text => expect(isSpokenNo(text)).toBe(false));
+});
+
+it('marks what an answer is about, and never something that is out of view', () => {
+  const seen = observation();
+  const marks = (about: string | undefined, message: string, off?: string) => answerView(message, { action: 'done', message, ...(about ? { about } : {}) },
+    { ...seen, elements: seen.elements.map((e) => (e.id === off ? { ...e, offscreen: true as const } : e)) }, true).marks.map(({ box }) => box.top);
+  expect(marks('e2', 'The Mute button is not it.')).toEqual([200]);
+  expect(marks(undefined, 'It is the Mute button.')).toEqual([100]);
+  expect(marks('e2', 'The Mute button is not it.', 'e2')).toEqual([]);
+  expect(marks(undefined, 'It is the Mute button.', 'e1')).toEqual([]);
 });

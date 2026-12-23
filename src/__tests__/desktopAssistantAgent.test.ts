@@ -250,6 +250,22 @@ describe('keeping at it', () => {
       expect(t.driver.act.mock.calls.map(([a]) => 'element' in a && a.element)[0]).toBe(element);
     });
 
+    it('is scrolled to before an answer about it, and the AI answers from what the user sees then', async () => {
+      const reveal = vi.fn(async (): Promise<AgentActResult> => ({ ok: true }));
+      const shown = below({ id: 'e9', stamp: '7,1|0,100,10,110|y', offscreen: undefined });
+      const t = setup([JSON.stringify({ action: 'done', message: 'Further down.', reached: true, about: 'e2' }), JSON.stringify({ action: 'done', message: 'Here it is.', reached: true, about: 'e9' })],
+        { driver: { reveal, observe: vi.fn(async () => (reveal.mock.calls.length ? shown : below())) } });
+      expect(await t.run()).toMatchObject({ outcome: 'done', message: 'Here it is.', steps: 1, shown: { observation: { elements: [{ id: 'e9' }] } } });
+      expect(reveal).toHaveBeenCalledTimes(1);
+      expect(t.driver.act).not.toHaveBeenCalled();
+    });
+
+    it('is answered about all the same when the app cannot scroll to it', async () => {
+      const reveal = vi.fn(async (): Promise<AgentActResult> => ({ ok: false, kind: 'failed', reason: 'x' }));
+      const t = setup([JSON.stringify({ action: 'done', message: 'Further down.', reached: true, about: 'e2' })], { driver: { reveal, observe: vi.fn(async () => below()) } });
+      expect((await t.run()).message).toBe('Further down.');
+    });
+
     it('is not replaced by another one of the same name', async () => {
       const { t } = await go(below({ stamp: '7,2|0,100,10,110|y', offscreen: undefined }));
       // The AI looks again instead.
