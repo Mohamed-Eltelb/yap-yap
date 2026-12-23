@@ -8,11 +8,21 @@ const secondary =
   'px-4 py-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card-solid)] hover:bg-[var(--bg-hover)] text-[13px] font-medium text-[var(--text-primary)] transition-colors';
 
 /**
- * Check for updates: checks as it opens, then offers the update, downloads it with progress,
+ * Check for updates: checks as it opens, shows the update downloading as soon as one is found,
  * and restarts into it. It follows the same state as the sidebar card, so closing it while a
  * download runs leaves the card showing the progress.
  */
-export function UpdateDialog({ onClose }: { onClose: () => void }) {
+export function UpdateDialog({ onClose, onOpenChange }: {
+  onClose: () => void;
+  /** Hears `true` while this window is on screen. */
+  onOpenChange?: (open: boolean) => void;
+}) {
+  useEffect(() => {
+    onOpenChange?.(true);
+    return () => onOpenChange?.(false);
+  }, [onOpenChange]);
+
+
   const latest = useAppUpdate();
   const updates = window.yapyap?.updates;
   // Until this check answers, an earlier result (say "up to date") would be stale.
@@ -46,11 +56,7 @@ export function UpdateDialog({ onClose }: { onClose: () => void }) {
       break;
     case 'available':
       title = `Yap Yap ${state.version} is available`;
-      description = state.method === 'install'
-        ? 'Download it now. You choose when Yap Yap restarts to install it.'
-        : state.method === 'download'
-          ? 'Download the installer to your Downloads folder, then open it to update.'
-          : 'This version doesn’t have an installer for your computer yet. See the release on GitHub.';
+      description = 'This version doesn’t have an installer for your computer yet. See the release on GitHub.';
       actions = (
         <>
           <button
@@ -61,7 +67,7 @@ export function UpdateDialog({ onClose }: { onClose: () => void }) {
             Later
           </button>
           <button type="button" className={primary} onClick={() => void updates?.download()}>
-            {state.method === 'page' ? 'View release' : 'Download'}
+            View release
           </button>
         </>
       );

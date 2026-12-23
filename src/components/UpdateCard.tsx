@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowDownToLine, RotateCw, X } from 'lucide-react';
+import { ExternalLink, RotateCw, X } from 'lucide-react';
 import type { UpdateState } from '../../electron/updateController';
 
 /** The desktop update state, kept current from the main process. Idle in the browser preview. */
@@ -47,7 +47,7 @@ const primaryButton =
 const quietButton =
   'px-2 py-1 rounded-full text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors';
 
-/** The sidebar's update offer: Download, then progress, then Restart to update. */
+/** The sidebar's update card: download progress, then Restart to update. */
 export function UpdateCard() {
   const state = useAppUpdate();
   const updates = window.yapyap?.updates;
@@ -64,8 +64,8 @@ export function UpdateCard() {
       actions = (
         <>
           <button type="button" className={primaryButton} onClick={() => void updates.download()}>
-            <ArrowDownToLine size={13} aria-hidden="true" />
-            {state.method === 'page' ? 'View release' : 'Download'}
+            <ExternalLink size={13} aria-hidden="true" />
+            View release
           </button>
           <button type="button" className={quietButton} onClick={() => void updates.dismiss()}>
             Later

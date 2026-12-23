@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { UpdateState } from '../../electron/updateController';
 import { DictationHud, type HudState } from '../components/DictationHud';
 import { hudUpdateKey, resolveEffectiveHud, resolveHudUpdateBanner } from '../services/hudUpdate';
 
@@ -12,82 +13,35 @@ afterEach(() => {
 describe('hudUpdate state resolution', () => {
   it('shows startup available updates in the HUD, but suppresses manual checks', () => {
     expect(resolveHudUpdateBanner({
-      updateState: { status: 'available', version: '1.3.0', method: 'install', fromStartup: true },
-      hudTrackingDownload: false,
+      updateState: { status: 'available', version: '1.3.0', method: 'page', fromStartup: true },
       dismissedKey: null,
       setupOpen: false,
       floatingHud: true,
-    })).toEqual({ status: 'available', version: '1.3.0', method: 'install' });
+    })).toEqual({ status: 'available', version: '1.3.0', method: 'page' });
 
     expect(resolveHudUpdateBanner({
-      updateState: { status: 'available', version: '1.3.0', method: 'install' },
-      hudTrackingDownload: false,
+      updateState: { status: 'available', version: '1.3.0', method: 'page' },
       dismissedKey: null,
       setupOpen: false,
       floatingHud: true,
     })).toBeNull();
   });
 
-  it('tracks download progress only when started from the HUD, and still notifies when ready', () => {
-    expect(resolveHudUpdateBanner({
-      updateState: { status: 'downloading', version: '1.3.0', percent: 42 },
-      hudTrackingDownload: false,
-      dismissedKey: null,
-      setupOpen: false,
-      floatingHud: true,
-    })).toBeNull();
+  it('leaves automatic downloads and their errors to the sidebar, then notifies when ready', () => {
+    const resolve = (updateState: UpdateState, dismissedKey: string | null = null) =>
+      resolveHudUpdateBanner({ updateState, dismissedKey, setupOpen: false, floatingHud: true });
+    expect(resolve({ status: 'downloading', version: '1.3.0', percent: 42 })).toBeNull();
+    expect(resolve({ status: 'error', version: '1.3.0', message: 'Failed' })).toBeNull();
 
-    const downloading = resolveHudUpdateBanner({
-      updateState: { status: 'downloading', version: '1.3.0', percent: 42 },
-      hudTrackingDownload: true,
-      dismissedKey: null,
-      setupOpen: false,
-      floatingHud: true,
-    });
-    expect(downloading).toEqual({ status: 'downloading', version: '1.3.0', percent: 42 });
-
-    // Hiding the downloading banner hides it, then ready appears with a new banner key.
-    const hiddenKey = hudUpdateKey(downloading!);
-    expect(resolveHudUpdateBanner({
-      updateState: { status: 'downloading', version: '1.3.0', percent: 70 },
-      hudTrackingDownload: true,
-      dismissedKey: hiddenKey,
-      setupOpen: false,
-      floatingHud: true,
-    })).toBeNull();
-
-    expect(resolveHudUpdateBanner({
-      updateState: { status: 'ready', version: '1.3.0', method: 'install' },
-      hudTrackingDownload: false,
-      dismissedKey: hiddenKey,
-      setupOpen: false,
-      floatingHud: true,
-    })).toEqual({ status: 'ready', version: '1.3.0', method: 'install' });
-  });
-
-  it('shows download errors only when the HUD was tracking the download', () => {
-    expect(resolveHudUpdateBanner({
-      updateState: { status: 'error', version: '1.3.0', message: 'Failed' },
-      hudTrackingDownload: false,
-      dismissedKey: null,
-      setupOpen: false,
-      floatingHud: true,
-    })).toBeNull();
-
-    expect(resolveHudUpdateBanner({
-      updateState: { status: 'error', version: '1.3.0', message: 'Failed' },
-      hudTrackingDownload: true,
-      dismissedKey: null,
-      setupOpen: false,
-      floatingHud: true,
-    })).toEqual({ status: 'error', version: '1.3.0', message: 'Failed' });
+    const ready = resolve({ status: 'ready', version: '1.3.0', method: 'install' });
+    expect(ready).toEqual({ status: 'ready', version: '1.3.0', method: 'install' });
+    expect(resolve({ status: 'ready', version: '1.3.0', method: 'install' }, hudUpdateKey(ready!))).toBeNull();
   });
 
   it('suppresses update banners during setup or when the floating HUD is disabled', () => {
     const ready = { status: 'ready' as const, version: '1.3.0', method: 'install' as const };
     expect(resolveHudUpdateBanner({
       updateState: ready,
-      hudTrackingDownload: false,
       dismissedKey: null,
       setupOpen: true,
       floatingHud: true,
@@ -95,10 +49,19 @@ describe('hudUpdate state resolution', () => {
 
     expect(resolveHudUpdateBanner({
       updateState: ready,
-      hudTrackingDownload: false,
       dismissedKey: null,
       setupOpen: false,
       floatingHud: false,
+    })).toBeNull();
+  });
+
+  it('keeps the ready pill away while the Check for updates window is open', () => {
+    expect(resolveHudUpdateBanner({
+      updateState: { status: 'ready', version: '1.3.0', method: 'install' },
+      dismissedKey: null,
+      setupOpen: false,
+      floatingHud: true,
+      updateDialogOpen: true,
     })).toBeNull();
   });
 
@@ -151,17 +114,17 @@ describe('DictationHud update prompts', () => {
     );
   }
 
-  it('shows startup update available with Download and Later, and auto-hides without skipping', async () => {
+  it('shows View release and Later without an installer, and auto-hides without skipping', async () => {
     const onUpdateDownload = vi.fn();
     const onUpdateLater = vi.fn();
     const onUpdateHide = vi.fn();
     const { container } = renderUpdateHud(
-      { status: 'available', version: '1.3.0', method: 'install' },
+      { status: 'available', version: '1.3.0', method: 'page' },
       { onUpdateDownload, onUpdateLater, onUpdateHide },
     );
 
     expect(screen.getByText('Yap Yap v1.3.0 available')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await userEvent.click(screen.getByRole('button', { name: 'View release' }));
     expect(onUpdateDownload).toHaveBeenCalledOnce();
 
     await userEvent.click(screen.getByRole('button', { name: 'Later' }));
@@ -173,26 +136,6 @@ describe('DictationHud update prompts', () => {
     });
     expect(onUpdateHide).toHaveBeenCalledOnce();
     expect(onUpdateLater).toHaveBeenCalledOnce();
-  });
-
-  it('shows View release when no direct installer exists', () => {
-    renderUpdateHud({ status: 'available', version: '1.3.0', method: 'page' });
-    expect(screen.getByRole('button', { name: 'View release' })).toBeTruthy();
-  });
-
-  it('shows download progress and a hide button', async () => {
-    const onUpdateHide = vi.fn();
-    const { container } = renderUpdateHud(
-      { status: 'downloading', version: '1.3.0', percent: 42 },
-      { onUpdateHide },
-    );
-
-    expect(screen.getByRole('status').textContent).toContain('Downloading · 42%');
-    const bar = container.querySelector('.yy-hud-update-bar') as HTMLElement;
-    expect(bar.style.width).toBe('42%');
-
-    await userEvent.click(screen.getByRole('button', { name: 'Hide update notification' }));
-    expect(onUpdateHide).toHaveBeenCalledOnce();
   });
 
   it('shows Restart and Later for in-place updates and Show installer for macOS downloads', async () => {
@@ -223,23 +166,9 @@ describe('DictationHud update prompts', () => {
     expect(onShowInstaller).toHaveBeenCalledOnce();
   });
 
-  it('shows download error with Try again and hide button', async () => {
-    const onUpdateDownload = vi.fn();
-    const onUpdateHide = vi.fn();
-    renderUpdateHud(
-      { status: 'error', version: '1.3.0', message: 'Network error' },
-      { onUpdateDownload, onUpdateHide },
-    );
-    expect(screen.getByRole('alert').textContent).toContain('Update download failed');
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(onUpdateDownload).toHaveBeenCalledOnce();
-    await userEvent.click(screen.getByRole('button', { name: 'Hide update notification' }));
-    expect(onUpdateHide).toHaveBeenCalledOnce();
-  });
-
   it.each([
     { status: 'ready', version: '1.3.0', method: 'install' },
-    { status: 'error', version: '1.3.0', message: 'Network error' },
+    { status: 'available', version: '1.3.0', method: 'page' },
   ] as const)('auto-hides the $status notification without taking its primary action', (update) => {
     const onUpdateHide = vi.fn();
     const onUpdateInstall = vi.fn();

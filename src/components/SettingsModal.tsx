@@ -48,6 +48,8 @@ interface Props {
   onTranslationTargetsOpened: () => void;
   /** Called with true while a shortcut field records keys, and false when it stops. */
   onCapturingShortcutChange?: (capturing: boolean) => void;
+  /** Called with true while the Check for updates window is open, and false when it closes. */
+  onUpdateDialogOpenChange?: (open: boolean) => void;
   activeTab: SettingsModalTab;
   onChangeTab: (tab: SettingsModalTab) => void;
   onClose: () => void;
@@ -139,6 +141,7 @@ export function SettingsModal({
   open,
   openTranslationTargets,
   onTranslationTargetsOpened,
+  onUpdateDialogOpenChange,
   activeTab,
   onChangeTab,
   onClose,
@@ -1196,7 +1199,9 @@ export function SettingsModal({
           {toast}
         </div>
       )}
-      {activeTab === 'about' && updateDialogOpen && <UpdateDialog onClose={() => setUpdateDialogOpen(false)} />}
+      {activeTab === 'about' && updateDialogOpen && (
+        <UpdateDialog onClose={() => setUpdateDialogOpen(false)} onOpenChange={onUpdateDialogOpenChange} />
+      )}
       {activeTab === 'about' && whatsNewOpen && window.yapyap?.updates && (
         <WhatsNewDialog version={version} onClose={() => setWhatsNewOpen(false)} />
       )}

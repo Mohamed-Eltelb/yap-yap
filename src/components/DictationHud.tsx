@@ -439,7 +439,7 @@ export function DictationHud({
             >
               <span>Yap Yap v{update.version} available</span>
               <button type="button" className="yy-hud-update-primary" onClick={onUpdateDownload}>
-                {update.method === 'page' ? 'View release' : 'Download'}
+                View release
               </button>
               <button type="button" className="yy-hud-update-secondary" onClick={onUpdateLater}>
                 Later
@@ -447,47 +447,21 @@ export function DictationHud({
             </div>
           );
         }
-        if (update.status === 'downloading') {
-          return (
-            <div key={key} className="yy-hud-update yy-hud-update-downloading" role="status">
-              <span className="yy-hud-update-bar" style={{ width: `${update.percent}%` }} aria-hidden="true" />
-              <span>
-                Downloading · <span className="tabular-nums">{update.percent}%</span>
-              </span>
+        return (
+          <div key={key} className="yy-hud-update yy-hud-update-timed" role="status" onAnimationEnd={hideAfterFade}>
+            <span>{update.method === 'install' ? `v${update.version} ready to install` : `v${update.version} downloaded`}</span>
+            <button type="button" className="yy-hud-update-primary" onClick={onUpdateInstall}>
+              {update.method === 'install' ? 'Restart' : 'Show installer'}
+            </button>
+            {update.method === 'install' ? (
+              <button type="button" className="yy-hud-update-secondary" onClick={onUpdateHide}>
+                Later
+              </button>
+            ) : (
               <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
                 <X size={13} aria-hidden="true" />
               </button>
-            </div>
-          );
-        }
-        if (update.status === 'ready') {
-          return (
-            <div key={key} className="yy-hud-update yy-hud-update-timed" role="status" onAnimationEnd={hideAfterFade}>
-              <span>{update.method === 'install' ? `v${update.version} ready to install` : `v${update.version} downloaded`}</span>
-              <button type="button" className="yy-hud-update-primary" onClick={onUpdateInstall}>
-                {update.method === 'install' ? 'Restart' : 'Show installer'}
-              </button>
-              {update.method === 'install' ? (
-                <button type="button" className="yy-hud-update-secondary" onClick={onUpdateHide}>
-                  Later
-                </button>
-              ) : (
-                <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
-                  <X size={13} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          );
-        }
-        return (
-          <div key={key} className="yy-hud-update yy-hud-update-timed" role="alert" onAnimationEnd={hideAfterFade}>
-            <span>Update download failed</span>
-            <button type="button" className="yy-hud-update-primary" onClick={onUpdateDownload}>
-              Try again
-            </button>
-            <button type="button" className="yy-hud-update-close" aria-label="Hide update notification" onClick={onUpdateHide}>
-              <X size={13} aria-hidden="true" />
-            </button>
+            )}
           </div>
         );
       })()}
