@@ -89,6 +89,8 @@ export class UpdateController {
     // Settings can join the startup check during either the network or preference read.
     const manual = this.current.status === 'checking';
     if (next.status === 'found') {
+      // Asking for a dismissed version brings it back, so a failed download is tried again at startup.
+      if (manual && !this.deps.inPlace) void this.deps.writeSkipped('').catch(() => undefined);
       // A launch check must not open a file window the user didn't ask for.
       if (manual || !skipped) void this.startDownload(next.version, manual);
       else this.set({ status: 'idle' });

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { access, open, rename, rm, stat } from 'node:fs/promises';
+import { access, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { extractReleaseNotes, type ReleaseNotes } from './releaseNotes';
 
@@ -63,32 +63,33 @@ export async function checkForUpdate(current: string, platform = process.platfor
   };
 }
 
-function numberedPath(folder: string, name: string, i: number) {
+async function availablePath(folder: string, name: string) {
   const extension = extname(name);
   const base = name.slice(0, name.length - extension.length);
-  return join(folder, i ? `${base} (${i})${extension}` : name);
-}
-
-async function availablePath(folder: string, name: string) {
   for (let i = 0; ; i++) {
-    const candidate = numberedPath(folder, name, i);
+    const candidate = join(folder, i ? `${base} (${i})${extension}` : name);
     try { await access(candidate); } catch { return candidate; }
   }
 }
 
 /** The verified installer an earlier launch saved, so each launch doesn't download another copy. */
 async function savedInstaller(asset: Installer, folder: string) {
-  for (let i = 0; ; i++) {
-    const candidate = numberedPath(folder, asset.name, i);
-    let size: number;
-    try { size = (await stat(candidate)).size; } catch { return undefined; }
-    if (size !== asset.size) continue;
+  const extension = extname(asset.name);
+  const base = asset.name.slice(0, asset.name.length - extension.length);
+  // List the folder instead of counting up: an earlier copy may be gone while "(1)" is still there.
+  const names = await readdir(folder).catch(() => []);
+  for (const name of names) {
+    const copy = name.startsWith(base) && name.endsWith(extension) ? name.slice(base.length, -extension.length) : undefined;
+    if (copy === undefined || !/^(?: \(\d+\))?$/.test(copy)) continue;
+    const candidate = join(folder, name);
     try {
+      if ((await stat(candidate)).size !== asset.size) continue;
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(candidate)) hash.update(chunk);
       if ('sha256:' + hash.digest('hex') === asset.digest) return candidate;
     } catch { /* An unreadable file can't be reused. */ }
   }
+  return undefined;
 }
 
 export async function downloadInstaller(asset: Installer, downloads: string, progress: (fraction: number) => void) {

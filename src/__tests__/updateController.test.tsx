@@ -149,6 +149,21 @@ describe('UpdateController', () => {
     await settled(updates, 'ready');
   });
 
+  it('retries at startup when a manual check brought back a dismissed version and its download failed', async () => {
+    let skipped = '1.0.2';
+    const { updates } = controller({
+      ...macRelease,
+      readSkipped: vi.fn(async () => skipped),
+      writeSkipped: vi.fn(async (version) => { skipped = version; }),
+      downloadInstaller: vi.fn().mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce('/Downloads/update.dmg'),
+    });
+    await updates.check();
+    await settled(updates, 'error');
+    await updates.dismiss();
+    await updates.check(true);
+    await settled(updates, 'ready');
+  });
+
   it('reveals the macOS installer after a manual check, and lets a failed download be retried', async () => {
     const downloadInstaller = vi.fn()
       .mockRejectedValueOnce(new Error('network'))

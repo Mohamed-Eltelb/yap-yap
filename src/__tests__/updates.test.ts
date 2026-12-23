@@ -74,6 +74,8 @@ it('reuses an installer it already saved, and never one that differs', async () 
     await writeFile(join(dir, asset.name), 'x'.repeat(payload.length));
     const saved = await downloadInstaller(download, dir, vi.fn());
     expect(await downloadInstaller(download, dir, vi.fn())).toBe(saved);
+    await rm(join(dir, asset.name));
+    expect(await downloadInstaller(download, dir, vi.fn())).toBe(saved);
     expect(fetcher).toHaveBeenCalledOnce();
     expect(saved).toBe(join(dir, 'Yap-Yap-1.0.10-windows-x64 (1).exe'));
   } finally {
