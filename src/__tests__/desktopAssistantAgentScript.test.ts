@@ -522,6 +522,8 @@ const cases: Case[] = [
   { name: 'says that it typed before it does', mode: 'type', env: type('a'), then: on('!text:a', 1, "[Console]::Out.WriteLine('SENT')"), said: ['TYPED', 'SENT', 'OK'], sent: ['text:a'] },
   { name: 'typing into a password field', mode: 'type', env: type('a'), before: '$target = $message; $message.IsPassword = $true', said: 'SECRET', sent: [] },
   { name: 'typing into a focused password field', mode: 'type', env: type('a'), before: '$search.IsPassword = $true', said: 'SECRET', sent: [] },
+  { name: 'typing into the search box of the Xbox app', mode: 'type', env: type('a'), before: "$target = $search; $search.ClassName = 'min-w-0 caret-selection-color-xbox-console-highlight flex'", said: ['TYPED', 'OK'], sent: ['text:a'] },
+  { name: 'typing into a real console next to such a class', mode: 'type', env: type('a'), before: "$target = $search; $search.ClassName = 'color-xbox-console-highlight my-console'", said: 'BLOCKED', sent: [] },
   { name: 'typing into a terminal', mode: 'type', env: type('a'), before: "$target = $search; $search.ClassName = 'xterm-helper'", said: 'BLOCKED', sent: [] },
   { name: 'typing with nothing focused', mode: 'type', env: type('a'), before: '[World]::Focus = $null', said: 'NOFOCUS', sent: [] },
 

@@ -299,6 +299,7 @@ it('keeps the terminal rule in step with the native one', () => {
   expect(AGENT_TERMINAL_RULE.nameWords).toEqual(words('sName'));
   expect(AGENT_TERMINAL_RULE.idWords).toEqual(words('sId'));
   expect(AGENT_TERMINAL_RULE.idWords).toEqual(words('sCls'));
+  expect([...rule.matchAll(/Without\((?:autoId|cls), L"([^"]+)"\)/g)].map((m) => m[1])).toEqual([AGENT_TERMINAL_RULE.notIds, AGENT_TERMINAL_RULE.notIds]);
   expect(AGENT_TERMINAL_RULE.depth).toBe(Number(/depth < (\d+)/.exec(rule)![1]));
   // And the script uses exactly these.
   expect(AGENT_SCRIPT).toContain("$terminalNames = @('terminal', 'xterm')");

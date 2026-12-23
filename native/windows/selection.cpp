@@ -240,6 +240,16 @@ IUIAutomationTextPattern* TextPatternFor(IUIAutomation* uia, IUIAutomationElemen
   return pattern;
 }
 
+// The text without every place where `part` (lower case) stands in it, in any case.
+std::wstring Without(BSTR text, const std::wstring& part) {
+  std::wstring rest = text ? std::wstring(text, SysStringLen(text)) : L"";
+  for (size_t at = 0; at + part.size() <= rest.size();) {
+    if (_wcsnicmp(rest.c_str() + at, part.c_str(), part.size()) == 0) rest.erase(at, part.size());
+    else at++;
+  }
+  return rest;
+}
+
 bool LooksLikeTerminalElement(IUIAutomation* uia, IUIAutomationElement* element) {
   if (!uia || !element) return false;
   IUIAutomationTreeWalker* walker = nullptr;
@@ -255,8 +265,9 @@ bool LooksLikeTerminalElement(IUIAutomation* uia, IUIAutomationElement* element)
     node->get_CurrentAutomationId(&autoId);
     node->get_CurrentClassName(&cls);
     const std::wstring sName = name ? std::wstring(name, SysStringLen(name)) : L"";
-    const std::wstring sId = autoId ? std::wstring(autoId, SysStringLen(autoId)) : L"";
-    const std::wstring sCls = cls ? std::wstring(cls, SysStringLen(cls)) : L"";
+    // The Xbox app has the game console in the class names of its search boxes.
+    const std::wstring sId = Without(autoId, L"xbox-console");
+    const std::wstring sCls = Without(cls, L"xbox-console");
     SysFreeString(name);
     SysFreeString(autoId);
     SysFreeString(cls);

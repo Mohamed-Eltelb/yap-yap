@@ -12,6 +12,8 @@ import { CODE_EDITORS, JETBRAINS_IDES } from './selectionCopy';
 export const AGENT_TERMINAL_RULE = {
   nameWords: ['terminal', 'xterm'],
   idWords: ['terminal', 'xterm', 'console'],
+  /** The game console. The Xbox app has it in the class names of its search boxes. */
+  notIds: 'xbox-console',
   /** The element itself and its ancestors, together. */
   depth: 5,
 } as const;
@@ -409,7 +411,7 @@ function Test-Word([string]$text, $words) {
 }
 function Test-Terminal($node) {
   for ($depth = 0; $node -and $depth -lt ${AGENT_TERMINAL_RULE.depth}; $depth++) {
-    if ($null -eq $node.Shell) { $node.Shell = (Test-Word $node.Name $terminalNames) -or (Test-Word $node.AutomationId $terminalIds) -or (Test-Word $node.ClassName $terminalIds) }
+    if ($null -eq $node.Shell) { $node.Shell = (Test-Word $node.Name $terminalNames) -or (Test-Word ($node.AutomationId -replace '${AGENT_TERMINAL_RULE.notIds}', '') $terminalIds) -or (Test-Word ($node.ClassName -replace '${AGENT_TERMINAL_RULE.notIds}', '') $terminalIds) }
     if ($node.Shell) { return $true }
     $node = Get-Up $node
   }
