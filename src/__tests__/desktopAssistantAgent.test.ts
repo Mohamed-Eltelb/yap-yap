@@ -120,6 +120,27 @@ it.each([['a.txt', 'explorer', 0], ['delete me.txt', 'explorer', 0], ['a.txt', '
   expect(t.hooks.ask).toHaveBeenCalledTimes(asks);
 });
 
+describe('one step back', () => {
+  const shows = (name: string, hwnd = '1'): AgentObservation => ({ ...page, window: { hwnd, title: 'XBOX', process: 'XboxPcAppCE' }, elements: [el({ id: 'e1', kind: 'Button', name: 'Back' }), el({ id: 'e2', kind: 'Text', name })] });
+  const press = JSON.stringify({ action: 'click', element: 'e1', risky: false, english: 'Back', effect: 'Go back' });
+  const run = async (task: string, ...looks: AgentObservation[]) => {
+    let i = 0;
+    const t = setup([press, press, done('ok')], { task, driver: { observe: vi.fn(async () => looks[Math.min(i++, looks.length - 1)]) } });
+    const { message } = await t.run();
+    return [t.driver.act.mock.calls.length, message];
+  };
+
+  it.each(['turn back', 'Go back.', 'ارجع'])('presses Back once for "%s"', async (task) => {
+    expect(await run(task, shows('Store'), shows('Game Pass'), shows('Home'))).toEqual([1, 'I went back.']);
+  });
+
+  it('leaves it to the AI when nothing changed, or when they want something else as well', async () => {
+    expect(await run('turn back', shows('Store'), shows('Store'), shows('Game Pass'))).toEqual([2, 'I went back.']);
+    expect(await run('go back twice', shows('Store'), shows('Game Pass'), shows('Home'))).toEqual([2, 'ok']);
+    expect(await run('turn back', shows('5 online'), shows('6 online'), shows('6 online'))).toEqual([2, 'ok']);
+  });
+});
+
 describe('a deletion that the AI says completes the task', () => {
   const files = (...names: string[]): AgentObservation => ({ ...page, window: { hwnd: '1', title: 'Files', process: 'explorer' }, elements: [...names.map((name, i) => el({ id: `e${i + 1}`, kind: 'ListItem', name, ...(name === 'rimraf.js' ? { focused: true, selection: '1 this' } : {}) })), el({ id: 'e9', kind: 'Button', name: 'Delete' })] });
   const dialog: AgentObservation = { ...page, window: { hwnd: '2', title: 'Delete File', process: 'explorer', dialog: true }, elements: [el({ id: 'e1', kind: 'Text', name: 'Are you sure you want to move rimraf.js to the Recycle Bin?' }), el({ id: 'e2', kind: 'Button', name: 'Yes' })] };
@@ -871,7 +892,7 @@ describe('runDesktopAssistantAgent', () => {
       const t = setup([RISKY, done('ok')], { hooks: asks(['no, the other one']) });
       await expect(t.run()).resolves.toMatchObject({ outcome: 'done' });
       expect(t.driver.act).not.toHaveBeenCalled();
-      expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: expect.stringMatching(/^asked: Shall I /), outcome: 'not done. user: no, the other one' }]);
+      expect(t.hooks.decide.mock.calls[1][1]).toEqual([{ action: expect.stringMatching(/^asked: Shall I /), outcome: expect.stringMatching(/^not done\. The user answered: “no, the other one”\. Do what that says now\./) }]);
     });
 
     it('cancels when nobody answers', async () => {

@@ -321,6 +321,13 @@ describe('agentActionRisk', () => {
     expect(risk(keys('space'), obs([el({ id: 'e1', kind: 'Group', name: 'Body', editable: true, focused: true })], win('Discord')))).toBe('safe');
   });
 
+  it('needs no word of the AI that Enter in a search box is harmless', () => {
+    const enter = (name: string, more: object = {}) => risk({ action: 'keys', combo: 'enter', english: 'Enter', ...more } as AgentAction, obs([el({ id: 'e1', kind: 'Edit', name, editable: true, focused: true })], win('XboxPcAppCE')));
+    expect(enter('Search for games, people, and more')).toBe('safe');
+    expect(enter('Search for games, people, and more', { risky: true })).toBe('risky');
+    expect(enter('Message')).toBe('risky');
+  });
+
   it('asks before Enter except in search and browser address boxes', () => {
     const field = (name: string, process: string, extra: Partial<AgentElement> = {}, w = win(process)) =>
       obs([el({ id: 'e1', name, editable: true, focused: true, ...extra })], w);

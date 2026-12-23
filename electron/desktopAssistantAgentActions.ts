@@ -1048,8 +1048,13 @@ export function agentActionVerdict(action: AgentAction, observation: AgentObserv
 export const agentActionRisk = (action: AgentAction, observation: AgentObservation): AgentRisk => agentActionVerdict(action, observation).risk;
 
 /** Whether what the model said about the step, or left out, asks for a check by itself. */
+/** Enter in a search box only searches, also when the AI did not say whether it is harmless. */
+const onlySearches = (action: AgentAction, observation: AgentObservation) => {
+  const field = action.action === 'keys' && action.combo.trim().toLowerCase() === 'enter' ? pressedElement(action, observation) : undefined;
+  return action.risky === undefined && !!field?.editable && /\b(?:search|find)\b/i.test(judgedText(field.name)) && enterInFieldRisk(field, observation, processKey(observation.window.process)).length === 0;
+};
 const modelAsks = (action: AgentAction, observation: AgentObservation) => action.risky === true
-  || (agentActionPresses(action) && statedRisk(action, pressedElement(action, observation), processKey(observation.window.process)));
+  || (!onlySearches(action, observation) && agentActionPresses(action) && statedRisk(action, pressedElement(action, observation), processKey(observation.window.process)));
 
 /** Every reason to ask, none when the step is safe, or why it is not done at all. */
 function judgeStep(action: AgentAction, observation: AgentObservation): AgentRiskReason[] | 'blocked' | 'refused' {

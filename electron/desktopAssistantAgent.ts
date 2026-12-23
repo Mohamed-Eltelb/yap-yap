@@ -18,7 +18,7 @@ import {
   type AgentRiskReason,
   isFileName, UNSEEN_STAMP, renamedFile, savesName, seenText, typeTargets, visibleElementName,
 } from './desktopAssistantAgentActions';
-import type { InstantOrder } from './desktopAssistantInstant';
+import { asksBack, type InstantOrder } from './desktopAssistantInstant';
 import { agentQuestion, askedDialog, askedName, askedReply, askedStep, confirmsDeletion, isPlainDelete, losesFile, meantReply, similarFiles, withEdit, type AskedQuestion, type MeantQuestion } from './desktopAssistantAgentAsked';
 
 /** What had already happened when a step did not finish. */
@@ -143,6 +143,7 @@ const SAY = {
   comingBack: (app: string) => `I’ll go back to ${app} when you stop typing and moving the mouse`,
   slowConnection: 'The AI isn’t answering, so I’m trying again',
   cancelledNoAnswer: "I didn't get an answer, so I cancelled. Nothing else was done.",
+  wentBack: 'I went back.',
   blocked: "I never type into password or payment fields or into a terminal, so I stopped.",
   tooLong: 'This took too long, so I stopped.',
   tooManySteps: `I used all ${AGENT_MAX_STEPS} steps without finishing, so I stopped.`,
@@ -238,6 +239,12 @@ const deletes = (action: AgentAction, { elements }: AgentObservation): boolean =
 
 /** What a press on a menu row is for when its own menu is wanted, and not the row. */
 const OPENS = /^(?:opens?|shows?|expands?|reveals?|displays?|views?|brings? up)\b/i;
+
+/** One step back: the Back button of the app, or its shortcut. */
+const pressesBack = (action: AgentAction, seen: AgentObservation): boolean => (action.action === 'keys' ? /^(?:alt\+left|browserback)$/i.test(action.combo.replace(/\s/g, ''))
+  : action.action === 'click' && [action.english, seen.elements.find((e) => e.id === action.element)?.name].some((name) => /^(?:go )?back$/i.test(name?.trim() ?? '')));
+/** What can be read in the window. Clocks and counters go on by themselves. */
+const shownNames = ({ window, elements }: AgentObservation) => JSON.stringify([window.title, ...elements.filter((e) => !e.offscreen).map((e) => e.name)]).replace(/\d+/g, '#');
 
 /** A click on a file in File Explorer only selects it, whatever its name says and whatever the AI thinks of it. What is done to the file next has its own check. */
 const onlySelects = (action: AgentAction, seen: AgentObservation): boolean =>
@@ -662,7 +669,9 @@ export async function runDesktopAssistantAgent(
     let soAlready = 0;
     /** The last press, when the model said that it completes the task. */
     let removing: { name: string; hwnd: string; heard: readonly AgentHeard[] | undefined } | undefined;
-    let finishing: { pressed?: AgentElement; /** The files it deleted. */ removed?: string[]; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined ; seen: AgentObservation} | undefined;
+    /** They asked for one step back, and Back was pressed here. */
+  let wentBack: { hwnd: string; heard: readonly AgentHeard[] | undefined; seen: AgentObservation; message: string } | undefined;
+  let finishing: { pressed?: AgentElement; /** The files it deleted. */ removed?: string[]; message: string; hwnd: string; heard: readonly AgentHeard[] | undefined ; seen: AgentObservation} | undefined;
     /** The window that the task works in. */
     let home: { hwnd: string; process: string; app: string } | undefined;
     /** A step of the task has just worked, so the window that is in front now is the one it leads to. */
@@ -760,6 +769,12 @@ export async function runDesktopAssistantAgent(
       if (removing && hooks.heard?.() !== removing.heard) removing = undefined;
       if (removing && current.window.hwnd === removing.hwnd && current.elements.length && !current.elements.some((e) => e.name === removing!.name)) {
         return result('done', `“${askedName(removing.name)}” is deleted.`);
+      }
+      if (wentBack) {
+        const { hwnd, heard, seen, message } = wentBack;
+        wentBack = undefined;
+        // Models press it again and again, because nothing on a page says that it is the one before.
+        if (current.window.hwnd === hwnd && heard === hooks.heard?.() && current.elements.length && shownNames(seen) !== shownNames(current)) return result('done', message);
       }
       if (finishing) {
         const { pressed: past, removed, message, hwnd, heard, seen: finishedFrom } = finishing;
@@ -1068,7 +1083,7 @@ export async function runDesktopAssistantAgent(
             // "No", or something else to do. The model reads it and goes on from there.
             planned = [];
             steps++;
-            remember(`asked: ${question}`, `not done. user: ${answer}`);
+            remember(`asked: ${question}`, `not done. The user answered: “${answer}”. Do what that says now. It may be something else than before.`);
             continue;
           }
         }
@@ -1141,6 +1156,10 @@ export async function runDesktopAssistantAgent(
         if (action.action === 'type') edited = replaced ? { from: replaced, to: action.text } : behind.trim() ? { from: behind, to: behind + action.text } : undefined;
         if (sure) allowed.push(describeAgentAction(action, current, 'approval'));
         if (sure && deletes(action, current)) deleted = { from: current.window.hwnd, files: action.action === 'keys' && actsOn(action, current).every((name) => current.elements.some((e) => e.name === name)) ? actsOn(action, current) : [], process: current.window.process, windows: new Set([current.window.hwnd, ...current.windows.map((w) => w.hwnd)]), step: steps, names: actsOn(action, current) };
+        if (pressesBack(action, current) && asksBack(said.at(-1) ?? task)) {
+          planned = [];
+          wentBack = { hwnd: current.window.hwnd, heard: hooks.heard?.(), seen: current, message: ('finish' in action && oneLine(action.finish, MAX_MESSAGE_CHARS)) || SAY.wentBack };
+        }
         if (sure && isPlainDelete(action, current, [task, ...said.slice(1)], theirs)) removing = { name: theirs![0], hwnd: current.window.hwnd, heard: hooks.heard?.() };
         if (action.action === 'zoom' && !action.keep && !said.some((words) => ASKS_FOR_ZOOM.test(words))) {
           zoomed = { seen: current, by: (zoomed?.seen.window.hwnd === current.window.hwnd ? zoomed.by : 0) + (action.direction === 'in' ? 1 : -1) * AGENT_ZOOM_STEPS };

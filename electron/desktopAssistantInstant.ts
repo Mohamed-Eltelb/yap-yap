@@ -42,7 +42,7 @@ const RULES: [RegExp, InstantOrder | ((found: RegExpExecArray) => InstantOrder)]
   [/^(?:(?:go|switch|move) (?:back )?to )?(?:the )?previous tab$/, keys('ctrl+shift+tab', 'tabs')],
   [/^(?:open )?(?:a )?new tab$/, keys('ctrl+t', 'tabs')],
   [/^close (?:the |this )?(?:current )?tab$/, keys('ctrl+w', 'tabs')],
-  [/^go back(?: (?:a|one) page| to the (?:previous|last) page)?$/, keys('alt+left', 'tabs')],
+  [/^(?:(?:go|turn|get|head|take me|bring me) )?back(?: (?:a|one) (?:page|step)| to the (?:previous|last) (?:page|screen))?$|^(?:go to )?(?:the )?previous (?:page|screen)$/, keys('alt+left', 'tabs')],
   [/^go forward(?: (?:a|one) page)?$/, keys('alt+right', 'tabs')],
   [/^(?:refresh|reload)(?: (?:the|this) (?:page|tab|website|site))?$/, keys('f5')],
   [/^zoom in(?: (?:a (?:little|bit|little bit)|more))?$/, keys('ctrl+plus')],
@@ -67,6 +67,12 @@ const RULES: [RegExp, InstantOrder | ((found: RegExpExecArray) => InstantOrder)]
 ];
 const AGAIN = /^(?:again|once more|one more time|more|keep (?:going|scrolling)|scroll more|another one|كمان|تاني|كمان مره|مره كمان|كمل)$/;
 const A_BIT_MORE = /^(?:(?:just )?a (?:little|bit|little bit|tiny bit) more|كمان شويه|شويه كمان|كمان حبه|حبه كمان)$/;
+
+/** Whether these words ask for one step back and nothing else. */
+export const asksBack = (text: string): boolean => {
+  const order = instantOrder(text, undefined, 0);
+  return order?.do === 'keys' && order.combo === 'alt+left';
+};
 
 /** The order that these words are, all of them. Undefined for anything else. */
 export function instantOrder(text: string, before: InstantBefore | undefined, now: number): InstantOrder | undefined {

@@ -524,6 +524,10 @@ const cases: Case[] = [
   { name: 'typing into a focused password field', mode: 'type', env: type('a'), before: '$search.IsPassword = $true', said: 'SECRET', sent: [] },
   { name: 'typing into the search box of the Xbox app', mode: 'type', env: type('a'), before: "$target = $search; $search.ClassName = 'min-w-0 caret-selection-color-xbox-console-highlight flex'", said: ['TYPED', 'OK'], sent: ['text:a'] },
   { name: 'typing into a real console next to such a class', mode: 'type', env: type('a'), before: "$target = $search; $search.ClassName = 'color-xbox-console-highlight my-console'", said: 'BLOCKED', sent: [] },
+  { name: 'types again, letter by letter, when the app lost some', mode: 'type', env: type('cats'), before: "$target = $search; $search.Text = ''", then: on('!text:cats', 1, "$search.Text = 'cts'; [World]::Picked = 'cts'"), said: ['TYPED', 'OK'], sent: ['text:cats', 'combo:17,65', 'text:c', 'text:a', 'text:t', 'text:s'] },
+  { name: 'leaves a text alone that the app wrote in its own way', mode: 'type', env: type('0123'), before: "$target = $search; $search.Text = ''", then: on('!text:0123', 1, "$search.Text = '+20'"), said: ['TYPED', 'OK'], sent: ['text:0123'] },
+  { name: 'leaves a text alone that only came late', mode: 'type', env: type('cats'), before: "$target = $search; $search.Text = ''", then: all(on('!text:cats', 1, "$search.Text = 'ca'"), on('sleep', 3, "$search.Text = 'cats'")), said: ['TYPED', 'OK'], sent: ['text:cats'] },
+  { name: 'types nothing twice next to a text of the user', mode: 'type', env: type('cats'), before: "$target = $search; $search.Text = 'my '", then: on('!text:cats', 1, "$search.Text = 'ct'"), said: ['TYPED', 'OK'], sent: ['text:cats'] },
   { name: 'typing into a terminal', mode: 'type', env: type('a'), before: "$target = $search; $search.ClassName = 'xterm-helper'", said: 'BLOCKED', sent: [] },
   { name: 'typing with nothing focused', mode: 'type', env: type('a'), before: '[World]::Focus = $null', said: 'NOFOCUS', sent: [] },
 

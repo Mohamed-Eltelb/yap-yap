@@ -12,7 +12,7 @@ describe('plain orders', () => {
   ])('%s', (text, wanted) => expect(order(text)).toEqual(wanted));
 
   it.each([
-    ['Next tab.', 'ctrl+tab'], ['go to the previous tab', 'ctrl+shift+tab'], ['open a new tab', 'ctrl+t'], ['close this tab', 'ctrl+w'], ['Go back', 'alt+left'], ['refresh the page', 'f5'], ['zoom in', 'ctrl+plus'],
+    ['Next tab.', 'ctrl+tab'], ['go to the previous tab', 'ctrl+shift+tab'], ['open a new tab', 'ctrl+t'], ['close this tab', 'ctrl+w'], ['Go back', 'alt+left'], ['turn back', 'alt+left'], ['Take me back please', 'alt+left'], ['go back one step', 'alt+left'], ['refresh the page', 'f5'], ['zoom in', 'ctrl+plus'],
     ['التاب اللي بعده', 'ctrl+tab'], ['ارجع للتاب اللي قبله', 'ctrl+shift+tab'], ['افتح تاب جديد', 'ctrl+t'], ['اقفل التاب ده', 'ctrl+w'], ['ارجع ورا', 'alt+left'], ['اعمل ريفريش للصفحة', 'f5'],
   ])('%s', (text, combo) => expect(order(text)).toMatchObject({ do: 'keys', combo }));
 

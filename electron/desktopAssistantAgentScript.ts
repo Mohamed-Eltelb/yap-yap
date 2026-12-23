@@ -1085,6 +1085,37 @@ function Add-Ending([string]$text, $field, [string]$held) {
   return $text
 }
 
+# Some web apps draw their field anew after a letter and lose the next ones: of "Remnant 2" at once, the search of the Xbox
+# app kept "Remnat 2" every time, up to 30 ms a letter, and all of it from 50 ms. Only for a field that holds nothing else.
+function Repair-Typed($field, [string]$text) {
+  if ($text.Length -gt 100 -or $text -match '[\r\n\t]') { return }
+  $new = Get-Flat $text
+  for ($i = 0; ; $i++) {
+    $now = Get-Focused
+    if (!$now -or $now.Id -cne $field.Id -or $now.Password) { return }
+    $there = Get-Text $now ${MARK_CAP}
+    if ($null -eq $there) { return }
+    $there = Get-Flat $there
+    if (!$there -or $there.Length -ge $new.Length) { return }
+    # Letters are missing when what is there can be found in the text in the same order.
+    $at = 0
+    foreach ($letter in $new.ToCharArray()) { if ($at -lt $there.Length -and $there[$at] -ceq $letter) { $at++ } }
+    if ($at -lt $there.Length) { return }
+    # It may only not have told its new text yet.
+    if ($i -ge 4) { break }
+    Start-Sleep -Milliseconds 40
+  }
+  Select-FieldText $field $there
+  foreach ($letter in [regex]::Matches($text, '[\ud800-\udbff][\udc00-\udfff]|[^\ud800-\udfff]')) {
+    $now = Get-Focused
+    if (!$now -or $now.Id -cne $field.Id) { Stop-With 'STALE' }
+    if ($now.Password) { Stop-With 'SECRET' }
+    Assert-Pointer
+    Assert-Ready
+    if (![YapYapAgent]::Text($letter.Value)) { Stop-With 'LOST' }
+    Start-Sleep -Milliseconds 60
+  }
+}
 function Invoke-Type {
   Assert-TypingAllowed
   $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:YAPYAP_AGENT_TEXT))
@@ -1170,6 +1201,7 @@ function Invoke-Type {
       Start-Sleep -Milliseconds 50
     }
   }
+  if ((Test-Editable $first) -and $null -ne $held -and ($env:YAPYAP_AGENT_REPLACE -or !(Get-Flat $held))) { Repair-Typed $first $text }
   Stop-With 'OK'
 }
 
@@ -1192,6 +1224,7 @@ function Invoke-Submit {
     foreach ($code in $codes) { if (![YapYapAgent]::Combo(@($code))) { Stop-With 'LOST' }; Start-Sleep -Milliseconds 8 }
   } elseif (![YapYapAgent]::Text($text)) { Stop-With 'LOST' }
   Start-Sleep -Milliseconds 40
+  if ($field) { Repair-Typed $node $text }
   $now = Get-Focused
   if ($(if ($now) { $now.Id }) -cne $(if ($node) { $node.Id })) { Stop-With 'STALE' }
   Assert-Pointer
