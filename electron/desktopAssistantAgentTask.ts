@@ -450,15 +450,13 @@ export function createDesktopAssistantAgentTask(host: AgentTaskHost) {
     try {
       const used = driver = host.createDriver(task.destinations);
       const watched: AgentDriver = {
+        // All that the driver can do. Named one by one, what was added later was missing here, and only here.
+        ...used,
         observe: async signal => {
           const seen = looked ? await used.observe(signal) : (looked = true, await lookedAhead() ?? await used.observe(signal));
           if (seen && !seen.own) task.seen = seen;
           return seen;
         },
-        userMovedMouse: () => used.userMovedMouse(),
-        resetMouse: () => used.resetMouse(),
-        idle: () => used.idle?.(),
-        front: () => used.front?.() ?? '',
         act: async (action, observation, signal) => {
           if (signal.aborted || current !== task) return { ok: false, kind: 'failed', reason: 'Stopped.' };
           task.acting = true;

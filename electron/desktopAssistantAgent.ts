@@ -239,6 +239,10 @@ const deletes = (action: AgentAction, { elements }: AgentObservation): boolean =
 /** What a press on a menu row is for when its own menu is wanted, and not the row. */
 const OPENS = /^(?:opens?|shows?|expands?|reveals?|displays?|views?|brings? up)\b/i;
 
+/** A click on a file in File Explorer only selects it, whatever its name says and whatever the AI thinks of it. What is done to the file next has its own check. */
+const onlySelects = (action: AgentAction, seen: AgentObservation): boolean =>
+  action.action === 'click' && seen.elements.some((e) => e.id === action.element && e.kind !== 'Edit' && isFileName(e, seen));
+
 function matters(action: AgentAction, reasons: AgentRiskReason[]): boolean {
   if (reasons.some((reason) => reason === 'word' || reason === 'send' || reason === 'model')) return true;
   if (action.action !== 'keys') return false;
@@ -1015,7 +1019,7 @@ export async function runDesktopAssistantAgent(
       const confirms = !unclear && followsDeletion(current) && confirmsDeletion(agentPressTarget(action, current), current, [task, ...said], deleted!.names);
       // They asked for the new name, and this is only the end of it.
       const saves = !unclear && savesName(action, current, wrote);
-      if (saves) sure = false;
+      if (saves || (!unclear && onlySelects(action, current))) sure = false;
       else if (!sure && !playing.has(current.window.hwnd)) {
         sure = await isRiskyThere(action, current);
         if (end.signal.aborted) return endedResult();

@@ -113,6 +113,13 @@ it('moves files to the Recycle Bin, and deletes them for good only when that was
   expect(await combo('permanently delete this file')).toMatchObject({ combo: 'shift+delete' });
 });
 
+it.each([['a.txt', 'explorer', 0], ['delete me.txt', 'explorer', 0], ['a.txt', 'mail', 1]])('does not ask before it selects a file, even when the AI calls that risky: %s in %s', async (name, process, asks) => {
+  const seen: AgentObservation = { ...page, window: { hwnd: '1', title: 'Files', process, ...(process === 'explorer' ? { className: 'CabinetWClass' } : {}) }, elements: [el({ id: 'e1', kind: 'ListItem', name })] };
+  const t = setup([JSON.stringify({ action: 'click', element: 'e1', risky: true, english: name, effect: 'Select the file' }), done('ok')], { task: 'look', driver: { observe: vi.fn(async () => seen) }, hooks: { asked: vi.fn(async () => JSON.stringify({ verdict: 'not_asked', words: '' })), ask: vi.fn(async () => 'yes') } });
+  await t.run();
+  expect(t.hooks.ask).toHaveBeenCalledTimes(asks);
+});
+
 describe('a deletion that the AI says completes the task', () => {
   const files = (...names: string[]): AgentObservation => ({ ...page, window: { hwnd: '1', title: 'Files', process: 'explorer' }, elements: [...names.map((name, i) => el({ id: `e${i + 1}`, kind: 'ListItem', name, ...(name === 'rimraf.js' ? { focused: true, selection: '1 this' } : {}) })), el({ id: 'e9', kind: 'Button', name: 'Delete' })] });
   const dialog: AgentObservation = { ...page, window: { hwnd: '2', title: 'Delete File', process: 'explorer', dialog: true }, elements: [el({ id: 'e1', kind: 'Text', name: 'Are you sure you want to move rimraf.js to the Recycle Bin?' }), el({ id: 'e2', kind: 'Button', name: 'Yes' })] };

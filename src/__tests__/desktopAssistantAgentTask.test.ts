@@ -135,6 +135,20 @@ describe('what leaves the main process', () => {
 });
 
 describe('steps and replies', () => {
+  it('has everything that the driver can do, not only what was named here', async () => {
+    const t = setup();
+    const reveal = vi.fn(async (): Promise<AgentActResult> => ({ ok: true }));
+    const nothingAt = vi.fn(() => false);
+    t.host.createDriver.mockReturnValue({ ...t.driver, reveal, nothingAt });
+    const seen = observation();
+    t.driver.observe.mockImplementation(async () => ({ ...seen, elements: seen.elements.map((e) => (e.id === 'e1' && !reveal.mock.calls.length ? { ...e, offscreen: true as const } : e)) }));
+    await t.begin();
+    await t.decide({ action: 'click', element: 'e1' });
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(nothingAt).toHaveBeenCalled();
+    expect(t.driver.act).toHaveBeenCalledTimes(1);
+  });
+
   it('acts without drawing anything, and looks again', async () => {
     const t = setup();
     await t.begin();
