@@ -59,6 +59,7 @@ public class FakeBox { public bool IsEmpty; public double Left, Top, Right, Bott
 public class FakePattern {
   public FakeElement Of;
   public void ScrollIntoView() { World.Send("reveal:" + Of.Name); }
+  public void Realize() { World.Send("realize:" + Of.Name); }
   public void Select() { World.Send("select:" + Of.Name); }
   public void Invoke() { World.Send("invoke:" + Of.Name); }
   public void Expand() { World.Send("expand:" + Of.Name); }
@@ -82,7 +83,16 @@ public class FakeSelection {
   public void Select() { World.Event("select"); }
   public FakeElement[] GetSelection() { World.Event("selection"); return World.Selected.ToArray(); }
 }
+// The files of a folder, also those out of view.
+public class FakeHolder {
+  public List<FakeElement> Files;
+  public FakeElement FindItemByProperty(object after, object property, object value) {
+    for (int i = after == null ? 0 : Files.IndexOf((FakeElement)after) + 1; i < Files.Count; i++) if (property == null || Files[i].Name == (string)value) return Files[i];
+    return null;
+  }
+}
 public class FakeElement {
+  public List<FakeElement> Files = new List<FakeElement>();
   public int Id; public string Kind = "Edit", Name = "", AutomationId = "", ClassName = "", Text, Switch, Expand;
   public bool IsPassword, IsOffscreen, IsEnabled = true, IsKeyboardFocusable = true, HasValue, ReadOnly, HasText, Dialog, Invokable, Gone;
   public int NativeWindowHandle; public int[] Box = new int[] { 0, 0, 10, 10 };
@@ -91,7 +101,7 @@ public class FakeElement {
   public FakeElement Cached { get { return this; } }
   public FakeElement Current { get { return Live; } }
   public FakeKind ControlType { get { return new FakeKind { ProgrammaticName = "ControlType." + Kind }; } }
-  public FakeBox BoundingRectangle { get { return new FakeBox { Left = Box[0], Top = Box[1], Right = Box[2], Bottom = Box[3], Width = Box[2] - Box[0], Height = Box[3] - Box[1] }; } }
+  public FakeBox BoundingRectangle { get { return new FakeBox { IsEmpty = Box[2] == Box[0], Left = Box[0], Top = Box[1], Right = Box[2], Bottom = Box[3], Width = Box[2] - Box[0], Height = Box[3] - Box[1] }; } }
   public FakeElement Look() { var copy = (FakeElement)Live.MemberwiseClone(); copy.Source = Live; return copy; }
   public FakeElement GetUpdatedCache(object request) {
     if (Live.Gone) throw new System.Windows.Automation.ElementNotAvailableException();
@@ -114,19 +124,21 @@ public class FakeElement {
   public void SetFocus() { World.Focus = Live; World.Send("focus:" + Live.AutomationId); }
   public bool TryGetCurrentPattern(object pattern, out object found) { bool has = ((System.Windows.Automation.AutomationIdentifier)pattern).ProgrammaticName.StartsWith("ExpandCollapse") ? Live.Expand != null : Live.Invokable; found = has ? new FakePattern { Of = Live } : null; return has; }
   public object GetCurrentPattern(object pattern) {
+    if (((System.Windows.Automation.AutomationIdentifier)pattern).ProgrammaticName.StartsWith("ItemContainer")) return new FakeHolder { Files = Live.Files };
     if (((System.Windows.Automation.AutomationIdentifier)pattern).ProgrammaticName.StartsWith("SelectionItem")) { if (World.Selected == null) throw new InvalidOperationException(); return new FakeSelection(); }
     World.Event("value:" + Live.AutomationId); if (Live.Text == null) throw new InvalidOperationException(); return new FakeText { Value = Live.Text }; }
   public FakeElement[] FindAll(object scope, object condition) {
     if (Live.Gone) throw new System.Windows.Automation.ElementNotAvailableException();
     var all = new List<FakeElement>(); foreach (var child in Live.Children) all.Add(child.Look()); return all.ToArray();
   }
-  public FakeElement FindFirst(object scope, object condition) { return null; }
+  public FakeElement FindFirst(object scope, object condition) { return Live.Children.Find(child => child.ClassName == "UIItemsView"); }
 }
 public class FakeWalker {
   public FakeElement GetParent(FakeElement element, object request) { World.Event("walk"); return element.Live.Parent == null ? null : element.Live.Parent.Look(); }
   public FakeElement GetParent(FakeElement element) { return element.Live.Parent; }
 }
 public static class FakeAuto {
+  public static object ClassNameProperty = System.Windows.Automation.AutomationElement.ClassNameProperty, NameProperty = System.Windows.Automation.AutomationElement.NameProperty;
   public static string RuntimeIdProperty = "RuntimeId", IsDialogProperty = "IsDialog", IsPasswordProperty = "IsPassword", IsValuePatternAvailableProperty = "HasValue", IsTextPatternAvailableProperty = "HasText", IsTogglePatternAvailableProperty = "HasSwitch";
   public static FakeElement FocusedElement { get {
     if (World.FocusThrows) throw new InvalidOperationException("unreadable");
@@ -199,7 +211,7 @@ $world = {
 $stamps = {
   $hwnd = [IntPtr]::new(1); $root = [World]::Root; $rootId = $root.GetRuntimeId() -join ','
   function Get-FakeStamp($element) { if (!$element) { return 'none' } return (Get-StampNow (Read-Again $element)) }
-  $env:YAPYAP_AGENT_TARGET = if ($target) { Get-FakeStamp $target } else { '' }
+  $env:YAPYAP_AGENT_TARGET = if ($target) { Get-FakeStamp $target } else { [string]$env:YAPYAP_AGENT_UNSEEN }
   $env:YAPYAP_AGENT_FOCUS = Get-FakeStamp ([World]::Focus)
   if ($env:YAPYAP_AGENT_REPLACE -eq 'now') { $env:YAPYAP_AGENT_REPLACE = Get-Mark (Get-Text (Read-Again $(if ($target) { $target } else { [World]::Focus })) 100000) }
   if ($env:YAPYAP_AGENT_VALUE -eq 'now') { $env:YAPYAP_AGENT_VALUE = Get-Mark (Get-Text (Read-Again ([World]::Focus)) 100000) }
@@ -208,7 +220,7 @@ $stamps = {
 }.ToString()
 $out = [Console]::Out
 $results = foreach ($case in $cases) {
-  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'RENAME', 'SIDEWAYS', 'NOTCHES', 'TABS', 'GLIDE') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
+  foreach ($name in 'WAIT', 'KEYS', 'TEXT', 'POINT', 'DIRECTION', 'VALUE', 'SELECTION', 'NAME', 'STROKES', 'TIMES', 'DREW', 'REPLACE', 'RENAME', 'SIDEWAYS', 'NOTCHES', 'TABS', 'GLIDE', 'UNSEEN') { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$name", $null) }
   $env:YAPYAP_AGENT_MODE = $case.mode; $env:YAPYAP_AGENT_WINDOW = '1'; $env:YAPYAP_AGENT_CURSOR = '500,600'; $env:YAPYAP_AGENT_FRAME = '0,0,1000,800'
   foreach ($pair in $case.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable("YAPYAP_AGENT_$($pair.Name)", $pair.Value) }
   $shell = [PowerShell]::Create([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
@@ -278,6 +290,8 @@ const FILE_ROW = (name: string) => `[World]::Path = 'C:\\Windows\\explorer.exe';
 /** F2 opens a field with the name, of which `picked` is selected. */
 const OPENS_NAME = (name: string, picked: string, typed: string) => `$box = New-Fake 'box' @{ Name = '${name}'; HasValue = $true; Text = '${name}' }; ${on('!combo:113', 1, `[World]::Focus = $box; [World]::Picked = '${picked}'`)}; ${on('!combo:17,65', 1, `[World]::Picked = '${name}'`)}; ${on(`!text:${typed}`, 1, `$box.Text = '${typed}'`)}`;
 const RENAMES = { mode: 'type', env: { TEXT: Buffer.from('Notes').toString('base64'), RENAME: '1', REPLACE: 'now' }, before: FILE_ROW('Hard.txt') };
+/** One file in view, and three that are not. */
+const FOLDER = "[World]::Path = 'C:\\Windows\\explorer.exe'; $list = New-Fake 'files' @{ Kind = 'List'; Name = 'Items View'; ClassName = 'UIItemsView' }; $shown = New-Fake 'a' @{ Kind = 'ListItem'; Name = 'a.txt'; Parent = $list }; $list.Files.Add($shown); foreach ($name in 'zebra.txt', 'Hard', 'Hard') { $file = [FakeElement]::new(); $file.Name = $name; $file.Box = @(0, 0, 0, 0); $file.Invokable = $true; $list.Files.Add($file) }";
 const explorerBox = (name: string, around: string) => `[World]::Path = 'C:\\Windows\\explorer.exe'; $search.AutomationId = 'TextBox'; $search.Name = -join [char[]]@(${[...name].map((c) => c.charCodeAt(0)).join(', ')}); $search.Parent = New-Fake '${around}' @{ Kind = 'Group' }`;
 const clicked = ['DOWN', 'UP', 'OK 150,320'];
 
@@ -522,6 +536,11 @@ const cases: Case[] = [
 
   { name: 'lets the app scroll a control into view, and presses nothing', mode: 'reveal', before: '$target = $next; $next.IsOffscreen = $true', said: 'OK', sent: ['reveal:Next'], tail: ['held', 'front'] },
   { name: 'reveals no control that has changed', mode: 'reveal', before: '$target = $next', then: PAY, said: 'STALE', sent: [] },
+  { name: 'tells the files of a folder that are out of view', mode: 'observe', before: FOLDER, said: /"unseen":\["zebra\.txt","Hard","Hard"\]/, sent: [] },
+  { name: 'tells them of File Explorer only', mode: 'observe', before: FOLDER.replace(/\[World\]::Path = [^;]*;/, ''), said: /"unseen":\[\]/, sent: [] },
+  { name: 'brings such a file into view by its name', mode: 'reveal', env: { UNSEEN: 'unseen|zebra.txt' }, before: FOLDER, said: 'OK', sent: ['realize:zebra.txt', 'reveal:zebra.txt'], tail: ['held', 'front'] },
+  { name: 'does not choose between two of one name', mode: 'reveal', env: { UNSEEN: 'unseen|Hard' }, before: FOLDER, said: 'STALE', sent: [] },
+  { name: 'does not press a file that is out of view', mode: 'click', env: { UNSEEN: 'unseen|zebra.txt' }, before: FOLDER, said: 'HIDDEN', sent: [] },
   { name: 'says when the app cannot scroll to it', mode: 'reveal', before: '$target = $search', said: 'HIDDEN', sent: [] },
 
   { name: 'glides faster when the user wants that, with the same checks', mode: 'hover', env: { GLIDE: '2' }, before: '$target = $next', then: on('sleep', 1, '[World]::Cursor = @(1, 1)'), said: 'MOVED', sent: [] },

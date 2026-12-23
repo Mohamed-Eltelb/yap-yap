@@ -118,15 +118,24 @@ describe('a deletion that the AI says completes the task', () => {
   const dialog: AgentObservation = { ...page, window: { hwnd: '2', title: 'Delete File', process: 'explorer', dialog: true }, elements: [el({ id: 'e1', kind: 'Text', name: 'Are you sure you want to move rimraf.js to the Recycle Bin?' }), el({ id: 'e2', kind: 'Button', name: 'Yes' })] };
   const del = JSON.stringify({ action: 'click', element: 'e9', risky: true, english: 'Delete', effect: 'Delete the file', finish: 'It is deleted.' });
   const yes = JSON.stringify({ action: 'click', element: 'e2', risky: true, english: 'Yes', effect: 'Confirm the deletion', finish: 'It is deleted.' });
-  const run = async (script: string[], ...looks: AgentObservation[]) => {
+  /** A line that begins with # is what they asked for. */
+  const run = async (lines: string[], ...looks: AgentObservation[]) => {
     let i = 0;
-    const t = setup([...script, done('asked again')], { task: 'delete the rimraf file', driver: { observe: vi.fn(async () => looks[Math.min(i++, looks.length - 1)]) }, hooks: { asked: vi.fn(async () => JSON.stringify({ verdict: 'asked', words: 'delete the rimraf file' })) } });
+    const script = lines.filter((line) => !line.startsWith('#'));
+    const task = lines.find((line) => line.startsWith('#'))?.slice(1) ?? 'delete the rimraf file';
+    const t = setup([...script, done('asked again')], { task, driver: { observe: vi.fn(async () => looks[Math.min(i++, looks.length - 1)]) }, hooks: { asked: vi.fn(async () => JSON.stringify({ verdict: 'asked', words: task })) } });
     return (await t.run()).message;
   };
 
   it('ends it once the file is gone, so that no other one is looked for', async () => {
     expect(await run([del], files('rimraf.js', 'a.txt'), files('a.txt'))).toBe('It is deleted.');
     expect(await run([del, yes], files('rimraf.js', 'a.txt'), dialog, files('a.txt'))).toBe('It is deleted.');
+  });
+
+  it('goes on when they may have asked for more', async () => {
+    for (const task of ['delete the rimraf file and rename a to b', 'delete the rimraf file, rename a to b', 'امسح ملف rimraf وغير اسم a', 'supprime rimraf et renomme a']) {
+      expect(await run([del, '#' + task], files('rimraf.js', 'a.txt'), files('a.txt'))).toBe('asked again');
+    }
   });
 
   it('does not take it for done while the file is there, or in another window', async () => {
@@ -223,6 +232,15 @@ describe('keeping at it', () => {
       expect(reveal).toHaveBeenCalledTimes(1);
       expect(t.driver.act.mock.calls[0][0]).toMatchObject({ action: 'click', element: 'e9' });
       expect(t.hooks.decide).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([[1, 'e9'], [2, undefined]])('is found by its name when it was a file out of view and %d has it now', async (count, element) => {
+      const unseen = below({ stamp: 'unseen|Next' });
+      const after = { ...page, elements: Array.from({ length: count }, (_, i) => el({ id: `e${9 + i}`, stamp: `7,${i}|0,100,10,110|y`, kind: 'Button', name: 'Next' })) };
+      const reveal = vi.fn(async (): Promise<AgentActResult> => ({ ok: true }));
+      const t = setup([step, done('ok')], { driver: { reveal, observe: vi.fn(async () => (reveal.mock.calls.length ? after : unseen)) } });
+      await t.run();
+      expect(t.driver.act.mock.calls.map(([a]) => 'element' in a && a.element)[0]).toBe(element);
     });
 
     it('is not replaced by another one of the same name', async () => {

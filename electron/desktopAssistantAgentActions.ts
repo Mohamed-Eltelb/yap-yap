@@ -51,12 +51,17 @@ export type AgentElement = {
 
 export type AgentScreenshot = { pngDataUrl: string; width: number; height: number; window: AgentRect };
 
+/** In front of the name of a file that is out of view, in place of a stamp. It has no other mark until it is shown. */
+export const UNSEEN_STAMP = 'unseen|';
+
 export type AgentObservation = {
   /** Yap Yap's own window is in front. Nothing in it was read, so a task can only go to another app. */
   own?: true;
   /** `className` is the kind of window, the same in every language. */
   window: { hwnd: string; title: string; process: string; className?: string; dialog?: true };
   elements: AgentElement[];
+  /** How many files of the folder in front are out of view and not among the elements. */
+  unlisted?: number;
   windows: { id: string; hwnd: string; app: string }[];
   screenshot?: AgentScreenshot;
   /** All of the window was read, and there is no private field in it. */
@@ -1165,6 +1170,7 @@ function buildModelObservation(observation: AgentObservation) {
       id: string; kind: string; name: string; on?: boolean; disabled?: true; value?: string; more?: string; focused?: true; editable?: true; multiline?: true;
       secret?: true; automationId?: string; context?: string; beside?: string; submenu?: string;
     }[],
+    ...(observation.unlisted ? { unlisted: `${observation.unlisted} more files of this folder are not in this list. To find one, use the search box, or scroll` } : {}),
     windows: observation.windows.map((w) => ({ id: w.id, app: clean(w.app, NAME_CHARS) })),
     ...(observation.own ? { possible: OWN_WINDOW_ACTIONS } : {}),
     ...(observation.screenshot ? { screenshot: { width: observation.screenshot.width, height: observation.screenshot.height } } : {}),

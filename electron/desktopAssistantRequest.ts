@@ -12,6 +12,8 @@ export const isRiskyDesktopAssistantControl = (label: string) => risky.test(labe
  * Whether the words after "click" or "open" may hold a second thing to do. A name can hold an "and" too ("Find and
  * replace"), so the caller first looks for something with exactly that name.
  */
+/** Whether this may ask for more than one thing, in the languages that people mostly speak to it. */
+export const mayHoldMore = (words: string) => mayHoldSecondAction(words) || /(?:^|\s)(?:و[\u0600-\u06ff]+|ثم|بعدين|et|puis|y|luego|und|dann|e|poi|depois|и|потом|ve|sonra|en|i|oraz|aur|और|dan|lalu)\s|[،؛、，。；؟]\s*\S/iu.test(words);
 export const mayHoldSecondAction = (words: string) => /(?:^|\s)(?:and|then|&)\s|,|[.;:!?]\s+\S/i.test(words);
 
 const compound = /\b(?:then|and (?:click|press|activate|open|close))\b/i;

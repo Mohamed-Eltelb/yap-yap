@@ -324,6 +324,20 @@ describe.skipIf(process.platform !== 'win32')('agent mode in the assistant', () 
       expect(t.of('agent-step').at(-1)!.steps.at(-1)).toMatchObject({ action: expect.stringContaining('Which call?'), outcome: expect.stringContaining('the first one') });
     });
 
+    it.each([[200, false], [5_000, true]])('takes the keyboard for a question only when nobody has typed for a while: %d ms', async (now, focused) => {
+      const t = listening();
+      await t.begin();
+      t.press('mute');
+      mocks.input = { last: 0, now };
+      await t.decide({ action: 'ask_user', question: 'Which call?' });
+      expect(t.state()).toMatchObject({ typing: true });
+      expect(t.panel.focused).toBe(focused);
+      // A click into the field then does, and the focus still finds its way back.
+      t.panel.focus();
+      t.press('type', 'the first one');
+      expect(mocks.forward).toHaveBeenLastCalledWith('999');
+    });
+
     it('takes no text that is empty, too long or from another window, and starts the next session with the microphone on', () => {
       const t = listening();
       t.press('type-open');

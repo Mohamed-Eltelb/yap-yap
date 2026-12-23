@@ -30,7 +30,7 @@ import { instantOrder, type InstantBefore, type InstantOrder } from './desktopAs
 import { setPointerSpeed } from './desktopAssistantGlideScript';
 import { nativeWindowId } from './windowFocus';
 import { appWindowShown, bringForward, cursorPosition, foregroundWindow, lastInput, windowFrame } from './win32';
-import type { AgentDriver } from './desktopAssistantAgent';
+import { AGENT_USER_IDLE_MS, type AgentDriver } from './desktopAssistantAgent';
 import { agentInputSettled, createWindowsAgentDriver, MAX_PATCH_DIFFERENCE, releaseAgentHelpers } from './desktopAssistantAgentDriver';
 import { createDesktopAssistantAgentTask, hasCondition, isAgentStopWord, isClearWord, isSpokenNo, isSpokenYes, type AgentView } from './desktopAssistantAgentTask';
 import { captureCloser, captureWindow, changeWatch, coverAreas, isBlank, patchDifference } from './desktopAssistantWindowCapture';
@@ -404,18 +404,22 @@ export function createDesktopAssistant(deps: {
   }
 
   /** The user wants to type. The panel takes the focus, which it never does otherwise, and a task waits meanwhile. */
-  function openTyping() {
+  /** `byItself`: for a question, and not because the user asked for the field. */
+  function openTyping(byItself = false) {
     if (!state || !session || !overlay || overlay.isDestroyed()) return;
     const idle = state.phase === 'starting' || state.phase === 'listening';
     if (!idle && !(state.phase === 'thinking' && agentTask.active())) return;
-    const before = foregroundWindow();
-    typedOver = before && before !== '0' && before !== ownWindow() ? before : typedOver ?? lastExternalWindow;
+    noteExternalWindow();
+    typedOver = lastExternalWindow;
+    const input = lastInput();
+    // What they are typing elsewhere must not end up as the answer. Then the field waits for a click.
+    const busy = byItself && (!input || input.now - input.last < AGENT_USER_IDLE_MS);
     const opened = !typing;
     typing = true;
     // Otherwise Escape would end the session or the task instead of closing the field.
-    deps.pauseEscape?.(true);
+    if (!busy) deps.pauseEscape?.(true);
     setPanelFocusable(true);
-    overlay.focus();
+    if (!busy) overlay.focus();
     if (agentTask.asking()) agentTask.speech();
     if (opened && idle && !muted) turnAgain(); else update(state);
   }
@@ -576,7 +580,7 @@ export function createDesktopAssistant(deps: {
     const id = randomUUID();
     update({ id, phase: 'starting', message: question, goal, ...(onScreen ? { onScreen } : {}) });
     // It can't be answered aloud.
-    if (muted && !typing) openTyping();
+    if (muted && !typing) openTyping(true);
     if (!defer) beginVisibleTurn();
     else sessionClock.retryAfterEmpty(() => {
       if (state?.id !== id) return;
@@ -618,7 +622,7 @@ export function createDesktopAssistant(deps: {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     // In another window, Escape is for Yap Yap again.
     window.on('blur', () => { if (overlay === window && typing) deps.pauseEscape?.(false); });
-    window.on('focus', () => { if (overlay === window && typing) deps.pauseEscape?.(true); });
+    window.on('focus', () => { if (overlay === window && typing) { deps.pauseEscape?.(true); typedOver = lastExternalWindow; } });
     window.on('closed', () => { if (overlay === window) close(); });
     window.on('hide', () => { if (overlay === window && state?.phase !== 'marking') close(); });
     window.webContents.on('render-process-gone', () => { if (overlay === window) close(); });
@@ -1175,7 +1179,7 @@ export function createDesktopAssistant(deps: {
     // The answer comes in with this turn's id, and the command belongs to the turn it runs in.
     if (commandTurn) commandTurn.id = id;
     update({ id, phase: 'starting', message: confirm.question, onScreen: true });
-    if (muted && !typing) openTyping();
+    if (muted && !typing) openTyping(true);
     if (!defer) beginVisibleTurn();
     else sessionClock.retryAfterEmpty(() => {
       if (state?.id !== id) return;

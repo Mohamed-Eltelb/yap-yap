@@ -1,6 +1,7 @@
 // The agent loop: look at the front window, ask the model for one action, judge its risk, ask the user when needed,
 // act, and look again. It is plain TypeScript over an injected driver and hooks, so it never touches Electron or
 // Windows and is tested with fakes. It never rejects: every ending is a result the panel can show.
+import { mayHoldMore } from './desktopAssistantRequest';
 import {
   AGENT_ZOOM_STEPS, AGENT_ENTER_REFUSED,
   AGENT_READ_CHARS,
@@ -15,7 +16,7 @@ import {
   type AgentElement,
   type AgentObservation,
   type AgentRiskReason,
-  isFileName, renamedFile, savesName, seenText, typeTargets, visibleElementName,
+  isFileName, UNSEEN_STAMP, renamedFile, savesName, seenText, typeTargets, visibleElementName,
 } from './desktopAssistantAgentActions';
 import type { InstantOrder } from './desktopAssistantInstant';
 import { agentQuestion, askedDialog, askedName, askedReply, askedStep, confirmsDeletion, isPlainDelete, losesFile, meantReply, similarFiles, withEdit, type AskedQuestion, type MeantQuestion } from './desktopAssistantAgentAsked';
@@ -308,6 +309,11 @@ function isSoAlready(action: AgentAction, seen: AgentObservation, said: readonly
 /** The number Windows gives a control, which stays the same when it moves. */
 const controlKey = (e: AgentElement) => `${e.stamp.split('|')[0]} ${e.kind} ${e.name}`;
 const sameControl = (one: AgentElement, other: AgentElement) => controlKey(one) === controlKey(other) && one.automationId === other.automationId && one.context === other.context;
+/** A file that was only known by its name until it came into view. */
+const isShown = (wanted: AgentElement, seen: AgentObservation) => {
+  const found = seen.elements.filter((e) => !e.offscreen && (wanted.stamp.startsWith(UNSEEN_STAMP) ? e.kind === wanted.kind && e.name === wanted.name : sameControl(e, wanted)));
+  return found.length === 1 || !wanted.stamp.startsWith(UNSEEN_STAMP) ? found[0] : undefined;
+};
 
 type Planned = { action?: unknown; element?: unknown; next?: unknown; control?: PlannedControl };
 /** `text`: what a field held. `controls`: how many the window had, because more of them mean a menu, a dialog or suggestions. */
@@ -766,7 +772,7 @@ export async function runDesktopAssistantAgent(
         // Ids are given anew with every look, and it stands somewhere else now. It has to be the very same control.
         const { control, step } = waits;
         waits = undefined;
-        const found = current.elements.find((e) => !e.offscreen && sameControl(e, control));
+        const found = isShown(control, current);
         if (found && plannedFor === current.window.hwnd && plannedAfter === hooks.heard?.()) planned.unshift(JSON.stringify({ ...JSON.parse(step), element: found.id }));
         else planned = [];
       }
@@ -843,7 +849,7 @@ export async function runDesktopAssistantAgent(
       }
       // "Delete it" means the Recycle Bin, where it can be had back, unless they said that it is to be gone for good.
       if (action.action === 'keys' && /^shift\+del(?:ete)?$/i.test(action.combo.replace(/\s/g, '')) && /^explorer(?:\.exe)?$/i.test(current.window.process)
-        && ![task, ...said, ...(hooks.heard?.() ?? []).map(({ text }) => text)].some((words) => /permanent|for good|forever|shift|نهائي|للأبد/i.test(words))) action = { ...action, combo: 'delete' };
+        && ![task, ...said].some((words) => /permanent|for good|forever|shift|نهائي|للأبد/i.test(words))) action = { ...action, combo: 'delete' };
       // Models take the first one that fits. Which of several files it is, only the user knows.
       const alike = chose.length || guessed || !hooks.meant ? [] : similarFiles(action, current, [task, ...said]);
       if (alike.length) {
@@ -1131,7 +1137,8 @@ export async function runDesktopAssistantAgent(
           pressed = [...pressed, describeAgentAction(action, current, 'approval')].slice(-MAX_BEFORE);
           pressedAfter = hooks.heard?.();
           const target = action.action === 'click' ? current.elements.find((e) => e.id === action.element) : undefined;
-          const message = oneLine('finish' in action ? (action as { finish?: unknown }).finish : undefined, MAX_MESSAGE_CHARS);
+          // Models say it of the first of two things as well. When it may be more than one, the AI looks at what is left.
+          const message = [task, ...said].some(mayHoldMore) || hooks.heard?.().length ? '' : oneLine('finish' in action ? (action as { finish?: unknown }).finish : undefined, MAX_MESSAGE_CHARS);
           if (message && !planned.length && deleted?.files.length && ((sure && deletes(action, current)) || confirms)) finishing = { removed: deleted.files, message, hwnd: deleted.from, heard: plannedAfter, seen: current };
           else if (target && message && !planned.length) finishing = { pressed: target, message, hwnd: current.window.hwnd, heard: plannedAfter, seen: current };
         }

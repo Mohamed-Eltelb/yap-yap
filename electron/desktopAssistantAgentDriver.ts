@@ -5,6 +5,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { win32 as path } from 'node:path';
 import type { AgentActResult, AgentDriver } from './desktopAssistantAgent';
 import {
+  UNSEEN_STAMP,
   AGENT_ZOOM_STEPS, AGENT_ENTER_REFUSED,
   AGENT_NAMED_ITEMS,
   agentActionRisk,
@@ -57,6 +58,8 @@ export type WindowsAgentDriverDeps = {
 };
 
 const MAX_ELEMENTS = 150 + NEAR_TEXTS;
+/** Files that Explorer has out of view. They go to the AI with every step. */
+const MAX_UNSEEN = 80;
 const MAX_WINDOWS = 30;
 const MAX_OUTPUT_CHARS = 4_000_000;
 /** Windows allows 32,767 characters in one environment variable. */
@@ -206,10 +209,15 @@ function parseReading(output: string): Reading | undefined {
   const ordered = [...(focused ? [focused] : []), ...rest.filter((e) => !e.offscreen), ...rest.filter((e) => e.offscreen)];
   const elements = ordered.slice(0, MAX_ELEMENTS).map((e, i) => ({ id: `e${i + 1}`, ...e.element, ...(e.offscreen ? { offscreen: true as const } : {}) }));
 
+  const unseen = [...new Set((Array.isArray(raw.unseen) ? raw.unseen.slice(0, 3_000) : []).map((name) => str(name, 2_000)).filter((name): name is string => Boolean(name?.trim()) && !isSecretAgentField(name!, '')))];
+  const room = Math.max(0, Math.min(MAX_UNSEEN, MAX_ELEMENTS - elements.length));
+  const known = unseen.slice(0, room).map((name, i) => ({ id: `e${elements.length + i + 1}`, stamp: UNSEEN_STAMP + name, kind: 'ListItem', name, offscreen: true as const, bounds: { left: 0, top: 0, right: 0, bottom: 0 } }));
+
   return {
     observation: {
+      ...(unseen.length > known.length ? { unlisted: unseen.length - known.length } : {}),
       window: { hwnd, title, process, ...(className ? { className } : {}), ...(win.dialog === true ? { dialog: true as const } : {}) },
-      elements,
+      elements: [...elements, ...known],
       windows: parseWindows(raw.windows, hwnd),
     },
     ...secretAreas(raw, parsed),

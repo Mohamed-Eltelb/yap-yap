@@ -868,3 +868,14 @@ it('looks again when the text in the field changed before Enter', async () => {
   const { driver } = setup('CHANGED');
   expect(await driver.act({ action: 'keys', combo: 'enter' }, seen([search]), signal)).toEqual({ ok: false, kind: 'stale', reason: 'The text in the field changed. Nothing was sent.' });
 });
+
+it('knows the files that are out of view by name, up to a number, and says how many more there are', async () => {
+  const look = async (unseen: unknown) => (await setup(printed([raw(1)], { unseen })).driver.observe(signal))!;
+  const seen = await look(['zebra.txt', '', 7, 'passwords.txt']);
+  expect(seen.elements[1]).toMatchObject({ id: 'e2', stamp: 'unseen|zebra.txt', kind: 'ListItem', name: 'zebra.txt', offscreen: true });
+  expect(seen).not.toHaveProperty('unlisted');
+  const many = await look(Array.from({ length: 200 }, (_, i) => `part ${i}.txt`));
+  expect(many.elements).toHaveLength(81);
+  expect(many.unlisted).toBe(120);
+  expect((await look('nonsense')).elements).toHaveLength(1);
+});

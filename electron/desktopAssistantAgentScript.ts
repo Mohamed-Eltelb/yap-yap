@@ -4,7 +4,7 @@
 // cannot be read, it prints a word such as STALE and sends nothing.
 //
 // The source is ASCII, because it travels through stdin, and it never contains a value: those arrive in YAPYAP_AGENT_*.
-import { AGENT_BROWSERS, AGENT_NAMED_ITEMS, EXPLORER_FIELD, EXPLORER_SEARCH, LAUNCHERS, WRITES_NOTHING } from './desktopAssistantAgentActions';
+import { AGENT_BROWSERS, AGENT_NAMED_ITEMS, EXPLORER_FIELD, EXPLORER_SEARCH, LAUNCHERS, UNSEEN_STAMP, WRITES_NOTHING } from './desktopAssistantAgentActions';
 import { GLIDE_SCRIPT, GLIDE_TYPE } from './desktopAssistantGlideScript';
 import { CODE_EDITORS, JETBRAINS_IDES } from './selectionCopy';
 
@@ -558,6 +558,17 @@ function Show-Text {
   if ([YapYapDesk]::Front() -ne $hwnd) { return }
   [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ text = (Get-Short $text 60000) } -Compress))
 }
+# File Explorer lists only the files in view as controls. The others are known by name, and have no place yet.
+function Get-UnseenFiles($list) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $holder = $list.GetCurrentPattern([Windows.Automation.ItemContainerPattern]::Pattern)
+  $file = $null
+  for ($n = 0; $n -lt 3000 -and $clock.ElapsedMilliseconds -lt 300; $n++) {
+    $file = $holder.FindItemByProperty($file, $null, $null)
+    if (!$file) { return }
+    if ($file.Current.BoundingRectangle.IsEmpty) { Get-Short $file.Current.Name ${NAME_CAP} }
+  }
+}
 function Show-Observation {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $always = @('Button', 'Hyperlink', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem', 'ListItem', 'SplitButton', 'TreeItem', 'ComboBox', 'Edit', 'Slider', 'Spinner', 'DataItem', 'HeaderItem')
@@ -581,6 +592,7 @@ function Show-Observation {
   # Where they are, so that a picture of the window can be covered there.
   $secrets = [Collections.Generic.List[object]]::new()
   if ($anyPassword) { $secrets.Add($focused.Box) }
+  $files = $null
   $stack = [Collections.Generic.Stack[object]]::new()
   $later = [Collections.Generic.Queue[object]]::new()
   $stack.Push($top)
@@ -600,6 +612,7 @@ function Show-Observation {
     $node = if ($stack.Count) { $stack.Pop() } else { $later.Dequeue() }
     if ($seen.ContainsKey($node.Id)) { continue }
     $seen[$node.Id] = $true
+    if ($node.ClassName -ceq 'UIItemsView') { $files = $node }
     if ($node.Password) { $anyPassword = $true; $secrets.Add($node.Box) }
     if ($node.Id -ne $top.Id -and (!$focused -or $node.Id -ne $focused.Id)) {
       $wanted = $always -contains $node.Kind -or ($node.Name.Trim() -and ($node.Kind -eq 'Text' -or $node.Kind -eq 'Document' -or $node.Focusable)) -or (Test-Editable $node)
@@ -710,9 +723,10 @@ function Show-Observation {
   # A program with more rights hides its controls, so nothing is known about its fields.
   if ([YapYapAgent]::Above($process)) { $complete = $false }
   $windows = Get-OtherWindows
+  $unseen = @(if ($files -and $app -eq 'explorer') { try { Get-UnseenFiles $files.Element } catch {} })
   $result = @{
     window = @{ hwnd = $hwnd.ToInt64().ToString(); title = Get-Short $top.Name ${NAME_CAP}; process = $app; className = [YapYapAgent]::ClassOf($hwnd); dialog = [bool]$title }
-    complete = $complete; password = [bool]$anyPassword; secrets = @($secrets); elements = @($elements); windows = @($windows)
+    complete = $complete; password = [bool]$anyPassword; secrets = @($secrets); elements = @($elements); unseen = $unseen; windows = @($windows)
   }
   $json = ConvertTo-Json -InputObject $result -Depth 5 -Compress
   if ([YapYapDesk]::Front() -ne $hwnd) { return }
@@ -765,6 +779,7 @@ function Test-Same($node) {
 
 function Find-Target {
   $wanted = $env:YAPYAP_AGENT_TARGET
+  if ($wanted.StartsWith('${UNSEEN_STAMP}')) { Stop-With 'HIDDEN' }
   $id, $box, $hash = $wanted -split '\|'
   $element = $null
   # Usually the control is right where it was, and asking that point is much faster than searching the window.
@@ -1226,6 +1241,21 @@ function Invoke-Scroll {
 
 # Lets the app itself scroll a control into view. This presses and chooses nothing.
 function Invoke-Reveal {
+  if ($env:YAPYAP_AGENT_TARGET.StartsWith('${UNSEEN_STAMP}')) {
+    $name = $env:YAPYAP_AGENT_TARGET.Substring(${UNSEEN_STAMP.length})
+    $list = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.PropertyCondition]::new($auto::ClassNameProperty, 'UIItemsView'))
+    if (!$list) { Stop-With 'STALE' }
+    $holder = $list.GetCurrentPattern([Windows.Automation.ItemContainerPattern]::Pattern)
+    $file = $holder.FindItemByProperty($null, $auto::NameProperty, $name)
+    # Two of one name, as "Hard" and "Hard" when the endings are hidden: only the user knows which.
+    if (!$file -or $holder.FindItemByProperty($file, $auto::NameProperty, $name)) { Stop-With 'STALE' }
+    Assert-Ready
+    $pattern = $null
+    if ($file.TryGetCurrentPattern([Windows.Automation.VirtualizedItemPattern]::Pattern, [ref]$pattern)) { $pattern.Realize(); Start-Sleep -Milliseconds 100; Assert-Ready }
+    if ($file.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) { $pattern.ScrollIntoView() }
+    Start-Sleep -Milliseconds 250
+    Stop-With 'OK'
+  }
   $node = Find-Target
   $pattern = $null
   if (!$node.Element.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) { Stop-With 'HIDDEN' }
