@@ -17,6 +17,7 @@ function controller(overrides: Partial<UpdateDeps> = {}) {
     installInPlace: vi.fn(),
     checkRelease: vi.fn(async () => ({ status: 'no-release' as const })),
     downloadInstaller: vi.fn(async () => '/Downloads/Yap-Yap-1.0.2-macos-arm64.dmg'),
+    fileExists: vi.fn(() => true),
     revealFile: vi.fn(),
     openUrl: vi.fn(),
     readSkipped: vi.fn(async () => ''),
@@ -164,6 +165,29 @@ describe('UpdateController', () => {
     await settled(updates, 'ready');
   });
 
+  it.each(['install', 'check'] as const)('downloads the installer again when it was deleted before %s', async (action) => {
+    const { updates, deps } = controller({ ...macRelease, fileExists: vi.fn(() => false) });
+    await updates.check(true);
+    await settled(updates, 'ready');
+    void updates[action]();
+    expect(updates.state.status).toBe('downloading');
+    await settled(updates, 'ready');
+    expect(deps.downloadInstaller).toHaveBeenCalledTimes(2);
+    expect(deps.revealFile).toHaveBeenCalledOnce();
+  });
+
+  it('forgets an earlier dismissal before a new download can be dismissed', async () => {
+    let finishClear!: () => void;
+    const writeSkipped = vi.fn(() => new Promise<void>(resolve => { finishClear = resolve; }));
+    const { updates, deps } = controller({ ...macRelease, writeSkipped });
+    const checking = updates.check();
+    await vi.waitFor(() => expect(writeSkipped).toHaveBeenCalledWith(''));
+    expect(deps.downloadInstaller).not.toHaveBeenCalled();
+    finishClear();
+    await checking;
+    await settled(updates, 'ready');
+  });
+
   it('reveals the macOS installer after a manual check, and lets a failed download be retried', async () => {
     const downloadInstaller = vi.fn()
       .mockRejectedValueOnce(new Error('network'))
@@ -232,6 +256,18 @@ describe('UpdateCard', () => {
     emit({ status: 'ready', version: '1.0.2', method: 'install' });
     await userEvent.click(screen.getByRole('button', { name: 'Restart now' }));
     expect(updates.install).toHaveBeenCalledOnce();
+  });
+
+  it('shows a saved installer, and lets a failed download be retried or dismissed', async () => {
+    const { updates, emit } = mountWith({ status: 'ready', version: '1.0.2', method: 'download' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Show installer' }));
+    expect(updates.install).toHaveBeenCalledOnce();
+
+    emit({ status: 'error', version: '1.0.2', message: 'Failed' });
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(updates.download).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss update' }));
+    expect(updates.dismiss).toHaveBeenCalledOnce();
   });
 
   it('links to a release without an installer, and shows nothing when there is no update', async () => {
@@ -305,6 +341,28 @@ describe('UpdateDialog', () => {
     emit({ status: 'ready', version: '1.0.3', method: 'install' });
     await userEvent.click(screen.getByRole('button', { name: 'Restart now' }));
     expect(updates.install).toHaveBeenCalledOnce();
+  });
+
+  it('retries a failed download rather than the check, then shows the saved installer', async () => {
+    const { updates, emit, finish } = open({ status: 'error', version: '1.0.3', message: 'Failed' });
+    await finish();
+    expect(screen.getByRole('heading', { name: 'Download failed' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(updates.download).toHaveBeenCalledOnce();
+    expect(updates.check).toHaveBeenCalledOnce();
+
+    emit({ status: 'ready', version: '1.0.3', method: 'download' });
+    await userEvent.click(screen.getByRole('button', { name: 'Show installer' }));
+    expect(updates.install).toHaveBeenCalledOnce();
+  });
+
+  it('says when it opens and closes', () => {
+    (window as unknown as { yapyap: unknown }).yapyap = undefined;
+    const onOpenChange = vi.fn();
+    const { unmount } = render(<UpdateDialog onClose={vi.fn()} onOpenChange={onOpenChange} />);
+    expect(onOpenChange.mock.calls).toEqual([[true]]);
+    unmount();
+    expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
   });
 
   it('opens straight to a download already in progress', async () => {

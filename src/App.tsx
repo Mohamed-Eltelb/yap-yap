@@ -195,14 +195,21 @@ export function App() {
     }
   }, [updateState.status]);
 
+  // An update seen as ready in the Check for updates window doesn't need the pill after it closes.
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  useEffect(() => {
+    if (updateDialogOpen && updateState.status === 'ready') setDismissedHudUpdateKey(hudUpdateKey(updateState));
+  }, [updateDialogOpen, updateState]);
+
   const hudUpdateBanner = useMemo(
     () => resolveHudUpdateBanner({
       updateState,
       dismissedKey: dismissedHudUpdateKey,
       setupOpen,
       floatingHud: hydrated && useFloatingHud,
+      updateDialogOpen,
     }),
-    [updateState, dismissedHudUpdateKey, setupOpen, hydrated, useFloatingHud],
+    [updateState, dismissedHudUpdateKey, setupOpen, hydrated, useFloatingHud, updateDialogOpen],
   );
   const effectiveHud = useMemo(
     () => resolveEffectiveHud(hud, hudUpdateBanner),
@@ -2323,6 +2330,7 @@ export function App() {
         openTranslationTargets={showHudTargetSettings}
         onTranslationTargetsOpened={() => setShowHudTargetSettings(false)}
         onCapturingShortcutChange={setCapturingShortcut}
+        onUpdateDialogOpenChange={setUpdateDialogOpen}
         onClose={() => setModalOpen(false)}
         settings={appState.settings}
         onUpdateSettings={updateSettings}

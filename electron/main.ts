@@ -1257,6 +1257,14 @@ function setTaskbarProgress(state: UpdateState) {
   window.setProgressBar(state.status === 'downloading' ? state.percent / 100 : -1);
 }
 
+let installerDownload: { cancel: AbortController; done: Promise<unknown> } | undefined;
+
+/** Quitting mid-download would otherwise leave a partial installer in Downloads. */
+async function cancelInstallerDownload() {
+  installerDownload?.cancel.abort();
+  await installerDownload?.done.catch(() => undefined);
+}
+
 let lastLoggedUpdateStatus: UpdateState['status'] | undefined;
 const updates = new UpdateController({
   currentVersion: app.getVersion(),
@@ -1290,7 +1298,13 @@ const updates = new UpdateController({
     }
     return result;
   },
-  downloadInstaller: (installer, onFraction) => downloadInstaller(installer, app.getPath('downloads'), onFraction),
+  downloadInstaller(installer, onFraction) {
+    const cancel = new AbortController();
+    const done = downloadInstaller(installer, app.getPath('downloads'), onFraction, cancel.signal);
+    installerDownload = { cancel, done };
+    return done;
+  },
+  fileExists: file => fs.existsSync(file),
   revealFile: file => shell.showItemInFolder(file),
   openUrl: url => void shell.openExternal(url),
   readSkipped: () => fs.promises.readFile(skippedUpdatePath(), 'utf8').catch(() => ''),
@@ -1948,7 +1962,7 @@ app.on('before-quit', (event) => {
   isQuitting = true;
   if (quitAfterAudioRestore) return;
   event.preventDefault();
-  void setRecordingMute(false).catch(console.warn).finally(() => {
+  void Promise.all([setRecordingMute(false).catch(console.warn), cancelInstallerDownload()]).finally(() => {
     quitAfterAudioRestore = true;
     app.quit();
   });

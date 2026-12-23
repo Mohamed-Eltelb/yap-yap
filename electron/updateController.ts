@@ -24,6 +24,7 @@ export interface UpdateDeps {
   installInPlace(): void;
   checkRelease(): Promise<ReleaseCheck>;
   downloadInstaller(installer: Installer, onFraction: (fraction: number) => void): Promise<string>;
+  fileExists(file: string): boolean;
   revealFile(file: string): void;
   openUrl(url: string): void;
   readSkipped(): Promise<string>;
@@ -56,6 +57,10 @@ export class UpdateController {
    */
   check(atStartup = false): Promise<UpdateState> {
     const { status } = this.current;
+    if (!atStartup && this.current.status === 'ready' && this.savedFileIsGone()) {
+      void this.startDownload(this.current.version, true);
+      return Promise.resolve(this.current);
+    }
     if (status === 'downloading' || status === 'ready') return Promise.resolve(this.current);
     if (!atStartup && status !== 'checking') this.set({ status: 'checking' });
     return this.pendingCheck ??= this.runCheck(atStartup).finally(() => { this.pendingCheck = undefined; });
@@ -90,7 +95,7 @@ export class UpdateController {
     const manual = this.current.status === 'checking';
     if (next.status === 'found') {
       // Asking for a dismissed version brings it back, so a failed download is tried again at startup.
-      if (manual && !this.deps.inPlace) void this.deps.writeSkipped('').catch(() => undefined);
+      if (manual && !this.deps.inPlace) await this.deps.writeSkipped('').catch(() => undefined);
       // A launch check must not open a file window the user didn't ask for.
       if (manual || !skipped) void this.startDownload(next.version, manual);
       else this.set({ status: 'idle' });
@@ -135,11 +140,17 @@ export class UpdateController {
     }
   }
 
-  /** Restarts into the update, or shows the saved installer. */
+  /** The installer waits in Downloads, where the user can delete or move it while Yap Yap runs. */
+  private savedFileIsGone(): boolean {
+    return this.savedFile !== undefined && !this.deps.fileExists(this.savedFile);
+  }
+
+  /** Restarts into the update, or shows the saved installer, downloading it again if it is gone. */
   install(): void {
     const state = this.current;
     if (state.status !== 'ready') return;
     if (state.method === 'install') this.deps.installInPlace();
+    else if (this.savedFileIsGone()) void this.startDownload(state.version, true);
     else if (this.savedFile) this.deps.revealFile(this.savedFile);
   }
 

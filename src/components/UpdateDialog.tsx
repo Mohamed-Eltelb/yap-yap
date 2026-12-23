@@ -12,7 +12,17 @@ const secondary =
  * and restarts into it. It follows the same state as the sidebar card, so closing it while a
  * download runs leaves the card showing the progress.
  */
-export function UpdateDialog({ onClose }: { onClose: () => void }) {
+export function UpdateDialog({ onClose, onOpenChange }: {
+  onClose: () => void;
+  /** Hears `true` while this window is on screen. */
+  onOpenChange?: (open: boolean) => void;
+}) {
+  useEffect(() => {
+    onOpenChange?.(true);
+    return () => onOpenChange?.(false);
+  }, [onOpenChange]);
+
+
   const latest = useAppUpdate();
   const updates = window.yapyap?.updates;
   // Until this check answers, an earlier result (say "up to date") would be stale.

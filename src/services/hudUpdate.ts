@@ -13,6 +13,7 @@ export function hudUpdateKey(banner: HudUpdateBanner): string {
  * Decides which update banner (if any) the floating HUD should show when dictation is idle:
  * - Updates download by themselves, so their progress and errors stay in the sidebar.
  * - Ready updates notify with Restart / Show installer.
+ * - Nothing shows while the Check for updates window is open, since it says the same thing.
  * - Startup-discovered updates with no installer for this computer offer View release / Later.
  */
 export function resolveHudUpdateBanner(input: {
@@ -20,8 +21,9 @@ export function resolveHudUpdateBanner(input: {
   dismissedKey: string | null;
   setupOpen: boolean;
   floatingHud: boolean;
+  updateDialogOpen?: boolean;
 }): HudUpdateBanner | null {
-  if (input.setupOpen || !input.floatingHud) return null;
+  if (input.setupOpen || input.updateDialogOpen || !input.floatingHud) return null;
 
   let candidate: HudUpdateBanner | null = null;
   const { updateState } = input;

@@ -55,6 +55,16 @@ describe('hudUpdate state resolution', () => {
     })).toBeNull();
   });
 
+  it('keeps the ready pill away while the Check for updates window is open', () => {
+    expect(resolveHudUpdateBanner({
+      updateState: { status: 'ready', version: '1.3.0', method: 'install' },
+      dismissedKey: null,
+      setupOpen: false,
+      floatingHud: true,
+      updateDialogOpen: true,
+    })).toBeNull();
+  });
+
   it('gives active dictation priority over update banners, and restores ready when idle again', () => {
     const readyBanner = { status: 'ready' as const, version: '1.3.0', method: 'install' as const };
     const idle: HudState = { status: 'idle', mode: 'dictate', levels: [] };

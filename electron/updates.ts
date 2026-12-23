@@ -92,10 +92,12 @@ async function savedInstaller(asset: Installer, folder: string) {
   return undefined;
 }
 
-export async function downloadInstaller(asset: Installer, downloads: string, progress: (fraction: number) => void) {
+/** Aborting `cancel` stops the download and removes its partial file. */
+export async function downloadInstaller(asset: Installer, downloads: string, progress: (fraction: number) => void, cancel?: AbortSignal) {
   const saved = await savedInstaller(asset, downloads);
   if (saved) return saved;
-  const response = await fetch(asset.url, { signal: AbortSignal.timeout(30 * 60_000) });
+  const timeout = AbortSignal.timeout(30 * 60_000);
+  const response = await fetch(asset.url, { signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout });
   if (!response.ok || !response.body) throw new Error('Download failed');
   const partial = join(downloads, `${asset.name}.${randomUUID()}.part`);
   const file = await open(partial, 'wx', 0o700);
