@@ -6,9 +6,10 @@ export type UpdateState =
   | { status: 'checking' }
   | { status: 'no-release' }
   | { status: 'up-to-date'; version: string }
-  /** `install`: updates in place. `download`: saves the installer (macOS). `page`: only the releases page has it. */
-  | { status: 'available'; version: string; method: 'install' | 'download' | 'page'; fromStartup?: true }
+  /** Only the releases page has this version. Any other update starts downloading as soon as it is found. */
+  | { status: 'available'; version: string; method: 'page'; fromStartup?: true }
   | { status: 'downloading'; version: string; percent: number }
+  /** `install`: updates in place. `download`: the installer is saved in Downloads (macOS). */
   | { status: 'ready'; version: string; method: 'install' | 'download' }
   /** `version` is set when a download failed, so the card can offer to try again. */
   | { status: 'error'; message: string; version?: string };
@@ -48,7 +49,11 @@ export class UpdateController {
     this.deps.onChange(state);
   }
 
-  /** At startup a version the user put off stays quiet. A check from Settings always shows it. */
+  /**
+   * Downloads a newer version as soon as it is found, without waiting for the download to finish.
+   * At startup, a version the user dismissed stays quiet unless it installs in place. A check from
+   * Settings always shows it.
+   */
   check(atStartup = false): Promise<UpdateState> {
     const { status } = this.current;
     if (status === 'downloading' || status === 'ready') return Promise.resolve(this.current);
@@ -57,48 +62,55 @@ export class UpdateController {
   }
 
   private async runCheck(atStartup: boolean): Promise<UpdateState> {
-    let next: UpdateState;
-    let showAtStartup = false;
+    let next: UpdateState | { status: 'found'; version: string };
+    let skipped = false;
     try {
       if (this.deps.inPlace) {
         const version = await this.deps.checkInPlace();
         next = version
-          ? { status: 'available', version, method: 'install' }
+          ? { status: 'found', version }
           : { status: 'up-to-date', version: this.deps.currentVersion };
       } else {
         const release = await this.deps.checkRelease();
         if (release.status === 'available') {
           this.installer = release.installer;
           this.releaseUrl = release.url;
-          next = { status: 'available', version: release.version, method: release.installer ? 'download' : 'page' };
+          next = release.installer
+            ? { status: 'found', version: release.version }
+            : { status: 'available', version: release.version, method: 'page' };
+          if (atStartup) skipped = await this.deps.readSkipped() === release.version;
         } else {
           next = release;
         }
-      }
-      if (atStartup && next.status === 'available') {
-        showAtStartup = await this.deps.readSkipped() !== next.version;
       }
     } catch {
       next = { status: 'error', message: 'Couldn’t check for updates. Try again later.' };
     }
     // Settings can join the startup check during either the network or preference read.
-    const shown: UpdateState = this.current.status === 'checking'
-      ? next
-      : showAtStartup && next.status === 'available'
-        ? { ...next, fromStartup: true }
-        : { status: 'idle' };
-    this.set(shown);
+    const manual = this.current.status === 'checking';
+    if (next.status === 'found') {
+      // A launch check must not open a file window the user didn't ask for.
+      if (manual || !skipped) void this.startDownload(next.version, manual);
+      else this.set({ status: 'idle' });
+    } else if (manual) {
+      this.set(next);
+    } else {
+      this.set(next.status === 'available' && !skipped ? { ...next, fromStartup: true } : { status: 'idle' });
+    }
     return this.current;
   }
 
+  /** Tries a failed download again, or opens the releases page when it has no installer to download. */
   async download(): Promise<void> {
     const state = this.current;
-    const version = state.status === 'available' || (state.status === 'error' && state.version) ? state.version : undefined;
-    if (!version) return;
-    if (state.status === 'available' && state.method === 'page') {
+    if (state.status === 'available') {
       if (this.releaseUrl) this.deps.openUrl(this.releaseUrl);
-      return;
+    } else if (state.status === 'error' && state.version) {
+      await this.startDownload(state.version, true);
     }
+  }
+
+  private async startDownload(version: string, reveal: boolean): Promise<void> {
     this.set({ status: 'downloading', version, percent: 0 });
     const progress = (percent: number) => {
       const rounded = Math.max(0, Math.min(100, Math.round(percent)));
@@ -112,7 +124,7 @@ export class UpdateController {
       } else if (this.installer) {
         this.savedFile = await this.deps.downloadInstaller(this.installer, fraction => progress(fraction * 100));
         this.set({ status: 'ready', version, method: 'download' });
-        this.deps.revealFile(this.savedFile);
+        if (reveal) this.deps.revealFile(this.savedFile);
       } else {
         throw new Error('No installer');
       }
@@ -129,14 +141,14 @@ export class UpdateController {
     else if (this.savedFile) this.deps.revealFile(this.savedFile);
   }
 
-  /** Later: hides the offer and keeps startup quiet about this version. */
+  /** Hides the update. Startup stays quiet about it too, unless its download failed: that is tried again. */
   async dismiss(): Promise<void> {
     const state = this.current;
-    if (state.status === 'available' || state.status === 'error') {
-      if ('version' in state && state.version) await this.deps.writeSkipped(state.version).catch(() => undefined);
-      if (this.current === state) this.set({ status: 'idle' });
-    } else if (state.status === 'ready' && state.method === 'download') {
-      this.set({ status: 'idle' });
+    if (state.status === 'available' || (state.status === 'ready' && state.method === 'download')) {
+      await this.deps.writeSkipped(state.version).catch(() => undefined);
+    } else if (state.status !== 'error') {
+      return;
     }
+    if (this.current === state) this.set({ status: 'idle' });
   }
 }

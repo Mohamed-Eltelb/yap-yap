@@ -187,12 +187,10 @@ export function App() {
   const showFloatingHud = useFloatingHud || Boolean(window.yapyap?.isElectron && hud.transformName);
 
   const updateState = useAppUpdate(!isHudRoute);
-  const [hudTrackingDownload, setHudTrackingDownload] = useState(false);
   const [dismissedHudUpdateKey, setDismissedHudUpdateKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (updateState.status === 'idle' || updateState.status === 'up-to-date' || updateState.status === 'no-release') {
-      setHudTrackingDownload(false);
       setDismissedHudUpdateKey(null);
     }
   }, [updateState.status]);
@@ -200,12 +198,11 @@ export function App() {
   const hudUpdateBanner = useMemo(
     () => resolveHudUpdateBanner({
       updateState,
-      hudTrackingDownload,
       dismissedKey: dismissedHudUpdateKey,
       setupOpen,
       floatingHud: hydrated && useFloatingHud,
     }),
-    [updateState, hudTrackingDownload, dismissedHudUpdateKey, setupOpen, hydrated, useFloatingHud],
+    [updateState, dismissedHudUpdateKey, setupOpen, hydrated, useFloatingHud],
   );
   const effectiveHud = useMemo(
     () => resolveEffectiveHud(hud, hudUpdateBanner),
@@ -1722,12 +1719,8 @@ export function App() {
       else if (action.type === 'apply-transform') void runTransform(action.id, true);
       else if (action.type === 'update-download') {
         const current = updateStateRef.current;
-        if (current.status === 'available' && current.method === 'page') {
+        if (current.status === 'available') {
           setDismissedHudUpdateKey(`available:${current.version}`);
-          void window.yapyap?.updates?.download();
-        } else {
-          setHudTrackingDownload(true);
-          setDismissedHudUpdateKey(null);
           void window.yapyap?.updates?.download();
         }
       } else if (action.type === 'update-install') {

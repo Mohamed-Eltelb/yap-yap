@@ -28,72 +28,71 @@ function controller(overrides: Partial<UpdateDeps> = {}) {
 }
 
 describe('UpdateController', () => {
-  it('offers, downloads with progress, and restarts into an in-place update', async () => {
-    const { updates, deps, states } = controller();
-    expect(await updates.check()).toEqual({ status: 'available', version: '1.0.2', method: 'install' });
-    await updates.download();
-    expect(states).toContainEqual({ status: 'downloading', version: '1.0.2', percent: 42 });
+  const installer = { name: 'Yap-Yap-1.0.2-macos-arm64.dmg', url: 'https://example.invalid', digest: 'sha256:x', size: 1 };
+  const macRelease = {
+    inPlace: false,
+    checkRelease: vi.fn(async () => ({ status: 'available' as const, version: '1.0.2', installer })),
+  };
+  const pageRelease = {
+    inPlace: false,
+    checkRelease: vi.fn(async () => ({ status: 'available' as const, version: '1.0.2', url: 'https://github.com/releases/latest' })),
+  };
+  const settled = (updates: UpdateController, status: UpdateState['status']) =>
+    vi.waitFor(() => expect(updates.state.status).toBe(status));
+
+  it.each([true, false])('downloads a found update without asking, then restarts into it (at startup: %s)', async (atStartup) => {
+    let finishDownload!: () => void;
+    const { updates, deps, states } = controller({
+      downloadInPlace: vi.fn((onPercent) => {
+        onPercent(42.4);
+        return new Promise<void>(resolve => { finishDownload = resolve; });
+      }),
+    });
+    // The check answers while the download is still running.
+    expect(await updates.check(atStartup)).toEqual({ status: 'downloading', version: '1.0.2', percent: 42 });
+    await updates.check();
+    expect(deps.checkInPlace).toHaveBeenCalledOnce();
+    expect(deps.downloadInPlace).toHaveBeenCalledOnce();
+    finishDownload();
+    await settled(updates, 'ready');
     expect(updates.state).toEqual({ status: 'ready', version: '1.0.2', method: 'install' });
+    expect(states.map(state => state.status)).not.toContain('available');
+    expect(deps.installInPlace).not.toHaveBeenCalled();
     updates.install();
     expect(deps.installInPlace).toHaveBeenCalledOnce();
   });
 
-  it('stays quiet at startup about a version the user put off, but a manual check still offers it', async () => {
-    const { updates, deps } = controller({ readSkipped: vi.fn(async () => '1.0.2') });
-    expect(await updates.check(true)).toEqual({ status: 'idle' });
-    expect((await updates.check()).status).toBe('available');
-    await updates.dismiss();
-    expect(deps.writeSkipped).toHaveBeenCalledWith('1.0.2');
-    expect(updates.state).toEqual({ status: 'idle' });
-  });
-
-  it('keeps a download active when saving a concurrent Later action finishes', async () => {
-    let finishSkip!: () => void;
-    let finishDownload!: () => void;
-    const { updates, deps } = controller({
-      writeSkipped: () => new Promise<void>(resolve => { finishSkip = resolve; }),
-      downloadInPlace: () => new Promise<void>(resolve => { finishDownload = resolve; }),
-    });
-    await updates.check(true);
-    const dismissing = updates.dismiss();
-    const downloading = updates.download();
-    finishSkip();
-    await dismissing;
-
-    expect(updates.state).toEqual({ status: 'downloading', version: '1.0.2', percent: 0 });
-    await updates.check();
-    expect(deps.checkInPlace).toHaveBeenCalledOnce();
-    finishDownload();
-    await downloading;
-    expect(updates.state).toEqual({ status: 'ready', version: '1.0.2', method: 'install' });
-  });
-
-  it('tags startup-discovered updates with fromStartup, while keeping manual checks untagged', async () => {
-    const { updates } = controller();
-    expect(await updates.check(true)).toEqual({
-      status: 'available',
-      version: '1.0.2',
-      method: 'install',
-      fromStartup: true,
-    });
-    expect(await updates.check()).toEqual({
-      status: 'available',
-      version: '1.0.2',
-      method: 'install',
-    });
-  });
-
-  it('omits fromStartup when Settings joins an in-flight startup check', async () => {
+  it('downloads once when Settings joins an in-flight startup check', async () => {
     let finishCheck!: (version: string | undefined) => void;
-    const { updates } = controller({
+    const { updates, deps } = controller({
       checkInPlace: vi.fn(() => new Promise<string | undefined>((resolve) => { finishCheck = resolve; })),
     });
     const startup = updates.check(true);
     const manual = updates.check();
     finishCheck('1.0.2');
-    const [startupResult, manualResult] = await Promise.all([startup, manual]);
-    expect(startupResult).toEqual({ status: 'available', version: '1.0.2', method: 'install' });
-    expect(manualResult).toEqual({ status: 'available', version: '1.0.2', method: 'install' });
+    await Promise.all([startup, manual]);
+    await settled(updates, 'ready');
+    expect(deps.downloadInPlace).toHaveBeenCalledOnce();
+  });
+
+  it('downloads an in-place update even if an earlier Yap Yap was told Later', async () => {
+    const { updates } = controller({ readSkipped: vi.fn(async () => '1.0.2') });
+    await updates.check(true);
+    await settled(updates, 'ready');
+  });
+
+  it('tries a failed download again at the next startup, even after it was dismissed', async () => {
+    const { updates, deps } = controller({
+      downloadInPlace: vi.fn().mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(undefined),
+    });
+    await updates.check(true);
+    await settled(updates, 'error');
+    expect(updates.state).toMatchObject({ version: '1.0.2' });
+    await updates.dismiss();
+    expect(updates.state).toEqual({ status: 'idle' });
+    expect(deps.writeSkipped).not.toHaveBeenCalled();
+    await updates.check(true);
+    await settled(updates, 'ready');
   });
 
   it('keeps startup silent when offline, and reports a failed manual check', async () => {
@@ -116,45 +115,62 @@ describe('UpdateController', () => {
     expect(checkInPlace).toHaveBeenCalledOnce();
   });
 
-  it('shows a skipped version when Settings opens while startup reads the preference', async () => {
+  it('downloads a dismissed version when Settings opens while startup reads the preference', async () => {
     let finishRead!: (version: string) => void;
     const readSkipped = vi.fn(() => new Promise<string>(resolve => { finishRead = resolve; }));
-    const { updates, deps } = controller({ readSkipped });
+    const { updates, deps } = controller({ ...macRelease, readSkipped });
     const startup = updates.check(true);
     await vi.waitFor(() => expect(readSkipped).toHaveBeenCalledOnce());
     const manual = updates.check();
     finishRead('1.0.2');
-    await startup;
-    expect(await manual).toEqual({ status: 'available', version: '1.0.2', method: 'install' });
-    expect(deps.checkInPlace).toHaveBeenCalledOnce();
+    await Promise.all([startup, manual]);
+    await settled(updates, 'ready');
+    expect(deps.revealFile).toHaveBeenCalledOnce();
   });
 
-  it('saves and reveals the installer on macOS, and lets a failed download be retried', async () => {
-    const installer = { name: 'Yap-Yap-1.0.2-macos-arm64.dmg', url: 'https://example.invalid', digest: 'sha256:x', size: 1 };
+  it('saves the macOS installer at startup without opening Finder, and stays quiet once dismissed', async () => {
+    let skipped = '';
+    const { updates, deps } = controller({
+      ...macRelease,
+      readSkipped: vi.fn(async () => skipped),
+      writeSkipped: vi.fn(async (version) => { skipped = version; }),
+    });
+    await updates.check(true);
+    await settled(updates, 'ready');
+    expect(updates.state).toEqual({ status: 'ready', version: '1.0.2', method: 'download' });
+    expect(deps.revealFile).not.toHaveBeenCalled();
+    updates.install();
+    expect(deps.revealFile).toHaveBeenCalledWith('/Downloads/Yap-Yap-1.0.2-macos-arm64.dmg');
+
+    await updates.dismiss();
+    expect(await updates.check(true)).toEqual({ status: 'idle' });
+    expect(deps.downloadInstaller).toHaveBeenCalledOnce();
+    await updates.check();
+    await settled(updates, 'ready');
+  });
+
+  it('reveals the macOS installer after a manual check, and lets a failed download be retried', async () => {
     const downloadInstaller = vi.fn()
       .mockRejectedValueOnce(new Error('network'))
       .mockResolvedValueOnce('/Downloads/Yap-Yap-1.0.2-macos-arm64.dmg');
-    const { updates, deps } = controller({
-      inPlace: false,
-      checkRelease: vi.fn(async () => ({ status: 'available' as const, version: '1.0.2', installer })),
-      downloadInstaller,
-    });
-    expect(await updates.check()).toEqual({ status: 'available', version: '1.0.2', method: 'download' });
-    await updates.download();
-    expect(updates.state).toMatchObject({ status: 'error', version: '1.0.2' });
+    const { updates, deps } = controller({ ...macRelease, downloadInstaller });
+    await updates.check();
+    await settled(updates, 'error');
     await updates.download();
     expect(updates.state).toEqual({ status: 'ready', version: '1.0.2', method: 'download' });
     expect(deps.revealFile).toHaveBeenCalledWith('/Downloads/Yap-Yap-1.0.2-macos-arm64.dmg');
   });
 
-  it('opens the release page when the release has no installer for this computer', async () => {
-    const { updates, deps } = controller({
-      inPlace: false,
-      checkRelease: vi.fn(async () => ({ status: 'available' as const, version: '1.0.2', url: 'https://github.com/releases/latest' })),
-    });
-    expect((await updates.check()).status).toBe('available');
+  it('offers the release page, without opening it, when there is no installer for this computer', async () => {
+    const { updates, deps } = controller(pageRelease);
+    expect(await updates.check(true)).toEqual({ status: 'available', version: '1.0.2', method: 'page', fromStartup: true });
+    expect(await updates.check()).toEqual({ status: 'available', version: '1.0.2', method: 'page' });
+    expect(deps.openUrl).not.toHaveBeenCalled();
     await updates.download();
     expect(deps.openUrl).toHaveBeenCalledWith('https://github.com/releases/latest');
+    await updates.dismiss();
+    expect(deps.writeSkipped).toHaveBeenCalledWith('1.0.2');
+    expect(updates.state).toEqual({ status: 'idle' });
   });
 
   it('keeps a missing macOS release quiet at startup and reports it in Settings', async () => {
@@ -193,13 +209,9 @@ describe('UpdateCard', () => {
     return { updates, emit: (next: UpdateState) => act(() => emit(next)) };
   }
 
-  it('walks from Download through progress to Restart now', async () => {
-    const { updates, emit } = mountWith({ status: 'available', version: '1.0.2', method: 'install' });
-    await userEvent.click(await screen.findByRole('button', { name: 'Download' }));
-    expect(updates.download).toHaveBeenCalledOnce();
-
-    emit({ status: 'downloading', version: '1.0.2', percent: 42 });
-    expect(screen.getByRole('progressbar', { name: 'Download progress' }).getAttribute('aria-valuenow')).toBe('42');
+  it('walks from progress to Restart now', async () => {
+    const { updates, emit } = mountWith({ status: 'downloading', version: '1.0.2', percent: 42 });
+    expect((await screen.findByRole('progressbar', { name: 'Download progress' })).getAttribute('aria-valuenow')).toBe('42');
     expect(screen.getByRole('status').textContent).toBe('Downloading v1.0.2…42%');
 
     emit({ status: 'ready', version: '1.0.2', method: 'install' });
@@ -207,8 +219,10 @@ describe('UpdateCard', () => {
     expect(updates.install).toHaveBeenCalledOnce();
   });
 
-  it('puts an offer off with Later and shows nothing when there is no update', async () => {
-    const { updates, emit } = mountWith({ status: 'available', version: '1.0.2', method: 'install' });
+  it('links to a release without an installer, and shows nothing when there is no update', async () => {
+    const { updates, emit } = mountWith({ status: 'available', version: '1.0.2', method: 'page' });
+    await userEvent.click(await screen.findByRole('button', { name: 'View release' }));
+    expect(updates.download).toHaveBeenCalledOnce();
     await userEvent.click(await screen.findByRole('button', { name: 'Later' }));
     expect(updates.dismiss).toHaveBeenCalledOnce();
     emit({ status: 'up-to-date', version: '1.0.2' });
@@ -263,12 +277,11 @@ describe('UpdateDialog', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('offers an update, shows download progress, then restarts into it', async () => {
-    const { updates, emit, finish } = open({ status: 'available', version: '1.0.3', method: 'install' });
+  it('shows a found update downloading without a click, then restarts into it', async () => {
+    const { updates, emit, finish } = open({ status: 'downloading', version: '1.0.3', percent: 0 });
     await finish();
-    expect(screen.getByRole('heading', { name: 'Yap Yap 1.0.3 is available' })).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'Download' }));
-    expect(updates.download).toHaveBeenCalledOnce();
+    expect(screen.getByRole('heading', { name: 'Downloading Yap Yap 1.0.3' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull();
 
     emit({ status: 'downloading', version: '1.0.3', percent: 64 });
     expect(screen.getByRole('progressbar', { name: 'Download progress' }).getAttribute('aria-valuenow')).toBe('64');
@@ -285,7 +298,7 @@ describe('UpdateDialog', () => {
   });
 
   it('puts an offer off with Later and lets a failed check be retried', async () => {
-    const first = open({ status: 'available', version: '1.0.3', method: 'install' });
+    const first = open({ status: 'available', version: '1.0.3', method: 'page' });
     await first.finish();
     await userEvent.click(screen.getByRole('button', { name: 'Later' }));
     expect(first.updates.dismiss).toHaveBeenCalledOnce();

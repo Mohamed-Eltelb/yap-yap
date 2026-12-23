@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -59,8 +59,23 @@ it('saves a verified download and removes an incomplete or corrupt download', as
       await expect(downloadInstaller({ ...download, ...change }, dir, vi.fn())).rejects.toThrow();
     }
     expect(await readdir(dir)).toEqual([asset.name]);
-    const second = await downloadInstaller(download, dir, vi.fn());
-    expect(second).toBe(join(dir, 'Yap-Yap-1.0.10-windows-x64 (1).exe'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('reuses an installer it already saved, and never one that differs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'yapyap-update-test-'));
+  try {
+    const fetcher = vi.fn(async () => new Response(payload));
+    vi.stubGlobal('fetch', fetcher);
+    const download = { ...asset, url: 'https://example.invalid/installer' };
+    // Same name and size, different bytes.
+    await writeFile(join(dir, asset.name), 'x'.repeat(payload.length));
+    const saved = await downloadInstaller(download, dir, vi.fn());
+    expect(await downloadInstaller(download, dir, vi.fn())).toBe(saved);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(saved).toBe(join(dir, 'Yap-Yap-1.0.10-windows-x64 (1).exe'));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

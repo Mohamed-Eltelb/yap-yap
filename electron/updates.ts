@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access, open, rename, rm } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { access, open, rename, rm, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { extractReleaseNotes, type ReleaseNotes } from './releaseNotes';
 
@@ -62,16 +63,37 @@ export async function checkForUpdate(current: string, platform = process.platfor
   };
 }
 
-async function availablePath(folder: string, name: string) {
+function numberedPath(folder: string, name: string, i: number) {
   const extension = extname(name);
   const base = name.slice(0, name.length - extension.length);
+  return join(folder, i ? `${base} (${i})${extension}` : name);
+}
+
+async function availablePath(folder: string, name: string) {
   for (let i = 0; ; i++) {
-    const candidate = join(folder, i ? `${base} (${i})${extension}` : name);
+    const candidate = numberedPath(folder, name, i);
     try { await access(candidate); } catch { return candidate; }
   }
 }
 
+/** The verified installer an earlier launch saved, so each launch doesn't download another copy. */
+async function savedInstaller(asset: Installer, folder: string) {
+  for (let i = 0; ; i++) {
+    const candidate = numberedPath(folder, asset.name, i);
+    let size: number;
+    try { size = (await stat(candidate)).size; } catch { return undefined; }
+    if (size !== asset.size) continue;
+    try {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(candidate)) hash.update(chunk);
+      if ('sha256:' + hash.digest('hex') === asset.digest) return candidate;
+    } catch { /* An unreadable file can't be reused. */ }
+  }
+}
+
 export async function downloadInstaller(asset: Installer, downloads: string, progress: (fraction: number) => void) {
+  const saved = await savedInstaller(asset, downloads);
+  if (saved) return saved;
   const response = await fetch(asset.url, { signal: AbortSignal.timeout(30 * 60_000) });
   if (!response.ok || !response.body) throw new Error('Download failed');
   const partial = join(downloads, `${asset.name}.${randomUUID()}.part`);

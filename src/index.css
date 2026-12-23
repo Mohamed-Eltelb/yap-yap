@@ -2161,11 +2161,6 @@ html.dark .yy-personalization-options > div {
   animation: yy-hud-rise 0.2s cubic-bezier(0.05, 0.6, 0.4, 0.95);
 }
 
-.yy-hud-update > :not(.yy-hud-update-bar) {
-  position: relative;
-  z-index: 1;
-}
-
 .yy-hud-update.yy-hud-update-timed {
   animation:
     yy-hud-rise 0.2s cubic-bezier(0.05, 0.6, 0.4, 0.95),
@@ -2175,14 +2170,6 @@ html.dark .yy-personalization-options > div {
 .yy-hud-update.yy-hud-update-timed:hover,
 .yy-hud-update.yy-hud-update-timed:focus-within {
   animation-play-state: running, paused;
-}
-
-.yy-hud-update-bar {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: #ffffff1a;
-  pointer-events: none;
-  transition: width 0.25s ease;
 }
 
 .yy-hud-update-primary,

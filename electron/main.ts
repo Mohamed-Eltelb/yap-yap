@@ -1233,7 +1233,8 @@ function inPlaceUpdater() {
   if (!updaterConfigured) {
     updaterConfigured = true;
     autoUpdater.logger = updateLog();
-    // The user approves each download; an approved update not installed yet goes in on quit.
+    // UpdateController starts each download so the app can show its progress. A downloaded update
+    // not installed yet goes in on quit.
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.disableWebInstaller = true;
