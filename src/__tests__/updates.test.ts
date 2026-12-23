@@ -89,6 +89,23 @@ it('removes the partial file when a download is cancelled', async () => {
   }
 });
 
+it('stops checking a saved installer when cancelled', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'yapyap-update-test-'));
+  try {
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    await writeFile(join(dir, asset.name), payload);
+    const cancel = new AbortController();
+    const download = downloadInstaller({ ...asset, url: 'https://example.invalid/installer' }, dir, vi.fn(), cancel.signal);
+    cancel.abort();
+    await expect(download).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await readdir(dir)).toEqual([asset.name]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('reuses an installer it already saved, and never one that differs', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'yapyap-update-test-'));
   try {

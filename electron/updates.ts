@@ -73,7 +73,7 @@ async function availablePath(folder: string, name: string) {
 }
 
 /** The verified installer an earlier launch saved, so each launch doesn't download another copy. */
-async function savedInstaller(asset: Installer, folder: string) {
+async function savedInstaller(asset: Installer, folder: string, cancel?: AbortSignal) {
   const extension = extname(asset.name);
   const base = asset.name.slice(0, asset.name.length - extension.length);
   // List the folder instead of counting up: an earlier copy may be gone while "(1)" is still there.
@@ -85,16 +85,19 @@ async function savedInstaller(asset: Installer, folder: string) {
     try {
       if ((await stat(candidate)).size !== asset.size) continue;
       const hash = createHash('sha256');
-      for await (const chunk of createReadStream(candidate)) hash.update(chunk);
+      for await (const chunk of createReadStream(candidate, { signal: cancel })) hash.update(chunk);
       if ('sha256:' + hash.digest('hex') === asset.digest) return candidate;
-    } catch { /* An unreadable file can't be reused. */ }
+    } catch {
+      // An unreadable file can't be reused, but a cancelled check must stop here.
+      cancel?.throwIfAborted();
+    }
   }
   return undefined;
 }
 
-/** Aborting `cancel` stops the download and removes its partial file. */
+/** Aborting `cancel` stops checking saved copies, or stops the download and removes its partial file. */
 export async function downloadInstaller(asset: Installer, downloads: string, progress: (fraction: number) => void, cancel?: AbortSignal) {
-  const saved = await savedInstaller(asset, downloads);
+  const saved = await savedInstaller(asset, downloads, cancel);
   if (saved) return saved;
   const timeout = AbortSignal.timeout(30 * 60_000);
   const response = await fetch(asset.url, { signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout });
