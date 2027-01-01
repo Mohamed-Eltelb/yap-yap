@@ -255,6 +255,8 @@ export function DictationHud({
   const live = recording || pill === 'paused';
   /** Hidden buttons stay in the pill for its animations, out of reach. */
   const reach = (on: boolean) => ({ disabled: !on, tabIndex: on ? undefined : -1, 'aria-hidden': on ? undefined : true });
+  // A click must not activate Yap Yap: the destination app has to keep the caret for paste.
+  const keepDestinationFocus = { onMouseDown: (event: { preventDefault: () => void }) => event.preventDefault() };
   const targets = hud.targets ?? [];
   const selectedTarget = hud.targetLanguage && targets.includes(hud.targetLanguage)
     ? hud.targetLanguage : targets[0] ?? 'English';
@@ -334,17 +336,17 @@ export function DictationHud({
         <section className="yy-hud-targets yy-hud-transform-picker" aria-label="Choose a transform">
           <header className="flex items-center justify-between gap-2 px-1.5 font-semibold">
             Transforms
-            <button type="button" className="yy-hud-icon" aria-label="Close transforms" onClick={onDismissResult}><X size={14} /></button>
+            <button type="button" className="yy-hud-icon" aria-label="Close transforms" onClick={onDismissResult} {...keepDestinationFocus}><X size={14} /></button>
           </header>
           {hud.transformChoices?.map(({ id, name }) => (
-            <button key={id} type="button" onClick={() => onApplyTransform?.(id)}>{name}</button>
+            <button key={id} type="button" onClick={() => onApplyTransform?.(id)} {...keepDestinationFocus}>{name}</button>
           ))}
         </section>
       )}
       {hud.status === 'processing' && hud.transformName && (
         <div className="yy-hud-mode yy-hud-translate">
           <span className="min-w-0 truncate">{hud.transformName}</span>
-          <button type="button" className="yy-hud-target" aria-label="Cancel transform" onClick={onCancel}><X size={12} /></button>
+          <button type="button" className="yy-hud-target" aria-label="Cancel transform" onClick={onCancel} {...keepDestinationFocus}><X size={12} /></button>
         </div>
       )}
       {hud.status === 'processing' && hud.busyNotice && (
@@ -372,7 +374,7 @@ export function DictationHud({
             ? { width: Math.max(THINKING_MIN_WIDTH, thinkingWordWidth + THINKING_PADDING) }
             : undefined}
         >
-          <button type="button" className="yy-hud-cancel" aria-label="Cancel recording" onClick={onCancel} {...reach(live)}>
+          <button type="button" className="yy-hud-cancel" aria-label="Cancel recording" onClick={onCancel} {...keepDestinationFocus} {...reach(live)}>
             <X size={16} aria-hidden="true" />
           </button>
           <div className="yy-hud-wave" aria-hidden="true">
@@ -389,13 +391,13 @@ export function DictationHud({
           </span>
           {/* The main action stays put; hovering it slides the other one out beside it. */}
           <div className="yy-hud-actions">
-            <button type="button" className="yy-hud-pause" aria-label="Pause recording" onClick={onPause} {...reach(recording)}>
+            <button type="button" className="yy-hud-pause" aria-label="Pause recording" onClick={onPause} {...keepDestinationFocus} {...reach(recording)}>
               <Pause size={15} aria-hidden="true" />
             </button>
-            <button type="button" className="yy-hud-confirm" aria-label="Finish recording" onClick={onStop} {...reach(live)}>
+            <button type="button" className="yy-hud-confirm" aria-label="Finish recording" onClick={onStop} {...keepDestinationFocus} {...reach(live)}>
               <Check size={17} aria-hidden="true" />
             </button>
-            <button type="button" className="yy-hud-resume" aria-label="Resume recording" onClick={onResume} {...reach(pill === 'paused')}>
+            <button type="button" className="yy-hud-resume" aria-label="Resume recording" onClick={onResume} {...keepDestinationFocus} {...reach(pill === 'paused')}>
               <Play size={15} aria-hidden="true" />
             </button>
           </div>
@@ -469,7 +471,7 @@ export function DictationHud({
         <section className="yy-hud-answer" aria-label="Ask anything result">
           <header className="yy-hud-answer-brand">
             <span><YapLogo className="size-5" />Yap Yap</span>
-            <button type="button" className="yy-hud-icon" aria-label="Close answer" onClick={onDismissResult}><X size={17} /></button>
+            <button type="button" className="yy-hud-icon" aria-label="Close answer" onClick={onDismissResult} onMouseDown={(event) => event.preventDefault()}><X size={17} /></button>
           </header>
           <div className="yy-hud-answer-body">
             {questionText && (

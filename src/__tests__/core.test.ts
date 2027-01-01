@@ -1231,6 +1231,9 @@ it('continues the text at the caret with matching spacing and capitalization', (
   expect(fitToSurroundingText('API keys are set.', 'the ')).toBe('API keys are set.');
   expect(fitToSurroundingText('Supabase handles auth.', 'because ', ['Supabase'])).toBe('Supabase handles auth.');
   expect(fitToSurroundingText('Alex agreed.', 'I asked Alex and ')).toBe('Alex agreed.');
+  expect(fitToSurroundingText('very', 'Hello ', [], 'brave world.')).toBe('very ');
+  expect(fitToSurroundingText('very', 'Hello ', [], ' world.')).toBe('very');
+  expect(fitToSurroundingText('Hello', '', [], 'brave')).toBe('Hello ');
 });
 it('remembers the category the model chose for an unrecognized destination', () => {
   const sample = (category: string) => ({ category, tone: 'Neutral', phrasing: 'Short' });

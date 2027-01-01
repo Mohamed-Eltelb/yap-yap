@@ -1046,7 +1046,7 @@ export function App() {
         // An Ask answer is copied without the Markdown its card renders.
         // A rewrite pastes as the model wrote it: the selection may itself be Markdown.
         const delivered = mode === 'dictate' && appState.settings.smartCleanup && !startsWithSnippet
-          ? fitToSurroundingText(finalText, destination?.textBefore, dictWords)
+          ? fitToSurroundingText(finalText, destination?.textBefore, dictWords, destination?.textAfter)
           : mode === 'ask' && !replaceSelection ? answerAsPlainText(finalText) : finalText;
         if (dropped()) return;
         ownDeliveriesRef.current = [delivered, ...ownDeliveriesRef.current].slice(0, 30);

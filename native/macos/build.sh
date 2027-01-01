@@ -6,3 +6,6 @@ mkdir -p build
 clang -dynamiclib -arch arm64 -O2 -Wall -Werror -mmacosx-version-min=13.0 \
   -framework ApplicationServices -framework Carbon -framework CoreFoundation \
   -o build/yapyap-keys.dylib keyhook.c
+clang -dynamiclib -arch arm64 -O2 -Wall -Werror -fobjc-arc -mmacosx-version-min=13.0 \
+  -framework ApplicationServices -framework AppKit -framework CoreFoundation \
+  -o build/yapyap-ax.dylib axselection.m
