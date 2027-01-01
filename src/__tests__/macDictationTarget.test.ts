@@ -9,8 +9,13 @@ it('treats Electron and Yap Yap as the app itself', () => {
 
 it('remembers the destination app when dictation starts', () => {
   expect(rememberMacDictationTarget('TextEdit')).toBe('TextEdit');
-  expect(rememberMacDictationTarget('Electron', 'TextEdit')).toBe('TextEdit');
-  expect(rememberMacDictationTarget(undefined, 'Notes')).toBe('Notes');
+  expect(rememberMacDictationTarget('Notes')).toBe('Notes');
+});
+
+it('clears a previous destination when the new session starts in Yap Yap', () => {
+  expect(rememberMacDictationTarget('Electron')).toBeUndefined();
+  expect(rememberMacDictationTarget('Yap Yap')).toBeUndefined();
+  expect(rememberMacDictationTarget(undefined)).toBeUndefined();
 });
 
 it('restores the destination only after a HUD click focuses Yap Yap', () => {

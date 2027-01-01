@@ -189,6 +189,7 @@ function isMainWindowFocused(): boolean {
 }
 
 let macDictationTarget: string | undefined;
+let macDictationTargetCapture: Promise<void> | undefined;
 
 function macFrontmostApp(): Promise<string | undefined> {
   if (process.platform !== 'darwin') return Promise.resolve(undefined);
@@ -200,11 +201,12 @@ function macFrontmostApp(): Promise<string | undefined> {
 }
 
 async function rememberMacFrontmostApp(): Promise<void> {
-  macDictationTarget = rememberMacDictationTarget(await macFrontmostApp(), macDictationTarget);
+  macDictationTarget = rememberMacDictationTarget(await macFrontmostApp());
 }
 
 async function restoreMacDictationTarget(): Promise<void> {
   if (process.platform !== 'darwin') return;
+  await macDictationTargetCapture;
   const frontmost = await macFrontmostApp();
   if (!shouldRestoreMacDictationTarget(frontmost, macDictationTarget) || !macDictationTarget) return;
   const target = macDictationTarget;
@@ -1640,7 +1642,7 @@ app.whenReady().then(() => {
     if (payload.show && !hudWindow) createHudWindow();
     updateHudWindow();
     syncEscapeCancel();
-    if (started) void rememberMacFrontmostApp();
+    if (started) macDictationTargetCapture = rememberMacFrontmostApp();
   });
 
   ipcMain.on('hud:ready', (event) => {

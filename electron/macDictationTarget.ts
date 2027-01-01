@@ -5,9 +5,9 @@ export function isOwnMacApp(name: string | undefined): boolean {
   return Boolean(name && OWN_APPS.has(name));
 }
 
-/** Keep the app that was frontmost when dictation started, unless that app is Yap Yap itself. */
-export function rememberMacDictationTarget(frontmost: string | undefined, current?: string): string | undefined {
-  if (!frontmost || isOwnMacApp(frontmost)) return current;
+/** Remember the app that was frontmost when this dictation started. A Yap Yap session clears any earlier target. */
+export function rememberMacDictationTarget(frontmost: string | undefined): string | undefined {
+  if (!frontmost || isOwnMacApp(frontmost)) return undefined;
   return frontmost;
 }
 
