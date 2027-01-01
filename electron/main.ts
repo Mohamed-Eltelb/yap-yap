@@ -85,6 +85,7 @@ import { macFocusProbe, macProbe, macReplaceProbe, parseMacContext } from './mac
 import { rememberMacDictationTarget, shouldRememberMacTarget, shouldRestoreMacDictationTarget } from './macDictationTarget';
 import { hudWindowOptions } from './hudWindow';
 import { copyMacSelectedText } from './macSelectionCopy';
+import { readMacMarkerSelection } from './macMarkerSelection';
 import { plainTextFromClipboardSnapshot, writeLinuxClipboardText } from './linuxClipboard';
 import { writeX11Clipboard } from './linuxRichClipboard';
 import { preventSwayHudActivation, SWAY_HUD_TITLE } from './swayFocus';
@@ -1609,7 +1610,9 @@ app.whenReady().then(() => {
     }
     if (process.platform === 'darwin') {
       const read = await readMacSelection();
-      if (read.selection || read.password || allowCopy !== true) return read.selection;
+      if (read.selection || read.password) return read.selection;
+      const marked = readMacMarkerSelection();
+      if (marked.selection || marked.password || allowCopy !== true) return marked.selection;
       return copyMacSelectedText({
         frontmost: macFrontmostApp,
         readClipboard: () => clipboard.readText(),
