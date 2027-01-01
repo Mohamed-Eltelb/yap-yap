@@ -84,7 +84,9 @@ function findSelectedElement(element, depth) {
   var role = read('AXRole');
   if (role === 'AXSecureTextField' || read('AXSubrole') === 'AXSecureTextField') return depth === 0 ? 'password' : null;
   var selected = read('AXSelectedText');
-  if (typeof selected === 'string' && selected) return element;
+  // A web area can stay focused while an unfocused child keeps an old highlight.
+  // Only the focused field's selection is the one the user is acting on.
+  if (typeof selected === 'string' && selected && (depth === 0 || read('AXFocused') === true)) return element;
   var children = childrenOf(element);
   if (!children || !children.length) return null;
   for (var i = 0; i < children.length && i < 40; i++) {

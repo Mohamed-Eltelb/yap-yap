@@ -201,14 +201,24 @@ describe('Selected text probe', () => {
     expect(read({ field: { ...field, AXSelectedTextRange: undefined } }).macTarget).toBeUndefined();
   });
 
-  it('reads a selection from a child when the focused web area has none', () => {
-    const child = { AXRole: 'AXTextArea', AXSelectedText: 'brave', AXPosition: [28, 170], AXSize: [309, 58], AXSelectedTextRange: [7, 11] };
+  it('reads a selection from a focused child when the focused web area has none', () => {
+    const child = { AXRole: 'AXTextArea', AXFocused: true, AXSelectedText: 'brave', AXPosition: [28, 170], AXSize: [309, 58], AXSelectedTextRange: [7, 11] };
     const output = runProbe('selection', {
       app: 'Safari',
       field: { AXRole: 'AXWebArea', AXSelectedText: '', AXChildren: [child] },
       window: { AXTitle: 'page', AXPosition: [20, 30], AXSize: [1240, 699] },
     });
     expect(JSON.parse(output)).toMatchObject({ text: 'brave', editable: true });
+  });
+
+  it('ignores a leftover child selection when the page itself is focused', () => {
+    const child = { AXRole: 'AXTextArea', AXFocused: false, AXSelectedText: 'This is a bad sentence.', AXPosition: [28, 170], AXSize: [309, 58], AXSelectedTextRange: [1, 23] };
+    const output = runProbe('selection', {
+      app: 'Safari',
+      field: { AXRole: 'AXWebArea', AXSelectedText: '', AXChildren: [child] },
+      window: { AXTitle: 'page', AXPosition: [20, 30], AXSize: [1240, 699] },
+    });
+    expect(JSON.parse(output)).toEqual({});
   });
 
   it('reads the selection in read-only and editable text', () => {
