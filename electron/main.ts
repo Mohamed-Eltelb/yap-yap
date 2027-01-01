@@ -80,7 +80,12 @@ import {
   reconcileWindowsMinimizeFocus,
   reconcileWindowsShowFocus,
 } from './windowFocus';
-import { captureDictationContext, captureSelection, insertWaylandText, isWayland, linuxPasteTarget, linuxPrimaryStamp, readFocusedField, stopDictationContext, warmDictationContext, x11ActiveWindow, type SelectedText } from './dictationContext';
+import { captureDictationContext, captureSelection, insertWaylandText, isWayland, linuxPasteTarget, linuxPrimaryStamp, readFocusedField, readMacSelection, stopDictationContext, warmDictationContext, x11ActiveWindow, type SelectedText } from './dictationContext';
+import { macFocusProbe, macProbe, macReplaceProbe, parseMacContext } from './macContext';
+import { rememberMacDictationTarget, shouldRememberMacTarget, shouldRestoreMacDictationTarget } from './macDictationTarget';
+import { hudWindowOptions } from './hudWindow';
+import { copyMacSelectedText } from './macSelectionCopy';
+import { readMacMarkerSelection } from './macMarkerSelection';
 import { plainTextFromClipboardSnapshot, writeLinuxClipboardText } from './linuxClipboard';
 import { writeX11Clipboard } from './linuxRichClipboard';
 import { preventSwayHudActivation, SWAY_HUD_TITLE } from './swayFocus';
@@ -184,6 +189,37 @@ function applyAppearance(appearance: Appearance) {
 
 function isMainWindowFocused(): boolean {
   return isWindowActuallyFocused(mainWindow);
+}
+
+let macDictationTarget: string | undefined;
+let macDictationTargetCapture: Promise<void> | undefined;
+
+function macFrontmostApp(): Promise<string | undefined> {
+  if (process.platform !== 'darwin') return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    execFile('osascript', ['-l', 'JavaScript', '-e', macProbe('context')], { timeout: 1500 }, (error, stdout) => {
+      resolve(error ? undefined : parseMacContext(stdout.trim())?.application);
+    });
+  });
+}
+
+async function rememberMacFrontmostApp(): Promise<void> {
+  macDictationTarget = rememberMacDictationTarget(await macFrontmostApp());
+}
+
+async function restoreMacDictationTarget(): Promise<void> {
+  if (process.platform !== 'darwin') return;
+  await macDictationTargetCapture;
+  const frontmost = await macFrontmostApp();
+  if (!shouldRestoreMacDictationTarget(frontmost, macDictationTarget) || !macDictationTarget) return;
+  const target = macDictationTarget;
+  await new Promise<void>((resolve) => {
+    execFile('osascript', ['-e', `tell application ${JSON.stringify(target)} to activate`], { timeout: 1500 }, () => resolve());
+  });
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (await macFrontmostApp() === target) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
 }
 
 function showMainWindow(focus = false): void {
@@ -336,11 +372,10 @@ function newHudWindow(): BrowserWindow {
     alwaysOnTop: true,
     resizable: false,
     skipTaskbar: true,
-    focusable: false,
+    ...hudWindowOptions(process.platform),
     ...(swayHud ? { title: SWAY_HUD_TITLE } : {}),
     // A macOS panel floats over full-screen apps and shows on every Space (desktop), and
     // never activates Yap Yap, so the app being dictated into keeps focus.
-    ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1469,8 +1504,9 @@ app.whenReady().then(() => {
   ipcMain.handle('selection:replace', async (
     event, selection: SelectedText, text: string, keepOnClipboard?: boolean, allowCopy?: boolean,
   ): Promise<RewritePasteResult> => {
-    if (event.sender !== mainWindow?.webContents || isMainWindowFocused()
-      || !selection || typeof text !== 'string' || !text) return 'not-sent';
+    if (event.sender !== mainWindow?.webContents || !selection || typeof text !== 'string' || !text) return 'not-sent';
+    await restoreMacDictationTarget();
+    if (isMainWindowFocused()) return 'not-sent';
     if (isWayland) {
       if (selection.truncated || selection.editable !== true || !selection.text || !selection.linuxTarget) return 'not-sent';
       // The same focused field must still contain the selection when the probe edits it.
@@ -1481,6 +1517,18 @@ app.whenReady().then(() => {
     if (process.platform === 'darwin') {
       const target = selection.macTarget;
       if (!target || selection.truncated || selection.editable !== true) return 'not-sent';
+      const rewritten = await new Promise<string>((resolve) => {
+        execFile('osascript', ['-l', 'JavaScript', '-e', macReplaceProbe(target, selection.text, text)], { timeout: 3000 }, (error, stdout) => {
+          resolve(error ? 'not-sent' : stdout.trim());
+        });
+      });
+      if (rewritten === 'confirmed') {
+        if (keepOnClipboard === true) await writeClipboardText(text).catch(console.warn);
+        return 'confirmed';
+      }
+      await new Promise<void>((resolve) => {
+        execFile('osascript', ['-l', 'JavaScript', '-e', macFocusProbe(target)], { timeout: 2000 }, () => resolve());
+      });
       const verifyTarget = async () => {
         if (isMainWindowFocused()) return false;
         const now = await captureSelection();
@@ -1508,6 +1556,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('clipboard:paste', async (event, text: string, keepOnClipboard?: boolean) => {
     if (event.sender !== mainWindow?.webContents || typeof text !== 'string' || !text) return false;
+    await restoreMacDictationTarget();
     if (isWayland) {
       const inserted = await withWaylandTarget(async () => {
         if (!mainWindow || isMainWindowFocused()) return false;
@@ -1544,17 +1593,35 @@ app.whenReady().then(() => {
   ipcMain.on('clipboard:prepare-paste', (event) => {
     if (event.sender === mainWindow?.webContents && process.platform === 'win32') prepareWindowsPaste();
   });
-  ipcMain.handle('dictation:capture-context', (event) => {
-    if (event.sender !== mainWindow?.webContents || isMainWindowFocused()) return;
+  ipcMain.handle('dictation:capture-context', async (event) => {
+    if (event.sender !== mainWindow?.webContents) return;
+    await restoreMacDictationTarget();
+    if (isMainWindowFocused()) return;
     if (win32Available() && isOwnProcessWindow(foregroundWindow())) return;
     return withWaylandTarget(captureDictationContext);
   });
   // Text selected in another app, for Ask anything and Transforms.
   ipcMain.handle('selection:capture', async (event, allowCopy?: boolean, retryEditorCopy?: boolean, trackSelectionStart?: boolean) => {
     if (event.sender !== mainWindow?.webContents) return;
+    await restoreMacDictationTarget();
     if (isMainWindowFocused()) {
       selectionLog().info('capture skipped: mainWindow is focused');
       return;
+    }
+    if (process.platform === 'darwin') {
+      const read = await readMacSelection();
+      if (read.selection || read.password) return read.selection;
+      const marked = readMacMarkerSelection();
+      if (marked.selection || marked.password || allowCopy !== true) return marked.selection;
+      return copyMacSelectedText({
+        frontmost: macFrontmostApp,
+        readClipboard: () => clipboard.readText(),
+        writeClipboard: (text) => clipboard.writeText(text),
+        sendCopy: () => new Promise((resolve) => {
+          execFile('osascript', ['-e', 'tell application "System Events" to keystroke "c" using command down'], { timeout: 2000 }, () => resolve());
+        }),
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      });
     }
     if (isWayland) return withWaylandTarget(() => captureSelection());
     if (process.platform === 'linux' && allowCopy === true) {
@@ -1601,10 +1668,12 @@ app.whenReady().then(() => {
 
   ipcMain.on('hud:toggle', (event, payload: typeof hudPayload) => {
     if (event.sender !== mainWindow?.webContents) return;
+    const started = shouldRememberMacTarget(hudPayload.state?.status, payload.state?.status, payload.state?.transformName);
     hudPayload = payload;
     if (payload.show && !hudWindow) createHudWindow();
     updateHudWindow();
     syncEscapeCancel();
+    if (started) macDictationTargetCapture = rememberMacFrontmostApp();
   });
 
   ipcMain.on('hud:ready', (event) => {
@@ -1687,6 +1756,7 @@ app.whenReady().then(() => {
 
   ipcMain.on('hud:action', async (event, action: HudAction) => {
     if (event.sender !== hudWindow?.webContents) return;
+    if (action.type === 'stop' || action.type === 'paste-result') await restoreMacDictationTarget();
     if (action.type === 'copy' && typeof action.text === 'string') {
       await writeClipboardText(action.text).catch(console.warn);
       return;

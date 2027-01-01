@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { FocusedField } from './pasteCorrections';
-import { macProbe, parseMacContext, parseMacField } from './macContext';
+import { macProbe, parseMacCaret, parseMacContext, parseMacField } from './macContext';
 import { linuxContextProbe, linuxPrimaryStampProbe } from './linuxContext';
 import { SELECTION_LIMIT } from './selectionLimit';
 import { readNativeSelection } from './nativeSelection';
@@ -487,7 +487,15 @@ export async function captureDictationContext(): Promise<DictationContext | unde
     const mac = parseMacContext(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('context')]));
     if (!mac) return;
     const domain = browserDomain(mac.address);
-    return domain ? { application: mac.application, domain } : { application: mac.application };
+    const caret = parseMacCaret(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('caret')], 1 << 20));
+    return {
+      application: mac.application,
+      ...(domain ? { domain } : {}),
+      ...(caret ? {
+        textBefore: nearbyText(caret.textBefore, 'before') ?? '',
+        textAfter: nearbyText(caret.textAfter, 'after') ?? '',
+      } : {}),
+    };
   }
 
   if (process.platform !== 'linux') return;
@@ -526,6 +534,21 @@ function parseJson(output: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** Accessibility read of the Mac selection, including a password field that must never be copied. */
+export async function readMacSelection(): Promise<{ selection?: SelectedText; password: boolean }> {
+  const data = parseJson(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('selection')], 1 << 20, 3000));
+  if (data && typeof data === 'object' && (data as { password?: unknown }).password === true) {
+    return { password: true };
+  }
+  const found = parseSelection(data);
+  if (found?.editable) {
+    const target = (data as { macTarget?: unknown }).macTarget;
+    if (typeof target === 'string' && target) found.macTarget = target;
+    else found.editable = false;
+  }
+  return { selection: found, password: false };
 }
 
 /**
@@ -589,14 +612,7 @@ export async function captureSelection(
     };
   }
   if (process.platform === 'darwin') {
-    const data = parseJson(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('selection')], 1 << 20, 3000));
-    const found = parseSelection(data);
-    if (found?.editable) {
-      const target = (data as { macTarget?: unknown }).macTarget;
-      if (typeof target === 'string' && target) found.macTarget = target;
-      else found.editable = false;
-    }
-    return found;
+    return (await readMacSelection()).selection;
   }
   if (process.platform !== 'linux') return;
   const pid = isWayland ? '0' : await linuxForegroundPid() ?? '0';

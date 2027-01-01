@@ -49,6 +49,9 @@ jobs:
           helper="$mount/Yap Yap.app/Contents/Resources/yapyap-keys.dylib"
           test -f "$helper"
           lipo "$helper" -verify_arch arm64
+          selection="$mount/Yap Yap.app/Contents/Resources/yapyap-ax.dylib"
+          test -f "$selection"
+          lipo "$selection" -verify_arch arm64
           # An invalid signature makes macOS call a downloaded app "damaged".
           codesign --verify --deep --strict --verbose=2 "$mount/Yap Yap.app"
           "$mount/Yap Yap.app/Contents/MacOS/Yap Yap" >"$RUNNER_TEMP/app.log" 2>&1 &

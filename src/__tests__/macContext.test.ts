@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MAC_FIELD_LIMIT, macProbe, parseMacContext, parseMacField } from '../../electron/macContext';
+import { MAC_FIELD_LIMIT, macProbe, parseMacCaret, parseMacContext, parseMacField } from '../../electron/macContext';
 import { SELECTION_LIMIT, browserDomain, nearbyText, parseSelection } from '../../electron/dictationContext';
 
 type Attributes = Record<string, unknown>;
 
 /** Runs the probe script against a fake System Events and fake browsers. */
-function runProbe(command: 'context' | 'field' | 'selection', {
+function runProbe(command: 'context' | 'field' | 'selection' | 'caret', {
   app, address, field, pid = 4242, window, writable = true, launched = [] as string[], switches = {} as Attributes, writes = [] as string[], hiddenUntilSwitched,
 }: {
   app?: string; address?: string; field?: Attributes; pid?: number; window?: Attributes; writable?: boolean; launched?: string[];
@@ -16,16 +16,21 @@ function runProbe(command: 'context' | 'field' | 'selection', {
   /** The focused element shows up only once this switch is on, and a few reads later. */
   hiddenUntilSwitched?: string;
 }) {
-  const withAttributes = (values: Attributes) => ({
-    attributes: { byName: (name: string) => ({
-      value: () => { if (!(name in values)) throw new Error('no attribute'); return values[name]; },
-      settable: () => writable && name === 'AXSelectedText',
-    }) },
-  });
-  const element = field && withAttributes({
-    ...field,
-    ...(window ? { AXWindow: withAttributes(window) } : {}),
-  });
+  const withAttributes = (values: Attributes): { attributes: { byName: (name: string) => { value: () => unknown; settable: () => boolean } } } => {
+    const kids = values.AXChildren ?? values.children;
+    const wrapped: Attributes = {
+      ...values,
+      ...(Array.isArray(kids) ? { AXChildren: kids.map((child) => withAttributes(child as Attributes)) } : {}),
+      ...(window && values === field ? { AXWindow: withAttributes(window) } : {}),
+    };
+    return {
+      attributes: { byName: (name: string) => ({
+        value: () => { if (!(name in wrapped)) throw new Error('no attribute'); return wrapped[name]; },
+        settable: () => writable && name === 'AXSelectedText',
+      }) },
+    };
+  };
+  const element = field && withAttributes(field);
   let readsSinceSwitch = 0;
   const focused = () => {
     if (!hiddenUntilSwitched) return element;
@@ -119,6 +124,40 @@ describe('Mac focused field probe', () => {
   });
 });
 
+describe('Mac caret probe', () => {
+  it('reads the text on both sides of a TextEdit caret', () => {
+    // System Events reports an empty TextEdit selection as [caret + 1, caret].
+    const output = runProbe('caret', {
+      app: 'TextEdit',
+      field: { AXRole: 'AXTextArea', AXValue: 'Please send the weekly report to the design team before Friday.', AXSelectedText: '', AXSelectedTextRange: [64, 63] },
+    });
+    expect(parseMacCaret(output)).toEqual({
+      textBefore: 'Please send the weekly report to the design team before Friday.',
+      textAfter: '',
+    });
+  });
+
+  it('reads a caret in the middle of the field', () => {
+    const output = runProbe('caret', {
+      app: 'TextEdit',
+      field: { AXRole: 'AXTextArea', AXValue: 'Hello.x', AXSelectedText: '', AXSelectedTextRange: [7, 6] },
+    });
+    expect(parseMacCaret(output)).toEqual({ textBefore: 'Hello.', textAfter: 'x' });
+  });
+
+  it('treats a selection as the insertion point', () => {
+    const output = runProbe('caret', {
+      app: 'TextEdit',
+      field: { AXRole: 'AXTextArea', AXValue: 'Hello.x', AXSelectedText: 'x', AXSelectedTextRange: [7, 7] },
+    });
+    expect(parseMacCaret(output)).toEqual({ textBefore: 'Hello.', textAfter: '' });
+  });
+
+  it('never reads a password field', () => {
+    expect(runProbe('caret', { app: 'Safari', field: { AXRole: 'AXSecureTextField', AXValue: 'hunter2', AXSelectedTextRange: [1, 0] } })).toBe('{}');
+  });
+});
+
 describe('text beside the caret', () => {
   const mark = String.fromCharCode(0xfffc);
   it('stops at the nearest embedded element, so page toolbars never count as writing', () => {
@@ -162,6 +201,26 @@ describe('Selected text probe', () => {
     expect(read({ field: { ...field, AXSelectedTextRange: undefined } }).macTarget).toBeUndefined();
   });
 
+  it('reads a selection from a focused child when the focused web area has none', () => {
+    const child = { AXRole: 'AXTextArea', AXFocused: true, AXSelectedText: 'brave', AXPosition: [28, 170], AXSize: [309, 58], AXSelectedTextRange: [7, 11] };
+    const output = runProbe('selection', {
+      app: 'Safari',
+      field: { AXRole: 'AXWebArea', AXSelectedText: '', AXChildren: [child] },
+      window: { AXTitle: 'page', AXPosition: [20, 30], AXSize: [1240, 699] },
+    });
+    expect(JSON.parse(output)).toMatchObject({ text: 'brave', editable: true });
+  });
+
+  it('ignores a leftover child selection when the page itself is focused', () => {
+    const child = { AXRole: 'AXTextArea', AXFocused: false, AXSelectedText: 'This is a bad sentence.', AXPosition: [28, 170], AXSize: [309, 58], AXSelectedTextRange: [1, 23] };
+    const output = runProbe('selection', {
+      app: 'Safari',
+      field: { AXRole: 'AXWebArea', AXSelectedText: '', AXChildren: [child] },
+      window: { AXTitle: 'page', AXPosition: [20, 30], AXSize: [1240, 699] },
+    });
+    expect(JSON.parse(output)).toEqual({});
+  });
+
   it('reads the selection in read-only and editable text', () => {
     expect(selection({ AXRole: 'AXWebArea', AXSelectedText: 'Quarterly sales rose.' }))
       .toEqual({ text: 'Quarterly sales rose.', truncated: false, editable: false });
@@ -173,6 +232,7 @@ describe('Selected text probe', () => {
     expect(selection({ AXRole: 'AXTextArea', AXSelectedText: '' })).toBeUndefined();
     expect(selection({ AXRole: 'AXTextArea' })).toBeUndefined();
     expect(selection({ AXRole: 'AXSecureTextField', AXSelectedText: 'hunter2' })).toBeUndefined();
+    expect(JSON.parse(runProbe('selection', { app: 'Safari', field: { AXRole: 'AXSecureTextField', AXSelectedText: 'hunter2' } }))).toEqual({ password: true });
   });
 
   it('cuts a long selection and says so', () => {

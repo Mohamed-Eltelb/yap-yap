@@ -120,6 +120,10 @@
         {
           "from": "native/macos/build/yapyap-keys.dylib",
           "to": "yapyap-keys.dylib"
+        },
+        {
+          "from": "native/macos/build/yapyap-ax.dylib",
+          "to": "yapyap-ax.dylib"
         }
       ],
       "entitlements": "build/entitlements.mac.plist",

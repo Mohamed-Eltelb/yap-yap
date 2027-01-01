@@ -173,21 +173,35 @@ export function buildSourceCategories(items: readonly Pick<HistoryItem, 'writing
 }
 
 /**
- * Makes dictated text continue what is already at the caret: a leading space when needed and
- * a lowercase first letter mid-sentence. Runs on the device, with or without an AI provider.
+ * Makes dictated text continue what is already at the caret: a leading space when needed,
+ * a lowercase first letter mid-sentence, and a trailing space before the following word.
+ * Runs on the device, with or without an AI provider.
  */
-export function fitToSurroundingText(text: string, before: string | undefined, properNouns: readonly string[] = []): string {
+export function fitToSurroundingText(
+  text: string,
+  before: string | undefined,
+  properNouns: readonly string[] = [],
+  after?: string,
+): string {
+  if (!text) return text;
   const line = before?.replace(/\r/g, '').split('\n').pop() ?? '';
-  if (!text || !line.trim()) return text;
-  const lead = /[\s(\[{“‘]$/u.test(line) ? '' : ' ';
-  if (/[.!?…。！？]["')\]”’]*\s*$/u.test(line)) return lead + text;
-  const first = text.match(/^\p{L}[\p{L}\p{M}'’-]*/u)?.[0];
-  const keepCapital = !first
-    || /^I(?:['’]|$)/.test(first)
-    || /^\p{Lu}{2,}/u.test(first)
-    || isWrittenMidSentence(first, before!)
-    || properNouns.some((noun) => noun.split(/\s+/)[0] === first);
-  return lead + (keepCapital ? text : text[0].toLocaleLowerCase() + text.slice(1));
+  let fitted = text;
+  if (line.trim()) {
+    const lead = /[\s(\[{“‘]$/u.test(line) ? '' : ' ';
+    if (/[.!?…。！？]["')\]”’]*\s*$/u.test(line)) fitted = lead + text;
+    else {
+      const first = text.match(/^\p{L}[\p{L}\p{M}'’-]*/u)?.[0];
+      const keepCapital = !first
+        || /^I(?:['’]|$)/.test(first)
+        || /^\p{Lu}{2,}/u.test(first)
+        || isWrittenMidSentence(first, before!)
+        || properNouns.some((noun) => noun.split(/\s+/)[0] === first);
+      fitted = lead + (keepCapital ? text : text[0].toLocaleLowerCase() + text.slice(1));
+    }
+  }
+  const following = after?.replace(/\r/g, '') ?? '';
+  if (following && !/\s$/u.test(fitted) && /^[\p{L}\p{N}]/u.test(following)) return `${fitted} `;
+  return fitted;
 }
 
 /**
