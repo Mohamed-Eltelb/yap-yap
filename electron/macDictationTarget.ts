@@ -14,3 +14,10 @@ export function rememberMacDictationTarget(frontmost: string | undefined): strin
 export function shouldRestoreMacDictationTarget(frontmost: string | undefined, target: string | undefined): boolean {
   return Boolean(target && isOwnMacApp(frontmost) && !isOwnMacApp(target));
 }
+
+/** Remember the destination when dictation or a transform starts, before a HUD click can focus Yap Yap. */
+export function shouldRememberMacTarget(previous: string | undefined, next: string | undefined, transformName?: string): boolean {
+  if (next === 'recording' && previous !== 'recording') return true;
+  if (next === 'transform-picker' && previous !== 'transform-picker') return true;
+  return next === 'processing' && Boolean(transformName) && previous !== 'processing' && previous !== 'transform-picker';
+}

@@ -336,17 +336,17 @@ export function DictationHud({
         <section className="yy-hud-targets yy-hud-transform-picker" aria-label="Choose a transform">
           <header className="flex items-center justify-between gap-2 px-1.5 font-semibold">
             Transforms
-            <button type="button" className="yy-hud-icon" aria-label="Close transforms" onClick={onDismissResult}><X size={14} /></button>
+            <button type="button" className="yy-hud-icon" aria-label="Close transforms" onClick={onDismissResult} {...keepDestinationFocus}><X size={14} /></button>
           </header>
           {hud.transformChoices?.map(({ id, name }) => (
-            <button key={id} type="button" onClick={() => onApplyTransform?.(id)}>{name}</button>
+            <button key={id} type="button" onClick={() => onApplyTransform?.(id)} {...keepDestinationFocus}>{name}</button>
           ))}
         </section>
       )}
       {hud.status === 'processing' && hud.transformName && (
         <div className="yy-hud-mode yy-hud-translate">
           <span className="min-w-0 truncate">{hud.transformName}</span>
-          <button type="button" className="yy-hud-target" aria-label="Cancel transform" onClick={onCancel}><X size={12} /></button>
+          <button type="button" className="yy-hud-target" aria-label="Cancel transform" onClick={onCancel} {...keepDestinationFocus}><X size={12} /></button>
         </div>
       )}
       {hud.status === 'processing' && hud.busyNotice && (

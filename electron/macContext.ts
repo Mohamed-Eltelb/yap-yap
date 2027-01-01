@@ -67,15 +67,44 @@ function selectionTarget(process, element, role) {
   ]);
 }
 
+function childrenOf(element) {
+  try {
+    var listed = element.attributes.byName('AXChildren').value();
+    if (listed && listed.length) return listed;
+  } catch (error) {}
+  try { return element.uiElements(); } catch (error) { return []; }
+}
+
+// Safari and Notes often focus the web area while the selection lives on a child field.
+function findSelectedElement(element, depth) {
+  if (!element || depth > 6) return null;
+  var read = function (name) {
+    try { return element.attributes.byName(name).value(); } catch (error) { return undefined; }
+  };
+  var role = read('AXRole');
+  if (role === 'AXSecureTextField' || read('AXSubrole') === 'AXSecureTextField') return depth === 0 ? 'password' : null;
+  var selected = read('AXSelectedText');
+  if (typeof selected === 'string' && selected) return element;
+  var children = childrenOf(element);
+  if (!children || !children.length) return null;
+  for (var i = 0; i < children.length && i < 40; i++) {
+    var found = findSelectedElement(children[i], depth + 1);
+    if (found && found !== 'password') return found;
+  }
+  return null;
+}
+
 // The focused element's selection as JSON, '{}' when there is none, or 'password'.
 function readSelection(process) {
   try {
-    var element = process.attributes.byName('AXFocusedUIElement').value();
+    var focused = process.attributes.byName('AXFocusedUIElement').value();
+    var element = findSelectedElement(focused, 0);
+    if (element === 'password') return 'password';
+    if (!element) return '{}';
     var read = function (name) {
       try { return element.attributes.byName(name).value(); } catch (error) { return undefined; }
     };
     var role = read('AXRole');
-    if (role === 'AXSecureTextField' || read('AXSubrole') === 'AXSecureTextField') return 'password';
     var selected = read('AXSelectedText');
     if (typeof selected !== 'string' || !selected) return '{}';
     var editable = (role === 'AXTextField' || role === 'AXTextArea' || role === 'AXComboBox')
@@ -159,7 +188,7 @@ function run() {
     if (switched && flag === 'AXEnhancedUserInterface') {
       try { process.attributes.byName(flag).value = false; } catch (error) {}
     }
-    return found === 'password' ? '{}' : found;
+    return found === 'password' ? '{"password":true}' : found;
   }
   try {
     var element = process.attributes.byName('AXFocusedUIElement').value();
@@ -226,6 +255,196 @@ export function parseMacCaret(output: string): { textBefore: string; textAfter: 
   if (offset === undefined) return undefined;
   const afterStart = offset + selected.length;
   return { textBefore: data.text.slice(0, offset), textAfter: data.text.slice(afterStart) };
+}
+
+export interface MacTarget {
+  pid: number;
+  windowId: string | null;
+  title: string | null;
+  document: string | null;
+  windowPosition: [number, number] | null;
+  windowSize: [number, number] | null;
+  role: string;
+  fieldId: string | null;
+  description: string | null;
+  fieldPosition: [number, number] | null;
+  fieldSize: [number, number] | null;
+  range: [number, number];
+}
+
+const pairOf = (value: unknown): [number, number] | null =>
+  Array.isArray(value) && value.length === 2 && value.every((part) => typeof part === 'number' && Number.isFinite(part))
+    ? [value[0], value[1]] : null;
+
+/** Field identity saved with a Mac selection, for a later replace. */
+export function parseMacTarget(raw: string): MacTarget | undefined {
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (!Array.isArray(data) || data.length !== 12) return undefined;
+    const [pid, windowId, title, document, windowPosition, windowSize, role, fieldId, description, fieldPosition, fieldSize, range] = data;
+    const parsedRange = pairOf(range);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || typeof role !== 'string' || !role || !parsedRange) return undefined;
+    return {
+      pid,
+      windowId: typeof windowId === 'string' ? windowId : null,
+      title: typeof title === 'string' ? title : null,
+      document: typeof document === 'string' ? document : null,
+      windowPosition: pairOf(windowPosition),
+      windowSize: pairOf(windowSize),
+      role,
+      fieldId: typeof fieldId === 'string' ? fieldId : null,
+      description: typeof description === 'string' ? description : null,
+      fieldPosition: pairOf(fieldPosition),
+      fieldSize: pairOf(fieldSize),
+      range: parsedRange,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Replaces the captured selection in its original field. A HUD click can clear the highlight,
+ * so the original text is rewritten when it still occurs exactly once in that field.
+ */
+export function macReplaceProbe(target: string, original: string, rewrite: string): string {
+  return `
+function readAttribute(element, name) {
+  try { return element.attributes.byName(name).value(); } catch (error) { return undefined; }
+}
+function pair(value) {
+  return Array.isArray(value) && value.length === 2 && value.every(Number.isFinite) ? value : null;
+}
+function readString(element, name) {
+  var value = readAttribute(element, name);
+  return typeof value === 'string' ? value : null;
+}
+function samePair(left, right) {
+  return left && right && left[0] === right[0] && left[1] === right[1];
+}
+function childrenOf(element) {
+  try {
+    var listed = element.attributes.byName('AXChildren').value();
+    if (listed && listed.length) return listed;
+  } catch (error) {}
+  try { return element.uiElements(); } catch (error) { return []; }
+}
+function matchesField(element, target) {
+  if (readString(element, 'AXRole') !== target.role) return false;
+  if (target.fieldId && readString(element, 'AXIdentifier') !== target.fieldId) return false;
+  if (target.fieldPosition && !samePair(pair(readAttribute(element, 'AXPosition')), target.fieldPosition)) return false;
+  if (target.fieldSize && !samePair(pair(readAttribute(element, 'AXSize')), target.fieldSize)) return false;
+  return true;
+}
+function findField(element, target, depth) {
+  if (!element || depth > 8) return null;
+  if (matchesField(element, target)) return element;
+  var children = childrenOf(element) || [];
+  for (var i = 0; i < children.length && i < 40; i++) {
+    var found = findField(children[i], target, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+function countOccurrences(text, needle) {
+  if (!needle) return 0;
+  var count = 0;
+  var from = 0;
+  while (from <= text.length) {
+    var at = text.indexOf(needle, from);
+    if (at < 0) break;
+    count += 1;
+    from = at + needle.length;
+  }
+  return count;
+}
+function run() {
+  var target = ${JSON.stringify(parseMacTarget(target) ?? null)};
+  var original = ${JSON.stringify(original)};
+  var rewrite = ${JSON.stringify(rewrite)};
+  if (!target || !original || !rewrite) return 'not-sent';
+  try {
+    var processes = Application('System Events').processes.whose({ unixId: target.pid });
+    var process = processes[0];
+    if (!process) return 'not-sent';
+    var window = readAttribute(process, 'AXFocusedWindow');
+    var field = null;
+    try { field = findField(readAttribute(process, 'AXFocusedUIElement'), target, 0); } catch (error) {}
+    if (!field && window) field = findField(window, target, 0);
+    if (!field) return 'not-sent';
+    var before = readAttribute(field, 'AXValue');
+    var selected = readAttribute(field, 'AXSelectedText');
+    if (selected === original) {
+      field.attributes.byName('AXSelectedText').value = rewrite;
+    } else if (typeof before === 'string' && countOccurrences(before, original) === 1) {
+      field.attributes.byName('AXValue').value = before.replace(original, rewrite);
+    } else {
+      return 'not-sent';
+    }
+    var after = readAttribute(field, 'AXValue');
+    return typeof before === 'string' && typeof after === 'string' && after !== before
+      && after.indexOf(rewrite) >= 0 && (rewrite.indexOf(original) >= 0 || after.indexOf(original) < 0)
+      ? 'confirmed' : 'not-sent';
+  } catch (error) {
+    return 'not-sent';
+  }
+}`;
+}
+
+/** Focus the field a selection came from, so a following paste lands in that field. */
+export function macFocusProbe(target: string): string {
+  return `
+function readAttribute(element, name) {
+  try { return element.attributes.byName(name).value(); } catch (error) { return undefined; }
+}
+function pair(value) {
+  return Array.isArray(value) && value.length === 2 && value.every(Number.isFinite) ? value : null;
+}
+function readString(element, name) {
+  var value = readAttribute(element, name);
+  return typeof value === 'string' ? value : null;
+}
+function samePair(left, right) {
+  return left && right && left[0] === right[0] && left[1] === right[1];
+}
+function childrenOf(element) {
+  try {
+    var listed = element.attributes.byName('AXChildren').value();
+    if (listed && listed.length) return listed;
+  } catch (error) {}
+  try { return element.uiElements(); } catch (error) { return []; }
+}
+function matchesField(element, target) {
+  if (readString(element, 'AXRole') !== target.role) return false;
+  if (target.fieldId && readString(element, 'AXIdentifier') !== target.fieldId) return false;
+  if (target.fieldPosition && !samePair(pair(readAttribute(element, 'AXPosition')), target.fieldPosition)) return false;
+  if (target.fieldSize && !samePair(pair(readAttribute(element, 'AXSize')), target.fieldSize)) return false;
+  return true;
+}
+function findField(element, target, depth) {
+  if (!element || depth > 8) return null;
+  if (matchesField(element, target)) return element;
+  var children = childrenOf(element) || [];
+  for (var i = 0; i < children.length && i < 40; i++) {
+    var found = findField(children[i], target, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+function run() {
+  var target = ${JSON.stringify(parseMacTarget(target) ?? null)};
+  if (!target) return 'not-sent';
+  try {
+    var process = Application('System Events').processes.whose({ unixId: target.pid })[0];
+    if (!process) return 'not-sent';
+    var field = findField(readAttribute(process, 'AXFocusedWindow'), target, 0);
+    if (!field) return 'not-sent';
+    field.attributes.byName('AXFocused').value = true;
+    return readAttribute(field, 'AXFocused') === true ? 'confirmed' : 'not-sent';
+  } catch (error) {
+    return 'not-sent';
+  }
+}`;
 }
 
 /** The focused field from a "field" read. */

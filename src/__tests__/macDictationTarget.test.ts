@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { isOwnMacApp, rememberMacDictationTarget, shouldRestoreMacDictationTarget } from '../../electron/macDictationTarget';
+import { isOwnMacApp, rememberMacDictationTarget, shouldRememberMacTarget, shouldRestoreMacDictationTarget } from '../../electron/macDictationTarget';
 
 it('treats Electron and Yap Yap as the app itself', () => {
   expect(isOwnMacApp('Electron')).toBe(true);
@@ -23,4 +23,12 @@ it('restores the destination only after a HUD click focuses Yap Yap', () => {
   expect(shouldRestoreMacDictationTarget('TextEdit', 'TextEdit')).toBe(false);
   expect(shouldRestoreMacDictationTarget('Electron', undefined)).toBe(false);
   expect(shouldRestoreMacDictationTarget('Electron', 'Yap Yap')).toBe(false);
+});
+
+it('remembers the destination when a transform starts, including the picker', () => {
+  expect(shouldRememberMacTarget('idle', 'recording')).toBe(true);
+  expect(shouldRememberMacTarget('idle', 'transform-picker')).toBe(true);
+  expect(shouldRememberMacTarget('idle', 'processing', 'Polish')).toBe(true);
+  expect(shouldRememberMacTarget('recording', 'processing')).toBe(false);
+  expect(shouldRememberMacTarget('transform-picker', 'processing', 'Polish')).toBe(false);
 });

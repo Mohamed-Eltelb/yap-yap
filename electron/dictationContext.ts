@@ -536,6 +536,21 @@ function parseJson(output: string): unknown {
   }
 }
 
+/** Accessibility read of the Mac selection, including a password field that must never be copied. */
+export async function readMacSelection(): Promise<{ selection?: SelectedText; password: boolean }> {
+  const data = parseJson(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('selection')], 1 << 20, 3000));
+  if (data && typeof data === 'object' && (data as { password?: unknown }).password === true) {
+    return { password: true };
+  }
+  const found = parseSelection(data);
+  if (found?.editable) {
+    const target = (data as { macTarget?: unknown }).macTarget;
+    if (typeof target === 'string' && target) found.macTarget = target;
+    else found.editable = false;
+  }
+  return { selection: found, password: false };
+}
+
 /**
  * The text selected in the app in front, read through accessibility (UI Automation, AX, AT-SPI).
  * On Windows, an app that does not share its selection that way can be copied from instead: `copy`
@@ -597,14 +612,7 @@ export async function captureSelection(
     };
   }
   if (process.platform === 'darwin') {
-    const data = parseJson(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('selection')], 1 << 20, 3000));
-    const found = parseSelection(data);
-    if (found?.editable) {
-      const target = (data as { macTarget?: unknown }).macTarget;
-      if (typeof target === 'string' && target) found.macTarget = target;
-      else found.editable = false;
-    }
-    return found;
+    return (await readMacSelection()).selection;
   }
   if (process.platform !== 'linux') return;
   const pid = isWayland ? '0' : await linuxForegroundPid() ?? '0';

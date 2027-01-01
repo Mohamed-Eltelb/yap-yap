@@ -725,6 +725,16 @@ describe('Dictation flow', () => {
     expect(desktop.api.pasteText).toHaveBeenCalledWith('polishing', false);
   });
 
+  it('keeps a space between a mid-caret insertion and the following word', async () => {
+    seed();
+    desktop.context = { textBefore: 'Hello ', textAfter: 'brave world.' };
+    engine.transcribeAudio.mockResolvedValue('Very.');
+    engine.processTranscriptWithLlm.mockResolvedValue({ finalText: 'Very' });
+    await dictate();
+
+    expect(desktop.api.pasteText).toHaveBeenCalledWith('very ', false);
+  });
+
   it('pastes the raw transcript at the caret with cleanup set to None', async () => {
     seed({ settings: { smartCleanup: false } });
     desktop.context = { textBefore: 'It does not open for', textAfter: ' if it pasted.' };

@@ -18,6 +18,22 @@ function renderAnswer(onCopyResult = vi.fn(), rewritePaste?: 'not-sent') {
   );
 }
 
+it('does not take focus from the destination when a transform is chosen', () => {
+  const onApplyTransform = vi.fn();
+  const { getByRole } = render(
+    <DictationHud
+      hud={{ status: 'transform-picker', mode: 'dictate', levels: [], transformChoices: [{ id: 'polish', name: 'Polish' }] }}
+      onStop={vi.fn()} onCancel={vi.fn()} onPause={vi.fn()} onResume={vi.fn()} onUndo={vi.fn()} onRetry={vi.fn()}
+      onSelectTarget={vi.fn()} onEditTargets={vi.fn()} onCopyResult={vi.fn()} onDismissResult={vi.fn()}
+      onApplyTransform={onApplyTransform}
+    />,
+  );
+  const polish = getByRole('button', { name: 'Polish' });
+  expect(fireEvent.mouseDown(polish)).toBe(false);
+  fireEvent.click(polish);
+  expect(onApplyTransform).toHaveBeenCalledWith('polish');
+});
+
 it('does not take focus from the destination when Finish is pressed', () => {
   const onStop = vi.fn();
   const { getByRole } = render(
