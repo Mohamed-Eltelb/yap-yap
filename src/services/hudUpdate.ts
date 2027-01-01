@@ -2,10 +2,8 @@ import type { UpdateState } from '../../electron/updateController';
 import type { HudState } from '../components/DictationHud';
 
 export type HudUpdateBanner =
-  | { status: 'available'; version: string; method: 'install' | 'download' | 'page' }
-  | { status: 'downloading'; version: string; percent: number }
-  | { status: 'ready'; version: string; method: 'install' | 'download' }
-  | { status: 'error'; version: string; message: string };
+  | { status: 'available'; version: string; method: 'page' }
+  | { status: 'ready'; version: string; method: 'install' | 'download' };
 
 export function hudUpdateKey(banner: HudUpdateBanner): string {
   return `${banner.status}:${banner.version}`;
@@ -13,19 +11,19 @@ export function hudUpdateKey(banner: HudUpdateBanner): string {
 
 /**
  * Decides which update banner (if any) the floating HUD should show when dictation is idle:
- * - Startup-discovered updates offer Download / Later.
- * - Downloads started from the HUD show live progress and download errors.
- * - Ready updates always notify in the HUD with Restart / Show installer, regardless of where
- *   the download was started.
+ * - Updates download by themselves, so their progress and errors stay in the sidebar.
+ * - Ready updates notify with Restart / Show installer.
+ * - Nothing shows while the Check for updates window is open, since it says the same thing.
+ * - Startup-discovered updates with no installer for this computer offer View release / Later.
  */
 export function resolveHudUpdateBanner(input: {
   updateState: UpdateState;
-  hudTrackingDownload: boolean;
   dismissedKey: string | null;
   setupOpen: boolean;
   floatingHud: boolean;
+  updateDialogOpen?: boolean;
 }): HudUpdateBanner | null {
-  if (input.setupOpen || !input.floatingHud) return null;
+  if (input.setupOpen || input.updateDialogOpen || !input.floatingHud) return null;
 
   let candidate: HudUpdateBanner | null = null;
   const { updateState } = input;
@@ -40,30 +38,12 @@ export function resolveHudUpdateBanner(input: {
         };
       }
       break;
-    case 'downloading':
-      if (input.hudTrackingDownload) {
-        candidate = {
-          status: 'downloading',
-          version: updateState.version,
-          percent: updateState.percent,
-        };
-      }
-      break;
     case 'ready':
       candidate = {
         status: 'ready',
         version: updateState.version,
         method: updateState.method,
       };
-      break;
-    case 'error':
-      if (input.hudTrackingDownload && updateState.version) {
-        candidate = {
-          status: 'error',
-          version: updateState.version,
-          message: updateState.message,
-        };
-      }
       break;
   }
 

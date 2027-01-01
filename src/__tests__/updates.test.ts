@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -59,8 +61,65 @@ it('saves a verified download and removes an incomplete or corrupt download', as
       await expect(downloadInstaller({ ...download, ...change }, dir, vi.fn())).rejects.toThrow();
     }
     expect(await readdir(dir)).toEqual([asset.name]);
-    const second = await downloadInstaller(download, dir, vi.fn());
-    expect(second).toBe(join(dir, 'Yap-Yap-1.0.10-windows-x64 (1).exe'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('removes the partial file when a download is cancelled', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'yapyap-update-test-'));
+  // Sends the first bytes, then stalls like a slow connection.
+  const server = createServer((_request, response) => { response.write(payload.slice(0, 5)); });
+  try {
+    await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/installer`;
+    const cancel = new AbortController();
+    const started = vi.fn();
+    const download = downloadInstaller({ ...asset, url }, dir, started, cancel.signal);
+    const failed = expect(download).rejects.toThrow();
+    await vi.waitFor(() => expect(started).toHaveBeenCalled());
+    expect(await readdir(dir)).toHaveLength(1);
+    cancel.abort();
+    await failed;
+    expect(await readdir(dir)).toEqual([]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('stops checking a saved installer when cancelled', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'yapyap-update-test-'));
+  try {
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    await writeFile(join(dir, asset.name), payload);
+    const cancel = new AbortController();
+    const download = downloadInstaller({ ...asset, url: 'https://example.invalid/installer' }, dir, vi.fn(), cancel.signal);
+    cancel.abort();
+    await expect(download).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await readdir(dir)).toEqual([asset.name]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('reuses an installer it already saved, and never one that differs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'yapyap-update-test-'));
+  try {
+    const fetcher = vi.fn(async () => new Response(payload));
+    vi.stubGlobal('fetch', fetcher);
+    const download = { ...asset, url: 'https://example.invalid/installer' };
+    // Same name and size, different bytes.
+    await writeFile(join(dir, asset.name), 'x'.repeat(payload.length));
+    const saved = await downloadInstaller(download, dir, vi.fn());
+    expect(await downloadInstaller(download, dir, vi.fn())).toBe(saved);
+    await rm(join(dir, asset.name));
+    expect(await downloadInstaller(download, dir, vi.fn())).toBe(saved);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(saved).toBe(join(dir, 'Yap-Yap-1.0.10-windows-x64 (1).exe'));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
