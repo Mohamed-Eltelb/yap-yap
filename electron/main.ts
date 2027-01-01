@@ -81,6 +81,8 @@ import {
   reconcileWindowsShowFocus,
 } from './windowFocus';
 import { captureDictationContext, captureSelection, insertWaylandText, isWayland, linuxPasteTarget, linuxPrimaryStamp, readFocusedField, stopDictationContext, warmDictationContext, x11ActiveWindow, type SelectedText } from './dictationContext';
+import { macProbe, parseMacContext } from './macContext';
+import { rememberMacDictationTarget, shouldRestoreMacDictationTarget } from './macDictationTarget';
 import { plainTextFromClipboardSnapshot, writeLinuxClipboardText } from './linuxClipboard';
 import { writeX11Clipboard } from './linuxRichClipboard';
 import { preventSwayHudActivation, SWAY_HUD_TITLE } from './swayFocus';
@@ -184,6 +186,35 @@ function applyAppearance(appearance: Appearance) {
 
 function isMainWindowFocused(): boolean {
   return isWindowActuallyFocused(mainWindow);
+}
+
+let macDictationTarget: string | undefined;
+
+function macFrontmostApp(): Promise<string | undefined> {
+  if (process.platform !== 'darwin') return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    execFile('osascript', ['-l', 'JavaScript', '-e', macProbe('context')], { timeout: 1500 }, (error, stdout) => {
+      resolve(error ? undefined : parseMacContext(stdout.trim())?.application);
+    });
+  });
+}
+
+async function rememberMacFrontmostApp(): Promise<void> {
+  macDictationTarget = rememberMacDictationTarget(await macFrontmostApp(), macDictationTarget);
+}
+
+async function restoreMacDictationTarget(): Promise<void> {
+  if (process.platform !== 'darwin') return;
+  const frontmost = await macFrontmostApp();
+  if (!shouldRestoreMacDictationTarget(frontmost, macDictationTarget) || !macDictationTarget) return;
+  const target = macDictationTarget;
+  await new Promise<void>((resolve) => {
+    execFile('osascript', ['-e', `tell application ${JSON.stringify(target)} to activate`], { timeout: 1500 }, () => resolve());
+  });
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (await macFrontmostApp() === target) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
 }
 
 function showMainWindow(focus = false): void {
@@ -1508,6 +1539,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('clipboard:paste', async (event, text: string, keepOnClipboard?: boolean) => {
     if (event.sender !== mainWindow?.webContents || typeof text !== 'string' || !text) return false;
+    await restoreMacDictationTarget();
     if (isWayland) {
       const inserted = await withWaylandTarget(async () => {
         if (!mainWindow || isMainWindowFocused()) return false;
@@ -1544,8 +1576,10 @@ app.whenReady().then(() => {
   ipcMain.on('clipboard:prepare-paste', (event) => {
     if (event.sender === mainWindow?.webContents && process.platform === 'win32') prepareWindowsPaste();
   });
-  ipcMain.handle('dictation:capture-context', (event) => {
-    if (event.sender !== mainWindow?.webContents || isMainWindowFocused()) return;
+  ipcMain.handle('dictation:capture-context', async (event) => {
+    if (event.sender !== mainWindow?.webContents) return;
+    await restoreMacDictationTarget();
+    if (isMainWindowFocused()) return;
     if (win32Available() && isOwnProcessWindow(foregroundWindow())) return;
     return withWaylandTarget(captureDictationContext);
   });
@@ -1601,10 +1635,12 @@ app.whenReady().then(() => {
 
   ipcMain.on('hud:toggle', (event, payload: typeof hudPayload) => {
     if (event.sender !== mainWindow?.webContents) return;
+    const started = payload.state?.status === 'recording' && hudPayload.state?.status !== 'recording';
     hudPayload = payload;
     if (payload.show && !hudWindow) createHudWindow();
     updateHudWindow();
     syncEscapeCancel();
+    if (started) void rememberMacFrontmostApp();
   });
 
   ipcMain.on('hud:ready', (event) => {
@@ -1687,6 +1723,7 @@ app.whenReady().then(() => {
 
   ipcMain.on('hud:action', async (event, action: HudAction) => {
     if (event.sender !== hudWindow?.webContents) return;
+    if (action.type === 'stop' || action.type === 'paste-result') await restoreMacDictationTarget();
     if (action.type === 'copy' && typeof action.text === 'string') {
       await writeClipboardText(action.text).catch(console.warn);
       return;

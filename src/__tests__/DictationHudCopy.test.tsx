@@ -18,6 +18,21 @@ function renderAnswer(onCopyResult = vi.fn(), rewritePaste?: 'not-sent') {
   );
 }
 
+it('does not take focus from the destination when Finish is pressed', () => {
+  const onStop = vi.fn();
+  const { getByRole } = render(
+    <DictationHud
+      hud={{ status: 'recording', mode: 'dictate', levels: Array(20).fill(0.2) }}
+      onStop={onStop} onCancel={vi.fn()} onPause={vi.fn()} onResume={vi.fn()} onUndo={vi.fn()} onRetry={vi.fn()}
+      onSelectTarget={vi.fn()} onEditTargets={vi.fn()} onCopyResult={vi.fn()} onDismissResult={vi.fn()}
+    />,
+  );
+  const finish = getByRole('button', { name: 'Finish recording' });
+  expect(fireEvent.mouseDown(finish)).toBe(false);
+  fireEvent.click(finish);
+  expect(onStop).toHaveBeenCalledOnce();
+});
+
 it('shows a check mark on the answer copy button after copying, then goes back', () => {
   const onCopyResult = vi.fn();
   const { getByRole } = renderAnswer(onCopyResult);

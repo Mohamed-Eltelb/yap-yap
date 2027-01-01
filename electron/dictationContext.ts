@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { FocusedField } from './pasteCorrections';
-import { macProbe, parseMacContext, parseMacField } from './macContext';
+import { macProbe, parseMacCaret, parseMacContext, parseMacField } from './macContext';
 import { linuxContextProbe, linuxPrimaryStampProbe } from './linuxContext';
 import { SELECTION_LIMIT } from './selectionLimit';
 import { readNativeSelection } from './nativeSelection';
@@ -487,7 +487,15 @@ export async function captureDictationContext(): Promise<DictationContext | unde
     const mac = parseMacContext(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('context')]));
     if (!mac) return;
     const domain = browserDomain(mac.address);
-    return domain ? { application: mac.application, domain } : { application: mac.application };
+    const caret = parseMacCaret(await runContextProbe('osascript', ['-l', 'JavaScript', '-e', macProbe('caret')], 1 << 20));
+    return {
+      application: mac.application,
+      ...(domain ? { domain } : {}),
+      ...(caret ? {
+        textBefore: nearbyText(caret.textBefore, 'before') ?? '',
+        textAfter: nearbyText(caret.textAfter, 'after') ?? '',
+      } : {}),
+    };
   }
 
   if (process.platform !== 'linux') return;

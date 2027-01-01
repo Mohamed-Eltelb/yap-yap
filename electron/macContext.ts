@@ -18,10 +18,11 @@ export const MAC_FIELD_LIMIT = 12_000;
 /**
  * The script for one read. "context" returns the frontmost app and, for a known browser that is
  * frontmost (so nothing is launched), its address. "field" returns the focused field's text.
+ * "caret" returns that field's text and selection, so dictation can continue at the caret.
  * "selection" returns the text selected in the focused element, read-only text included.
  * Password fields are never read. Sizes are capped in the script so the output stays small.
  */
-export function macProbe(command: 'context' | 'field' | 'selection'): string {
+export function macProbe(command: 'context' | 'field' | 'selection' | 'caret'): string {
   return `
 function readAttribute(element, name) {
   try { return element.attributes.byName(name).value(); } catch (error) { return undefined; }
@@ -111,6 +112,28 @@ function run() {
     else delete out.address;
     return JSON.stringify(out);
   }
+  if (command === 'caret') {
+    try {
+      var caretElement = process.attributes.byName('AXFocusedUIElement').value();
+      var caretRead = function (name) {
+        try { return caretElement.attributes.byName(name).value(); } catch (error) { return undefined; }
+      };
+      var caretRole = caretRead('AXRole');
+      if (caretRole === 'AXSecureTextField' || caretRead('AXSubrole') === 'AXSecureTextField') return '{}';
+      var caretText = caretRead('AXValue');
+      if (typeof caretText !== 'string' || caretText.length > ${MAC_FIELD_LIMIT}) return '{}';
+      var selectedRange = caretRead('AXSelectedTextRange');
+      var range = pair(selectedRange) || (selectedRange && pair([selectedRange.location, selectedRange.length]));
+      var selected = caretRead('AXSelectedText');
+      return JSON.stringify({
+        text: caretText,
+        selected: typeof selected === 'string' ? selected : '',
+        range: range
+      });
+    } catch (error) {
+      return '{}';
+    }
+  }
   if (command === 'selection') {
     // Chromium browsers and Electron apps (Slack, Discord, VS Code) build their accessibility tree
     // only when asked. Electron listens for AXManualAccessibility, which has no side effects and
@@ -171,6 +194,38 @@ export function parseMacContext(output: string): { application: string; address?
   const application = typeof data?.application === 'string' ? data.application.trim().slice(0, 100) : '';
   if (!application) return undefined;
   return typeof data?.address === 'string' ? { application, address: data.address } : { application };
+}
+
+/**
+ * Caret offset in the field text. System Events often reports an empty selection as
+ * [caret + 1, caret], and a selection as a 1-based inclusive [start, end].
+ */
+export function macCaretOffset(text: string, range: unknown, selected = ''): number | undefined {
+  const pair = Array.isArray(range) && range.length === 2 && range.every((value) => Number.isSafeInteger(value))
+    ? range as [number, number] : undefined;
+  if (!pair) return undefined;
+  const [start, end] = pair;
+  if (!selected && start === end + 1 && end >= 0 && end <= text.length) return end;
+  if (start >= 0 && end >= 0 && start + end <= text.length && (!selected || text.slice(start, start + end) === selected)) {
+    return start;
+  }
+  if (selected && start >= 1 && end >= start && end <= text.length && text.slice(start - 1, end) === selected) {
+    return start - 1;
+  }
+  if (!selected && end === 0 && start >= 0 && start <= text.length) return start;
+  if (!selected && end === 0 && start === text.length + 1) return text.length;
+  return undefined;
+}
+
+/** Text beside the caret from a "caret" read. */
+export function parseMacCaret(output: string): { textBefore: string; textAfter: string } | undefined {
+  const data = parse(output);
+  if (typeof data?.text !== 'string' || data.text.length > MAC_FIELD_LIMIT) return undefined;
+  const selected = typeof data.selected === 'string' ? data.selected : '';
+  const offset = macCaretOffset(data.text, data.range, selected);
+  if (offset === undefined) return undefined;
+  const afterStart = offset + selected.length;
+  return { textBefore: data.text.slice(0, offset), textAfter: data.text.slice(afterStart) };
 }
 
 /** The focused field from a "field" read. */

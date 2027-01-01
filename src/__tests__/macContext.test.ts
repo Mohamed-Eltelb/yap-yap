@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MAC_FIELD_LIMIT, macProbe, parseMacContext, parseMacField } from '../../electron/macContext';
+import { MAC_FIELD_LIMIT, macProbe, parseMacCaret, parseMacContext, parseMacField } from '../../electron/macContext';
 import { SELECTION_LIMIT, browserDomain, nearbyText, parseSelection } from '../../electron/dictationContext';
 
 type Attributes = Record<string, unknown>;
 
 /** Runs the probe script against a fake System Events and fake browsers. */
-function runProbe(command: 'context' | 'field' | 'selection', {
+function runProbe(command: 'context' | 'field' | 'selection' | 'caret', {
   app, address, field, pid = 4242, window, writable = true, launched = [] as string[], switches = {} as Attributes, writes = [] as string[], hiddenUntilSwitched,
 }: {
   app?: string; address?: string; field?: Attributes; pid?: number; window?: Attributes; writable?: boolean; launched?: string[];
@@ -116,6 +116,40 @@ describe('Mac focused field probe', () => {
     expect(parseMacField('[]')).toBeUndefined();
     expect(parseMacContext('')).toBeUndefined();
     expect(parseMacContext('{"application": 5}')).toBeUndefined();
+  });
+});
+
+describe('Mac caret probe', () => {
+  it('reads the text on both sides of a TextEdit caret', () => {
+    // System Events reports an empty TextEdit selection as [caret + 1, caret].
+    const output = runProbe('caret', {
+      app: 'TextEdit',
+      field: { AXRole: 'AXTextArea', AXValue: 'Please send the weekly report to the design team before Friday.', AXSelectedText: '', AXSelectedTextRange: [64, 63] },
+    });
+    expect(parseMacCaret(output)).toEqual({
+      textBefore: 'Please send the weekly report to the design team before Friday.',
+      textAfter: '',
+    });
+  });
+
+  it('reads a caret in the middle of the field', () => {
+    const output = runProbe('caret', {
+      app: 'TextEdit',
+      field: { AXRole: 'AXTextArea', AXValue: 'Hello.x', AXSelectedText: '', AXSelectedTextRange: [7, 6] },
+    });
+    expect(parseMacCaret(output)).toEqual({ textBefore: 'Hello.', textAfter: 'x' });
+  });
+
+  it('treats a selection as the insertion point', () => {
+    const output = runProbe('caret', {
+      app: 'TextEdit',
+      field: { AXRole: 'AXTextArea', AXValue: 'Hello.x', AXSelectedText: 'x', AXSelectedTextRange: [7, 7] },
+    });
+    expect(parseMacCaret(output)).toEqual({ textBefore: 'Hello.', textAfter: '' });
+  });
+
+  it('never reads a password field', () => {
+    expect(runProbe('caret', { app: 'Safari', field: { AXRole: 'AXSecureTextField', AXValue: 'hunter2', AXSelectedTextRange: [1, 0] } })).toBe('{}');
   });
 });
 
